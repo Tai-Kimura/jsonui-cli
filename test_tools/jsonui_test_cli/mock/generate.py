@@ -27,7 +27,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .openapi import OpenApiDoc, Operation, slugify
+from .openapi import OpenApiDoc, Operation, number_bounds, schema_bound, slugify
 
 
 def _write_whole(target: Path, text: str) -> None:
@@ -925,6 +925,7 @@ def compare_to_schema(doc: OpenApiDoc, schema, value, path: str = "",
         out.violations.append(f"{path or '.'}: {value!r} is not one of {enum}")
     if "const" in schema and not _same_value(value, schema["const"]):
         out.violations.append(f"{path or '.'}: {value!r} is not the contract's const {schema['const']!r}")
+    out.violations += range_violations(schema, stype, value, path)
 
     if stype == "object":
         properties = schema.get("properties") or {}
@@ -948,6 +949,36 @@ def compare_to_schema(doc: OpenApiDoc, schema, value, path: str = "",
             for index, element in enumerate(value):
                 out.merge(compare_to_schema(
                     doc, items, element, f"{path}[{index}]", _depth + 1))
+    return out
+
+
+def range_violations(schema: dict, stype, value, path: str = "") -> list:
+    """A value outside the range its schema declares: a number's bounds and `multipleOf`, a string's length, an
+    array's element count. `pattern` is not read: the generator cannot draw a value for a pattern in general, so
+    checking it would report the generator's own output."""
+    where = path or "."
+    out: list = []
+    if stype in ("integer", "number") and isinstance(value, (int, float)) and not isinstance(value, bool):
+        low, low_open, high, high_open = number_bounds(schema, stype)
+        if low is not None and (value < low or (low_open and value <= low)):
+            out.append(f"{where}: {value!r} is below the contract's {'exclusive ' if low_open else ''}minimum {low!r}")
+        if high is not None and (value > high or (high_open and value >= high)):
+            out.append(f"{where}: {value!r} is above the contract's {'exclusive ' if high_open else ''}maximum {high!r}")
+        step = schema_bound(schema, "multipleOf")
+        if step and step > 0 and abs(value / step - round(value / step)) > 1e-9:
+            out.append(f"{where}: {value!r} is not a multiple of {step!r}")
+    elif stype == "string" and isinstance(value, str):
+        low, high = schema_bound(schema, "minLength"), schema_bound(schema, "maxLength")
+        if low is not None and len(value) < low:
+            out.append(f"{where}: {len(value)} characters, the contract's minLength is {low!r}")
+        if high is not None and len(value) > high:
+            out.append(f"{where}: {len(value)} characters, the contract's maxLength is {high!r}")
+    elif stype == "array" and isinstance(value, list):
+        low, high = schema_bound(schema, "minItems"), schema_bound(schema, "maxItems")
+        if low is not None and len(value) < low:
+            out.append(f"{where}: {len(value)} elements, the contract's minItems is {low!r}")
+        if high is not None and len(value) > high:
+            out.append(f"{where}: {len(value)} elements, the contract's maxItems is {high!r}")
     return out
 
 

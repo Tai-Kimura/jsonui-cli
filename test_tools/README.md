@@ -547,6 +547,39 @@ wrong corpus" from "an empty one": a server with 0 endpoints answers 404 to
 everything, which reads downstream as a broken app rather than a mock pointed
 at nothing.
 
+### The values a generated body carries, and the ranges `--check` reads
+
+A value `mock generate` makes up (no `example`, `default`, `const` or `enum`
+to take it from) stays inside the range its schema declares. The same rule
+serves the `default` body, the required fields `--update-default` adds, the
+`empty` scenario, and the value where a self-reference stops:
+
+| Schema | Value |
+|---|---|
+| `integer` / `number` | `0` when the range holds it; else the bound nearest to `0` — `minimum: 1` → `1`, `maximum: -1` → `-1` |
+| `exclusiveMinimum` / `exclusiveMaximum` (3.0's boolean, 3.1's number) | the next integer past the bound; a `number`, the bound ± 1 (the middle of a range narrower than that) |
+| `multipleOf` | the multiple nearest to that value inside the range — `multipleOf: 5, minimum: 1` → `5` |
+| `string` with `minLength` / `maxLength` | `"string"`, padded with `x` to `minLength` or cut to `maxLength` |
+| `array` with `minItems` / `maxItems` | `minItems` elements (at least one); `maxItems: 0` → `[]` |
+| `nullable: true`, 3.1's `type: [T, "null"]` | a value of `T`, so the body shows the field's shape |
+
+The `empty` scenario keeps its own meaning: a nullable field is `null` and an
+array is `[]`, except an array with `minItems`, which holds that many empty
+elements, because it may not be empty.
+
+`--check` (and `jsonui-test validate`, which runs it) reports a value outside
+`minimum` / `maximum` / `exclusiveMinimum` / `exclusiveMaximum`, off
+`multipleOf`, outside `minLength` / `maxLength`, or an array outside
+`minItems` / `maxItems`, at the value's path, beside the type, `enum` and
+`const` findings. `mock serve` reads requests the same way: a query parameter
+or a request body outside its range is recorded as a contract violation.
+
+Not read: `pattern` (no value is drawn for one, and a check would report the
+generator's own `"string"`) and `format` (the samples are well-formed:
+`2024-01-01`, a zero uuid, `user@example.com`). An `example` or `default` the
+swagger writes is served as written, even outside the range: it is the
+author's value.
+
 ### What the `--check` gates do not compare
 
 Each `--check` compares two things, and the chain stops short of the

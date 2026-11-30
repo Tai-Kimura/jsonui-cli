@@ -16,6 +16,7 @@ intentional (see plan §14.2).
 from __future__ import annotations
 
 import json
+import math
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -263,14 +264,16 @@ class OpenApiDoc:
             for name, prop in (schema.get("properties") or {}).items():
                 out[name] = self.sample_for_schema(prop, _depth + 1, _seen)
             return out
+        if isinstance(stype, list):   # OpenAPI 3.1: ["integer", "null"] samples the non-null type
+            stype = next((t for t in stype if t != "null"), None)
         if stype == "array":
             item = self.sample_for_schema(schema.get("items", {}), _depth + 1, _seen)
-            return [item] if item is not None else []
+            return [item] * _item_count(schema) if item is not None else []
         return _primitive_sample(schema, stype)
 
     def empty_for_schema(self, schema, _depth: int = 0, _seen: tuple = ()):
-        """The body of an empty result for a schema: every array [], every number 0 (its minimum when that is above 0),
-        every boolean false, a nullable field null (an array stays []), an enum its first value, a string its type's sample; objects
+        """The body of an empty result for a schema: every array [] (`minItems` empty elements when it may not be empty), every number
+        `number_in_range`'s, every boolean false, a nullable field null (an array stays []), an enum its first value, a string its type's sample; objects
         followed the same way. No example is read: a body built from one keeps its counts, totals and flags beside the
         array emptied (`results: []` beside `revoked: 1`), and which number goes with which array cannot be told from
         the example (ticket 2026-10-23-jui-test-mock-empty-scenario-keeps-counts-from-example)."""
@@ -286,7 +289,12 @@ class OpenApiDoc:
             return schema["const"]   # a tag, not data: an empty result still carries it
         stype = schema.get("type")
         if stype == "array" or (isinstance(stype, list) and "array" in stype):
-            return []   # an array is [], nullable or not: that is what an empty result of one is
+            # An array is [], nullable or not: that is what an empty result of one is. One that may not be
+            # empty (`minItems`) holds that many empty elements instead.
+            count = schema_bound(schema, "minItems")
+            if count is None or count < 1:
+                return []
+            return [self.empty_for_schema(schema.get("items", {}), _depth + 1, _seen)] * int(count)
         if isinstance(stype, list):   # OpenAPI 3.1: ["integer", "null"]
             if "null" in stype:
                 return None
@@ -299,15 +307,8 @@ class OpenApiDoc:
             stype = "object"
         if stype == "object" or "properties" in schema:
             return {name: self.empty_for_schema(prop, _depth + 1, _seen) for name, prop in (schema.get("properties") or {}).items()}
-        if stype == "array":
-            return []
         if stype in ("integer", "number"):
-            low = schema.get("minimum")
-            if isinstance(schema.get("exclusiveMinimum"), (int, float)) and not isinstance(schema.get("exclusiveMinimum"), bool):
-                low = schema["exclusiveMinimum"] + (1 if stype == "integer" else 0.001)   # 3.1: the bound itself is out
-            elif schema.get("exclusiveMinimum") is True and isinstance(low, (int, float)):
-                low = low + (1 if stype == "integer" else 0.001)                          # 3.0: minimum is out
-            return low if isinstance(low, (int, float)) and low > 0 else 0
+            return number_in_range(schema, stype)
         if stype == "boolean":
             return False
         return _primitive_sample(schema, stype)
@@ -473,16 +474,95 @@ def _primitive_sample(schema: dict, stype):
             return "user@example.com"
         if fmt in ("uri", "url"):
             return "https://example.com"
-        return "string"
-    if stype == "integer":
-        return 0
-    if stype == "number":
-        return 0
+        return _string_of_length(schema)
+    if stype in ("integer", "number"):
+        return number_in_range(schema, stype)
     if stype == "boolean":
         return True
     if stype == "null":
         return None
     return None
+
+
+def schema_bound(schema, key):
+    """A numeric keyword's value, or None when it is absent or not a number (a 3.0 boolean `exclusiveMinimum`)."""
+    v = schema.get(key)
+    return v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
+def number_bounds(schema: dict, stype) -> tuple:
+    """`(low, low_open, high, high_open)` of a number's declared range: 3.0's boolean `exclusiveMinimum` /
+    `exclusiveMaximum` open `minimum` / `maximum`, 3.1's numeric ones are bounds of their own."""
+    low, high = schema_bound(schema, "minimum"), schema_bound(schema, "maximum")
+    low_open = schema.get("exclusiveMinimum") is True and low is not None
+    high_open = schema.get("exclusiveMaximum") is True and high is not None
+    ex_low, ex_high = schema_bound(schema, "exclusiveMinimum"), schema_bound(schema, "exclusiveMaximum")
+    if ex_low is not None and (low is None or ex_low >= low):
+        low, low_open = ex_low, True
+    if ex_high is not None and (high is None or ex_high <= high):
+        high, high_open = ex_high, True
+    return low, low_open, high, high_open
+
+
+def number_in_range(schema: dict, stype):
+    """The plainest number the schema admits: 0 when the range holds it, else the bound nearest to 0 (the next
+    value past it when the bound is exclusive), on a multiple of `multipleOf`. The one rule every synthesised
+    number follows: a default body, a required field `--update-default` adds, an empty result, a value where
+    a self-reference stops."""
+    low, low_open, high, high_open = number_bounds(schema, stype)
+    step = schema_bound(schema, "multipleOf")
+    step = step if step and step > 0 else None
+    if stype == "integer":   # an integer's open or fractional bound is the integer inside it
+        if low is not None:
+            low, low_open = (math.floor(low) + 1 if low_open else math.ceil(low)), False
+        if high is not None:
+            high, high_open = (math.ceil(high) - 1 if high_open else math.floor(high)), False
+
+    def above_low(v):
+        return low is None or v > low or (v == low and not low_open)
+
+    def below_high(v):
+        return high is None or v < high or (v == high and not high_open)
+
+    if above_low(0) and below_high(0):
+        value = 0
+    elif not above_low(0):
+        if step:
+            n = math.ceil(low / step)
+            value = n * step if above_low(n * step) else (n + 1) * step
+        elif low_open:
+            value = low + 1 if below_high(low + 1) else (low + high) / 2
+        else:
+            value = low
+    else:
+        if step:
+            n = math.floor(high / step)
+            value = n * step if below_high(n * step) else (n - 1) * step
+        elif high_open:
+            value = high - 1 if above_low(high - 1) else (low + high) / 2
+        else:
+            value = high
+    if isinstance(value, float):
+        value = int(value) if stype == "integer" and value.is_integer() else round(value, 12)
+    return value
+
+
+def _item_count(schema: dict) -> int:
+    """How many elements a sampled array carries: one, or `minItems` when that is more, never above `maxItems`."""
+    low, high = schema_bound(schema, "minItems"), schema_bound(schema, "maxItems")
+    n = max(1, int(low)) if low is not None else 1
+    return min(n, int(high)) if high is not None else n
+
+
+def _string_of_length(schema: dict) -> str:
+    """"string", padded to `minLength` or cut to `maxLength`."""
+    text = "string"
+    low, high = schema_bound(schema, "minLength"), schema_bound(schema, "maxLength")
+    if low is not None and len(text) < low:
+        text = text + "x" * (int(low) - len(text))
+    if high is not None and len(text) > high:
+        text = text[: int(high)]
+    return text
 
 
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
