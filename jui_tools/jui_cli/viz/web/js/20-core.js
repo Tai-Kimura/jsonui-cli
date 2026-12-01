@@ -204,3 +204,23 @@ const taskRef = (x) => (isTurn(x) ? tl('core.task.turn', { n: x.turn }) : `#${x.
 const waitLabel = (x) => (isTurn(x) ? (x.waitingFor === 'question' ? tl('status.asking') : tl('status.waiting')) : x.blockedBy ? tl('core.wait.on', { id: x.blockedBy }) : tl('core.wait'));
 const permSummary = (p) => p.input.command || p.input.file_path || '';
 const ruleCovers = (p, abs) => alwaysRules.has(p.rule) && alwaysRules.get(p.rule) < abs;
+
+/* ---------- how often the 3D is drawn (ticket 2026-12-01-viz-page-cpu-while-visible) ----------
+   requestAnimationFrame comes at the screen's rate: 120 a second on a ProMotion screen, and every loop (the floor's,
+   the server room's, the sorting factory's) drew a frame on each, also when nothing moved but a robot's idle sway.
+   A loop draws only when renderDue says so: up to RENDER_CAP.active frames a second while the person moves the
+   pointer, scrolls, types or a camera flies, RENDER_CAP.quiet after RENDER_CAP.quietAfter ms without any of that.
+   What animates reads the real time between two drawn frames (70-main.js FRAME_DT_MAX), so it moves as far, in fewer
+   steps. 0 = no cap. The e2e may change it (80-dbg.js renderCap). */
+// still: the sorting factory with nothing moving (no input, no parcel, the intake idle): null = as quiet, the rollers
+// turning; a number = the rollers stopped and that many frames a second.
+const RENDER_CAP = { active: 60, quiet: 30, still: 2, quietAfter: 3000, lastInput: performance.now() };
+for (const type of ['pointermove', 'pointerdown', 'wheel', 'keydown', 'touchstart']) {
+  window.addEventListener(type, () => { RENDER_CAP.lastInput = performance.now(); }, { passive: true, capture: true });
+}
+function renderQuiet(now) { return now - RENDER_CAP.lastInput > RENDER_CAP.quietAfter; }
+/* now: the rAF's time; last: when this loop last drew; busy: something of its own moves (a camera's flight). */
+function renderDue(now, last, busy) {
+  const fps = busy || !renderQuiet(now) ? RENDER_CAP.active : RENDER_CAP.quiet;
+  return !fps || now - last >= 1000 / fps - 1.5;   // 1.5 ms early is still this frame: rAF's times wobble
+}

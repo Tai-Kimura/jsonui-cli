@@ -778,7 +778,14 @@ function sfBuild() {
   SF.view = view;
   SF.parcels = [];
   sfResize(view);
-  const loop = (now) => { view.raf = requestAnimationFrame(loop); sfFrame(view, now); };
+  const loop = (now) => {
+    view.raf = requestAnimationFrame(loop);
+    // still: nobody touching the page, no parcel on the way, the intake doing nothing. With RENDER_CAP.still set, the
+    // rollers stop then and the room is drawn that many times a second (20-core.js RENDER_CAP)
+    view.still = RENDER_CAP.still != null && renderQuiet(now) && !SF.parcels.length && (!SF.stage || SF.stage.stage === 'idle');
+    const due = view.still ? now - view.last >= 1000 / Math.max(RENDER_CAP.still, 0.1) - 1.5 : renderDue(now, view.last, SF.parcels.length > 0);
+    if (due) sfFrame(view, now);
+  };
   view.raf = requestAnimationFrame(loop);
 }
 /* The camera back far enough for the whole line (chute to the last bin, SF_SPAN wide) in the canvas's shape, along the
@@ -884,7 +891,7 @@ function sfFrame(V, now) {
   const dt = Math.min(0.1, (now - V.last) / 1000); V.last = now;
   const t = (now - V.t0) / 1000;
   V.controls.update();
-  for (const r of V.rollers) r.rotation.y += dt * (reduceMotion ? 0 : 6);
+  for (const r of V.rollers) r.rotation.y += dt * (reduceMotion || V.still ? 0 : 6);
   const s = sfSlice();
   let ahead = 0;   // the parcels before this one on the belt: each stops a parcel's length behind the one before
   for (const p of SF.parcels.slice()) {

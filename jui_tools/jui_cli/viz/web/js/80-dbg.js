@@ -732,6 +732,8 @@ window.__dbg = {
   devState: () => ({ robot: rbState.id, project: UI.project, card: !document.getElementById('rb').hidden, pane: !document.getElementById('dev-pane').hidden }),
   devMachine: () => (SOURCE.mode === 'live' ? LIVE.slices.machine || null : null),
   // the sorting factory (57-slack-room.js): open or not, the floors' rooms, the notes by lane, the 3D's robot, bins and parcels on the way
+  // 20-core.js RENDER_CAP: the frames a second while active / quiet (0 = no cap), and how long without input is quiet
+  renderCap: (cap) => { Object.assign(RENDER_CAP, cap); return { ...RENDER_CAP }; },
   sfState: () => ({ open: SF.open, rooms: ROOMS.map((r) => r.id), focus: document.activeElement ? document.activeElement.id : null,
     lanes: Object.fromEntries(SF_LANES.map((k) => [k, [...document.querySelectorAll(`#sf-wb [data-sf-lane="${CSS.escape(k)}"] .sf-note`)].map((n) => n.dataset.sfTask)])),
     robot: SF.view ? SF.view.robotLabel : null, robotState: SF.view && SF.view.robot ? SF.view.robot.state : null,

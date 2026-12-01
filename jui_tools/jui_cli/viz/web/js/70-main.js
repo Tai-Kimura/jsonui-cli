@@ -17,6 +17,7 @@ if (fpsMeter) { fpsMeter.el.className = 'fps-meter'; fpsMeter.el.setAttribute('a
    plays its script frame by frame and must not jump. */
 const FRAME_DT_MAX = 1;
 function frame(ms) {
+  if (!renderDue(ms, lastMs, !!camTween)) { requestAnimationFrame(frame); return; }   // 20-core.js RENDER_CAP
   const rawDt = Math.max(0, (ms - lastMs) / 1000);
   const dt = Math.min(0.05, rawDt);
   lastMs = ms;
