@@ -29,6 +29,7 @@ import json
 import os
 import re
 import tempfile
+import threading
 from pathlib import Path
 
 INBOX, PROJECTS, UNSORTED, TASKS, STATE = "inbox", "projects", "_unsorted", "tasks", ".state"
@@ -131,14 +132,23 @@ class Cursor:
             write_json(self.path, self.data)
 
 
+_GONE = object()
+#: One lock per file for KeyedState.save's read-merge-write (the intake's pass and a person's move write routes.json).
+_KEYED_LOCKS: dict[str, "threading.Lock"] = {}
+
+
 class KeyedState:
-    """A small {key: value} file under .state/ whose keys end in a thread's ts (threads.json, routes.json)."""
+    """A small {key: value} file under .state/ whose keys end in a thread's ts (threads.json, routes.json).
+
+    save writes only the keys this object changed, over the file as it is then: a pass that read the file earlier does
+    not undo a key another writer set meanwhile (a person moving a message out of _unsorted, design 2026-12-01)."""
 
     def __init__(self, root: Path, name: str):
         self.path = root / STATE / name
         got = read_json(self.path, {})
         self.data: dict = got if isinstance(got, dict) else {}
         self.dirty = False
+        self.changes: dict = {}
 
     @staticmethod
     def key(workspace: str, channel: str, thread_ts: str) -> str:
@@ -150,6 +160,13 @@ class KeyedState:
     def set(self, key: str, value) -> None:
         if self.data.get(key) != value:
             self.data[key] = value
+            self.changes[key] = value
+            self.dirty = True
+
+    def drop(self, key: str) -> None:
+        if key in self.data:
+            del self.data[key]
+            self.changes[key] = _GONE
             self.dirty = True
 
     def prune(self, before: float) -> None:
@@ -163,12 +180,26 @@ class KeyedState:
                 at = value.get("at") if isinstance(value, dict) else None
                 if not isinstance(at, (int, float)) or isinstance(at, bool) or at < before:
                     del self.data[key]
+                    self.changes[key] = _GONE
                     self.dirty = True
             elif not valid_ts(ts) or float(ts) < before:
                 del self.data[key]
+                self.changes[key] = _GONE
                 self.dirty = True
 
     def save(self) -> None:
-        if self.dirty:
-            write_json(self.path, self.data)
-            self.dirty = False
+        if not self.dirty:
+            return
+        lock = _KEYED_LOCKS.setdefault(str(self.path), threading.Lock())
+        with lock:
+            now = read_json(self.path, {})
+            merged = now if isinstance(now, dict) else {}
+            for key, value in self.changes.items():
+                if value is _GONE:
+                    merged.pop(key, None)
+                else:
+                    merged[key] = value
+            write_json(self.path, merged)
+            self.data = merged
+        self.changes = {}
+        self.dirty = False

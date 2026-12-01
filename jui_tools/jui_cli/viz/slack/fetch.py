@@ -121,15 +121,13 @@ def prune_taken(root: Path, cfg: dict, now: float) -> None:
         for key in list(taken.data):
             parts = key.split("/")
             if len(parts) != 3 or not store.valid_ts(parts[2]):
-                taken.data.pop(key)
-                taken.dirty = True
+                taken.drop(key)
                 continue
             before = cursor.get(parts[0], parts[1])
             past_cursor = before is not None and float(parts[2]) <= float(before)
             past_watch = watch is None or float(parts[2]) < watch
             if past_cursor and past_watch:
-                taken.data.pop(key)
-                taken.dirty = True
+                taken.drop(key)
         taken.save()
 
 
