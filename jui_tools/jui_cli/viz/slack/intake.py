@@ -36,7 +36,7 @@ from typing import Callable
 
 from . import config as C
 from . import fetch as F
-from . import filters, routers, socket_mode, store
+from . import filters, gmail, routers, socket_mode, store
 
 WATCH_SEC = 2.0
 RETRY_SEC = 600.0
@@ -115,7 +115,8 @@ def process_inbox(cfg: dict, root: Path, *, force: bool = False, now: float | No
     router_cfg = cfg.get("router") or {}
     fp = _filter_fingerprint(filter_cfg)
     known = set(router_cfg.get("prompt", {}).get("projects") or {})
-    out = {"projects": 0, "unsorted": 0, "chitchat": 0, "failed": 0, "waiting": 0, "followed": 0}
+    out = {"projects": 0, "unsorted": 0, "chitchat": 0, "failed": 0, "waiting": 0, "followed": 0, "quarantined": 0}
+    held_threads: set[str] = set()    # a Gmail thread whose older mail is still in inbox/: its newer ones wait
     routes = store.KeyedState(root, "routes.json")
     watch = F.watch_from(cfg, now)
     if watch is not None:
@@ -127,16 +128,25 @@ def process_inbox(cfg: dict, root: Path, *, force: bool = False, now: float | No
         seen.add(name)
         prior = failed.get(name)
         if prior and not force:
-            if prior.get("stage") == "filter" and prior.get("fingerprint") == fp:
+            waits = (prior.get("stage") == "filter" and prior.get("fingerprint") == fp) or \
+                    (prior.get("stage") == "router" and now < prior.get("retryAt", 0) / 1000)
+            if waits:
                 out["waiting"] += 1
-                continue
-            if prior.get("stage") == "router" and now < prior.get("retryAt", 0) / 1000:
-                out["waiting"] += 1
+                if "-gmail-" in name:     # its thread's newer mail waits behind it
+                    held = _gmail_thread_key(store.read_json(path))
+                    if held is not None:
+                        held_threads.add(held)
                 continue
         record = store.read_json(path)
+        gkey = _gmail_thread_key(record)
+        if gkey is not None and gkey in held_threads:
+            out["waiting"] += 1      # an older mail of its thread is still in the inbox (failed or waiting)
+            continue
         if isinstance(record, dict) and _waits_for_parent(record, root):
             out["waiting"] += 1      # its thread's first message is still in the inbox (failed or not yet read)
             continue
+        if gkey is not None:
+            held_threads.add(gkey)   # released again below once this file has left the inbox
         if not isinstance(record, dict):
             failed[name] = {"stage": "read", "error": "not a JSON object", "at": now_ms(), "fingerprint": fp}
             out["failed"] += 1
@@ -149,9 +159,21 @@ def process_inbox(cfg: dict, root: Path, *, force: bool = False, now: float | No
             status.error(f"filter: {name}: {_said(exc, filters.FilterError)}")
             out["failed"] += 1
             continue
+        if message.get("spam") and not message.get("released"):
+            # spam is held for the person (design §9.14.4): not routed, not told to the robot, not forwarded
+            store.write_json(root / store.QUARANTINE / name, message)
+            out["quarantined"] += 1
+            path.unlink(missing_ok=True)
+            failed.pop(name, None)
+            held_threads.discard(gkey)
+            continue
         conf_min = router_cfg.get("confidenceMin", 0.6)
-        thread_key = store.KeyedState.key(str(message["workspace"]), str(message["channel"]), str(message["threadTs"]))
-        is_reply = message["threadTs"] != message["ts"]
+        if message.get("source") == "gmail":
+            thread_key = gkey
+            is_reply = True          # any mail of a thread routed before follows it
+        else:
+            thread_key = store.KeyedState.key(str(message["workspace"]), str(message["channel"]), str(message["threadTs"]))
+            is_reply = message["threadTs"] != message["ts"]
         followed = routes.get(thread_key) if is_reply else None
         if isinstance(followed, dict) and (followed.get("to") == store.UNSORTED or followed.get("to") in known):
             # a reply goes where its thread went, without the router
@@ -177,7 +199,10 @@ def process_inbox(cfg: dict, root: Path, *, force: bool = False, now: float | No
             else:
                 to = store.UNSORTED
             if to is not None:
-                routes.set(thread_key, {"to": to, "choice": choice, "confidence": verdict["confidence"]})
+                entry = {"to": to, "choice": choice, "confidence": verdict["confidence"]}
+                if message.get("source") == "gmail":
+                    entry["at"] = float(message["ts"])     # a Gmail key ends in a thread id, not a ts (store.prune)
+                routes.set(thread_key, entry)
         message["router"] = verdict
         if to is None:
             out["chitchat"] += 1     # nothing written, nothing logged
@@ -190,6 +215,7 @@ def process_inbox(cfg: dict, root: Path, *, force: bool = False, now: float | No
         routes.save()
         path.unlink(missing_ok=True)
         failed.pop(name, None)
+        held_threads.discard(gkey)
     for name in list(failed):
         if name not in seen:
             failed.pop(name)
@@ -227,7 +253,65 @@ def record_failure(root: Path, trigger: str, schedule: dict) -> None:
         pass
 
 
+_QUARANTINE_NAME = re.compile(r"^\d{1,12}\.\d{1,9}-gmail-[A-Za-z0-9._-]+-[0-9a-f]{6,32}\.json$")
+
+
+class QuarantineError(Exception):
+    def __init__(self, status: int, text: str):
+        super().__init__(text)
+        self.status = status
+
+
+def quarantine_act(root: Path, op, name) -> dict:
+    """The page's 通す (release) and 消す (delete) on one held mail (design §9.14.4). ``name`` is a file name in
+    _quarantine/ (nothing else: no path). Released, it goes back to inbox/ marked released (spam stays true), and is
+    then routed like any mail; the robot is told it with its spam mark; it is never forwarded without a press."""
+    if op not in ("release", "delete"):
+        raise QuarantineError(400, "op must be release or delete")
+    if not isinstance(name, str) or not _QUARANTINE_NAME.match(name):
+        raise QuarantineError(400, "file must be a held mail's file name")
+    path = root / store.QUARANTINE / name
+    if not path.is_file():
+        raise QuarantineError(404, "no such held mail")
+    if op == "delete":
+        path.unlink(missing_ok=True)
+        return {"ok": True, "deleted": name}
+    held = store.read_json(path)
+    if not isinstance(held, dict):
+        raise QuarantineError(409, "the held mail cannot be read")
+    record = {"source": "gmail", "workspace": held.get("workspace"), "channel": held.get("channel"), "ts": held.get("ts"),
+              "threadTs": held.get("threadTs"), "id": held.get("id"), "spam": True, "released": True,
+              "permalink": held.get("permalink") or "", "via": held.get("via") or "", "fetchedAt": now_ms(),
+              "message": {"user": held.get("user") or "", "subject": held.get("subject") or "", "text": held.get("text") or "",
+                          "files": [{"name": "(removed)"}] * int(held.get("removedFiles") or 0)}}
+    store.write_json(root / store.INBOX / name, record)
+    path.unlink(missing_ok=True)
+    return {"ok": True, "released": name}
+
+
+def prune_quarantine(root: Path, days: float, now: float) -> None:
+    folder = root / store.QUARANTINE
+    try:
+        files = [p for p in folder.iterdir() if p.suffix == ".json" and not p.name.startswith(".")]
+    except OSError:
+        return
+    for p in files:
+        try:
+            if now - p.stat().st_mtime > days * 86400:
+                p.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def _gmail_thread_key(record) -> str | None:
+    if not isinstance(record, dict) or store.source_of(record) != "gmail":
+        return None
+    return f"gmail/{record.get('workspace')}/{record.get('threadTs')}"
+
+
 def _waits_for_parent(record: dict, root: Path) -> bool:
+    if store.source_of(record) != "slack":
+        return False
     message = record.get("message") if isinstance(record.get("message"), dict) else {}
     parent = message.get("thread_ts")
     if not store.valid_ts(parent) or parent == record.get("ts"):
@@ -294,24 +378,53 @@ def start_schedule(root: Path) -> None:
     status.save()
 
 
-def run_once(cfg: dict, root: Path, trigger: str, **kw) -> dict:
-    """Fetch, then process inbox/ (a fetch by hand also retries the failed files). Records lastRun."""
-    _work("fetch")
-    try:
-        got = F.fetch(cfg, root, **{k: v for k, v in kw.items() if k in ("get", "popen", "now")})
-    finally:
-        _work(None)
-    status = Status(root)
-    at = now_ms()
-    status.data["lastRun"] = {"at": at, "trigger": trigger, "mode": (cfg.get("source") or {}).get("mode"),
-                              "fetched": got["fetched"], "errors": got["errors"][:ERRORS_KEPT]}
-    record_outcome(status.data, trigger, bool(got["errors"]), at, cfg.get("schedule") or {})
-    for err in got["errors"]:
-        status.error(f"fetch: {err}")
-    status.save()
+def run_once(cfg: dict, root: Path, trigger: str, only: str | None = None, **kw) -> dict:
+    """Fetch, then process inbox/ (a fetch by hand also retries the failed files). Records each source's lastRun.
+
+    ``only``: "slack" or "gmail" for that source's retry step; None (a slot, or by hand) fetches every source that is
+    on. Slack's lastRun and retry stay where they were (status.lastRun, status.retry); Gmail's are under
+    status.sources.gmail, with its own retry steps: one failing source is not fetched again for the other's sake."""
+    fetched, errors = 0, []
+    if only in (None, "slack"):
+        _work("fetch")
+        try:
+            got = F.fetch(cfg, root, **{k: v for k, v in kw.items() if k in ("get", "popen", "now")})
+        finally:
+            _work(None)
+        status = Status(root)
+        at = now_ms()
+        status.data["lastRun"] = {"at": at, "trigger": trigger, "mode": (cfg.get("source") or {}).get("mode"),
+                                  "fetched": got["fetched"], "errors": got["errors"][:ERRORS_KEPT]}
+        record_outcome(status.data, trigger, bool(got["errors"]), at, cfg.get("schedule") or {})
+        for err in got["errors"]:
+            status.error(f"fetch: {err}")
+        status.save()
+        fetched, errors = got["fetched"], list(got["errors"])
+    if only in (None, "gmail") and C.gmail_on(cfg):
+        _work("fetch")
+        try:
+            got = gmail.fetch(cfg, root, **{k: v for k, v in kw.items() if k in ("now", "popen", "http")})
+        except Exception as exc:  # noqa: BLE001 — Gmail's fault is Gmail's; Slack's run above stands
+            got = {"fetched": 0, "errors": [f"gmail: unexpected {type(exc).__name__}: {exc}"], "inbox": 0, "spam": 0,
+                   "left": 0, "spamState": "error", "spamError": None}
+        finally:
+            _work(None)
+        status = Status(root)
+        at = now_ms()
+        src = status.data.setdefault("sources", {}).setdefault("gmail", {})
+        src["lastRun"] = {"at": at, "trigger": trigger, "fetched": got["fetched"], "inbox": got["inbox"],
+                          "spam": got["spam"], "left": got["left"], "errors": got["errors"][:ERRORS_KEPT]}
+        src["spam"] = {"state": got["spamState"], "error": got["spamError"], "at": at}
+        prune_quarantine(root, float((cfg.get("gmail") or {}).get("quarantineDays") or 30), time.time())
+        record_outcome(src, trigger, bool(got["errors"]), at, cfg.get("schedule") or {})
+        for err in got["errors"]:
+            status.error(f"fetch: {err}")
+        status.save()
+        fetched += got["fetched"]
+        errors += got["errors"]
     processed = process_inbox(cfg, root, force=(trigger == "manual"),
                               **{k: v for k, v in kw.items() if k in ("route", "apply_filter", "now")})
-    return {"fetched": got["fetched"], "errors": got["errors"], **processed}
+    return {"fetched": fetched, "errors": errors, **processed}
 
 
 def snapshot(cfg: dict | None, cfg_error: str | None, running: bool, now: float | None = None,
@@ -327,7 +440,7 @@ def snapshot(cfg: dict | None, cfg_error: str | None, running: bool, now: float 
 
 #: A Slack or Anthropic key's shape: never in an error the page shows (a fetch error is Slack's words, but kept safe).
 #: A URL's query is cut the same way (socket_mode.without_url_query: Slack's one-time ticket rides in one).
-KEY_SHAPE = re.compile(r"\b(?:xox[a-z]-|xapp-|sk-ant-)[A-Za-z0-9_-]+")
+KEY_SHAPE = re.compile(r"\b(?:xox[a-z]-|xapp-|sk-ant-|GOCSPX-|ya29\.)[A-Za-z0-9_.-]+|\b1//[A-Za-z0-9_-]{10,}")
 
 
 def _from_tilde(value):
@@ -369,7 +482,29 @@ def _snapshot(cfg: dict | None, cfg_error: str | None, running: bool, now: float
         "failed": [{"file": k, "stage": v.get("stage"), "error": v.get("error"), "at": v.get("at")} for k, v in sorted(failed.items())],
         "errors": (status.data.get("errors") if status else []) or [],
         "lastProcessed": status.data.get("lastProcessed") if status else None,
+        "sources": _sources(cfg, status),
     }
+
+
+def _sources(cfg: dict, status: "Status | None") -> dict:
+    """Each source that is on, beside Slack's own fields above: Gmail's last run, its retry, the spam folder's key
+    state ("ok" | "noKey" | "expired" | "error" | "off" | "never" before its first run), counts and errors only — no subject, no sender, no text."""
+    out: dict = {}
+    if C.gmail_on(cfg):
+        gm = cfg.get("gmail") or {}
+        src = ((status.data.get("sources") or {}).get("gmail") if status else None) or {}
+        spam = src.get("spam") if isinstance(src.get("spam"), dict) else {}
+        if not gm.get("includeSpam", True):
+            state = "off"
+        elif C.spam_key(cfg) is None:
+            state = "noKey"                       # whatever the last run said: the key is not there now
+        else:
+            state = spam.get("state") if spam.get("state") in ("ok", "expired", "error") else "never"
+        out["gmail"] = {"enabled": True, "name": gm.get("name") or "gmail", "includeSpam": bool(gm.get("includeSpam", True)),
+                        "modeNote": C.gmail_note(), "lastRun": src.get("lastRun"), "retry": src.get("retry"),
+                        "spam": {"state": state, "error": spam.get("error") if state in ("expired", "error") else None,
+                                 "at": spam.get("at")}}
+    return out
 
 
 class Service:
@@ -456,7 +591,7 @@ class Service:
             if self.on_change:
                 self.on_change(snap)
 
-    async def fetch_now(self, trigger: str = "manual", reserved: bool = False) -> tuple[int, dict]:
+    async def fetch_now(self, trigger: str = "manual", reserved: bool = False, only: str | None = None) -> tuple[int, dict]:
         """(status code, body): 409 while a fetch runs, 409 without a usable config. ``reserved``: start_fetch has
         already set ``running`` (so a second press made before this task runs is refused)."""
         if self.running and not reserved:
@@ -469,7 +604,7 @@ class Service:
         self._publish()
         loop = asyncio.get_running_loop()
         try:
-            got = await loop.run_in_executor(None, lambda: run_once(cfg, C.orchestration_dir(cfg), trigger, **self.work_kw))
+            got = await loop.run_in_executor(None, lambda: run_once(cfg, C.orchestration_dir(cfg), trigger, only, **self.work_kw))
             return 200, got
         except Exception as exc:  # noqa: BLE001 — said on the status; the schedule and the next press go on
             text = f"{trigger} fetch: unexpected {type(exc).__name__}: {exc}"
@@ -480,6 +615,21 @@ class Service:
         finally:
             self.running = False
             self._publish()
+
+    async def quarantine(self, body: dict) -> tuple[int, dict]:
+        cfg, err = self._config()
+        if cfg is None:
+            return 409, {"error": err or f"no {C.path()}"}
+        root = C.orchestration_dir(cfg)
+        try:
+            got = await asyncio.get_running_loop().run_in_executor(
+                None, lambda: quarantine_act(root, body.get("op"), body.get("file")))
+        except QuarantineError as exc:
+            return exc.status, {"error": str(exc)}
+        if self._wake is not None:
+            self._wake.set()       # a released mail is routed now
+        self._publish()
+        return 200, got
 
     def start_fetch(self) -> tuple[int, dict]:
         """The API's 今すぐ取る: start a fetch on the loop and answer at once (202), or why not (409)."""
@@ -533,11 +683,18 @@ class Service:
             status = Status(root) if (root / store.STATE).is_dir() else None
             base = schedule_base(status)
             due = due_trigger(status.data if status else None, base, time.time(), cfg.get("schedule") or {})
+            gmail_retry = (((status.data.get("sources") or {}).get("gmail") or {}).get("retry") or {}) if status else {}
+            gmail_due = C.gmail_on(cfg) and isinstance(gmail_retry.get("nextTryAt"), (int, float)) \
+                and time.time() * 1000 >= gmail_retry["nextTryAt"]
             if base is None:
                 # never run: make the folders and note when the schedule starts counting
                 await loop.run_in_executor(None, lambda: start_schedule(root))
-            elif due is not None:
+            elif due == "schedule":
                 await self.fetch_now(due)
+            elif due == "retry":
+                await self.fetch_now(due, only="slack")
+            elif gmail_due:
+                await self.fetch_now("retry", only="gmail")
             elif store.inbox_files(root):
                 kw = {k: v for k, v in self.work_kw.items() if k in ("route", "apply_filter")}
                 await loop.run_in_executor(None, lambda: process_inbox(cfg, root, **kw))

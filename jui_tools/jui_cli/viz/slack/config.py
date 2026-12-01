@@ -31,6 +31,13 @@ def mode_note() -> str:
 #: "" leaves --model off (claude's own default).
 CONNECTOR_MODEL = "claude-haiku-5-5"
 
+#: Gmail (design 2026-11-02 §9): the inbox's unread mail through the person's Gmail connector (claude -p, read tools
+#: only), the spam folder's unread mail through the Gmail API with a read-only key (no LLM: the connector does not
+#: return spam). Off until enabled. Names a Slack workspace cannot take: the source names.
+SOURCE_NAMES = ("slack", "gmail", "notion")
+GMAIL_NOTE = "The inbox's mail passes through Claude (Anthropic) before the filter; the spam folder's does not"
+GMAIL_SCOPE = "https://www.googleapis.com/auth/gmail.readonly"
+
 DEFAULT: dict = {
     "orchestrationDir": "~/slack-orchestration",
     "schedule": {"everyHours": 24, "at": "09:00"},
@@ -46,6 +53,7 @@ DEFAULT: dict = {
         "adapter": "haiku",
         "anthropicApiKey": "", "typesafeApiKey": "",
         "confidenceMin": 0.6,
+        "maxChars": 4000,
         "prompt": {
             "instructions": "Decide which project this Slack message is about.",
             "projects": {},
@@ -54,6 +62,18 @@ DEFAULT: dict = {
     },
     "taskPrompt": "",
     "autoForwardReplies": True,
+    "gmail": {
+        "enabled": False,
+        "_note": GMAIL_NOTE,
+        "name": "gmail",
+        "includeSpam": True,
+        "maxPerRun": 50,
+        "maxChars": 4000,
+        "connectorModel": None,
+        "autoForwardReplies": False,
+        "quarantineDays": 30,
+        "spamApi": {"clientId": "", "clientSecret": "", "refreshToken": ""},
+    },
 }
 
 
@@ -108,6 +128,8 @@ def validate(cfg: dict) -> None:
             raise ConfigError("each workspace needs a name")
         if not safe_name(ws["name"]):
             raise ConfigError(f"workspace name {ws['name']!r}: letters, digits, '.', '_' and '-' only")
+        if ws["name"] in SOURCE_NAMES:
+            raise ConfigError(f"workspace name {ws['name']!r} is a source's name (slack, gmail, notion)")
         for key in ("token", "appToken"):
             if key in ws and not isinstance(ws[key], str):
                 raise ConfigError(f"workspace {ws['name']}: {key} must be a string")
@@ -138,6 +160,30 @@ def validate(cfg: dict) -> None:
             raise ConfigError(f"project id {pid!r}: letters, digits, '.', '_' and '-', not a reserved name")
     if not isinstance((cfg.get("filter") or {}).get("extraPatterns"), list):
         raise ConfigError("filter.extraPatterns must be a list")
+    rmax = router.get("maxChars", 4000)
+    if not isinstance(rmax, int) or isinstance(rmax, bool) or not 200 <= rmax <= 20000:
+        raise ConfigError("router.maxChars must be a whole number from 200 to 20000")
+    _validate_gmail(cfg.get("gmail"))
+
+
+def _validate_gmail(gm) -> None:
+    if not isinstance(gm, dict):
+        raise ConfigError("gmail must be an object")
+    for key in ("enabled", "includeSpam", "autoForwardReplies"):
+        if not isinstance(gm.get(key), bool):
+            raise ConfigError(f"gmail.{key} must be true or false")
+    if not isinstance(gm.get("name"), str) or not safe_name(gm["name"]):
+        raise ConfigError("gmail.name: letters, digits, '.', '_' and '-' only")
+    for key, low, high in (("maxPerRun", 1, 500), ("maxChars", 200, 20000), ("quarantineDays", 1, 365)):
+        value = gm.get(key)
+        if not isinstance(value, int) or isinstance(value, bool) or not low <= value <= high:
+            raise ConfigError(f"gmail.{key} must be a whole number from {low} to {high}")
+    model = gm.get("connectorModel")
+    if model is not None and (not isinstance(model, str) or (model and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:@\[\]/-]*", model))):
+        raise ConfigError("gmail.connectorModel must be a model name, \"\" or null (source.connectorModel)")
+    api = gm.get("spamApi")
+    if not isinstance(api, dict) or not all(isinstance(api.get(k, ""), str) for k in ("clientId", "clientSecret", "refreshToken")):
+        raise ConfigError("gmail.spamApi: clientId, clientSecret and refreshToken must be strings")
 
 
 def safe_name(name: str) -> bool:
@@ -191,4 +237,26 @@ def public_view(cfg: dict) -> dict:
     for key in ("anthropicApiKey", "typesafeApiKey"):
         if key in router:
             router[key] = bool(router[key])
+    api = (out.get("gmail") or {}).get("spamApi")
+    if isinstance(api, dict):
+        for key in ("clientSecret", "refreshToken"):
+            if key in api:
+                api[key] = bool(api[key])
     return out
+
+
+def gmail_note() -> str:
+    from .. import i18n
+    return i18n.tl("srv.slack.gmailNote")
+
+
+def gmail_on(cfg: dict | None) -> bool:
+    return bool(((cfg or {}).get("gmail") or {}).get("enabled"))
+
+
+def spam_key(cfg: dict) -> dict | None:
+    """The spam folder's API key when all three parts are set, else None."""
+    api = ((cfg.get("gmail") or {}).get("spamApi")) or {}
+    if all(isinstance(api.get(k), str) and api[k] for k in ("clientId", "clientSecret", "refreshToken")):
+        return {k: api[k] for k in ("clientId", "clientSecret", "refreshToken")}
+    return None

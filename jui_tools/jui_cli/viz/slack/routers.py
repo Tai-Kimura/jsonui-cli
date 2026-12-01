@@ -15,6 +15,7 @@ test replaces; nothing here calls the network at import.
 from __future__ import annotations
 
 import json
+import re
 import urllib.error
 import urllib.request
 
@@ -53,9 +54,24 @@ def choices(prompt: dict) -> dict[str, str]:
     return projects
 
 
-def message_text(message: dict) -> str:
-    return (f"workspace: {message.get('workspace')}\nchannel: {message.get('channel')}\n"
-            f"user: {message.get('user')}\n\n{message.get('text') or ''}")
+TEXT_MAX = 4000
+
+
+def message_text(message: dict, limit: int = TEXT_MAX) -> str:
+    """What the router reads: where it came from, then the text inside <message>, cut to ``limit`` (router.maxChars).
+    The text cannot close the wrapper; whatever it says, the answer is one of the choices (the route tool's enum)."""
+    text = str(message.get("text") or "")
+    if len(text) > limit:
+        text = text[:limit] + "\n…"
+    text = re.sub(r"</?\s*message\b", "(message", text, flags=re.I)
+    head = ""
+    if message.get("source") and message.get("source") != "slack":
+        head = f"source: {message.get('source')}\n"
+    head += f"workspace: {message.get('workspace')}\nchannel: {message.get('channel')}\nuser: {str(message.get('user') or '')[:200]}\n"
+    if message.get("subject"):
+        subject = re.sub(r"</?\s*message\b", "(message", str(message.get("subject"))[:200], flags=re.I)
+        head += f"subject: {' '.join(subject.split())}\n"
+    return f"{head}\n<message>\n{text}\n</message>"
 
 
 def haiku(message: dict, router_cfg: dict) -> dict:
@@ -107,7 +123,11 @@ def route(message: dict, router_cfg: dict, timeout: float = adapters.TIMEOUT_SEC
     """{adapter, choice, confidence}; choice is a project id, "chitchat", or anything else the adapter said
     (the intake puts an unknown choice in _unsorted/). Raises RouterError."""
     name = router_cfg.get("adapter") or "haiku"
-    sent = {k: message.get(k) for k in ("workspace", "channel", "user", "ts", "text")}
+    sent = {k: message.get(k) for k in ("workspace", "channel", "user", "ts", "text", "source", "subject")
+            if k in ("workspace", "channel", "user", "ts", "text") or message.get(k)}
+    limit = router_cfg.get("maxChars") if isinstance(router_cfg.get("maxChars"), int) else TEXT_MAX
+    if isinstance(sent.get("text"), str) and len(sent["text"]) > limit:
+        sent["text"] = sent["text"][:limit] + "\n…"
     if name == "haiku":
         got = haiku(sent, router_cfg)
     elif name == "jev":

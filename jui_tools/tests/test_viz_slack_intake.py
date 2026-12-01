@@ -78,7 +78,7 @@ def test_a_project_a_low_confidence_an_unknown_choice_and_chitchat(tmp_path):
     route = FakeRoute([{"choice": "shop", "confidence": 0.9}, {"choice": "booking", "confidence": 0.3},
                        {"choice": "nope", "confidence": 0.99}, {"choice": "chitchat", "confidence": 0.95}])
     got = I.process_inbox(cfg, root, route=route)
-    assert got == {"projects": 1, "unsorted": 2, "chitchat": 1, "failed": 0, "waiting": 0, "followed": 0}
+    assert got == {"projects": 1, "unsorted": 2, "chitchat": 1, "failed": 0, "waiting": 0, "followed": 0, "quarantined": 0}
     assert files_under(root) == ["_unsorted/1730000002.000100-acme-C0123.json",
                                  "_unsorted/1730000003.000100-acme-C0123.json",
                                  "projects/shop/1730000001.000100-acme-C0123.json"]
@@ -700,7 +700,7 @@ def test_the_service_fetches_when_a_slot_is_due_and_by_hand_once_at_a_time(tmp_p
     asyncio.run(go())
     assert files_under(root) == [f"projects/shop/{recent}-acme-C0123.json"]    # once: the manual fetch took nothing again
     last = snaps[-1]
-    assert last["lastRun"]["trigger"] == "manual" and last["counts"] == {"inbox": 0, "projects": {"shop": 1}, "unsorted": 0}
+    assert last["lastRun"]["trigger"] == "manual" and last["counts"] == {"inbox": 0, "projects": {"shop": 1}, "unsorted": 0, "quarantine": 0}
     assert last["nextRun"] > time.time() * 1000 and last["running"] is False
 
 

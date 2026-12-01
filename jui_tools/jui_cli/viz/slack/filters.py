@@ -8,7 +8,9 @@ Another adapter is a Python file (filter.adapter = its path) defining::
 
     def filter_message(record: dict) -> tuple[dict, dict]:
         # record: one inbox file {workspace, channel, ts, permalink, message: <the Slack message as fetched>, via}
-        # returns ({"text": str, "user": str, "permalink": str}, {"removedFiles": int, "redactions": int})
+        #         (a Gmail file also has source "gmail", threadTs (its thread id), id, spam, and message.subject)
+        # returns ({"text": str, "user": str, "permalink": str[, "subject": str]}, {"removedFiles": int, "redactions": int})
+        # (a subject the adapter does not return is dropped, never passed on unfiltered)
 
 It runs in a child ``python -I`` (adapters.run_file), so a crash, a hang or an exit stays there. Whatever goes wrong
 — an exception, a timeout, a wrong shape — raises FilterError, and the intake keeps the message in inbox/ and routes
@@ -108,16 +110,20 @@ def builtin(record: dict, extra: list | None = None) -> tuple[dict, dict]:
     files = message.get("files") if isinstance(message.get("files"), list) else []
     compiled = compile_patterns(extra or [])
     text, n = redact(str(message.get("text") or ""), compiled)
-    return ({"text": text, "user": str(message.get("user") or message.get("username") or message.get("bot_id") or ""),
-             "permalink": str(record.get("permalink") or "")},
-            {"removedFiles": len(files), "redactions": n})
+    out = {"text": text, "user": str(message.get("user") or message.get("username") or message.get("bot_id") or ""),
+           "permalink": str(record.get("permalink") or "")}
+    if isinstance(message.get("subject"), str):
+        out["subject"], m = redact(message["subject"], compiled)
+        n += m
+    return out, {"removedFiles": len(files), "redactions": n}
 
 
 def apply(record: dict, filter_cfg: dict, timeout: float = adapters.TIMEOUT_SEC) -> dict:
     """The filtered message in the shape of a projects/ file (router added later). Raises FilterError."""
     adapter = (filter_cfg or {}).get("adapter") or "builtin"
     raw_message = record.get("message") if isinstance(record.get("message"), dict) else None
-    if raw_message is not None and isinstance(raw_message.get("text"), str):
+    source = store.source_of(record)
+    if source == "slack" and raw_message is not None and isinstance(raw_message.get("text"), str):
         # the filter, the router and the robot all read the text as written, not Slack's escaped form
         record = {**record, "message": {**raw_message, "text": slack_plain(raw_message["text"])}}
     if adapter == "builtin":
@@ -142,6 +148,19 @@ def apply(record: dict, filter_cfg: dict, timeout: float = adapters.TIMEOUT_SEC)
         if not isinstance(value, int) or isinstance(value, bool) or value < 0:
             raise FilterError(f"{adapter}: {key} must be an int >= 0")
     raw = record.get("message") if isinstance(record.get("message"), dict) else {}
+    if source == "gmail":
+        thread = record.get("threadTs")
+        if not store.valid_gmail_id(thread) or not store.valid_gmail_id(record.get("id")):
+            raise FilterError("gmail: the file has no thread id or message id")
+        return {
+            "source": "gmail", "workspace": record.get("workspace"), "channel": record.get("channel"),
+            "user": str(msg.get("user") or ""), "ts": record.get("ts"), "threadTs": thread, "replyCount": 0,
+            "id": record.get("id"), "spam": record.get("spam") is True, "via": str(record.get("via") or ""),
+            "subject": str(msg.get("subject") or "") if isinstance(msg.get("subject"), str) else "",
+            "text": msg["text"], "permalink": str(msg.get("permalink") or ""),
+            "removedFiles": stats["removedFiles"], "redactions": stats["redactions"],
+            **({"released": True} if record.get("released") is True else {}),
+        }
     thread_ts = raw.get("thread_ts") if store.valid_ts(raw.get("thread_ts")) else record.get("ts")
     reply_count = raw.get("reply_count")
     return {

@@ -88,18 +88,25 @@ function sfRobotLabel(s) { return s.robot && typeof s.robot.label === 'string' ?
 function sfRobotHTML(s) {
   const r = s.robot;
   if (!r) {
-    return `<p class="sf-none">${esc(tl('sf.robot.none'))}</p>${sfCopyHTML(String(s.robotLaunch || ''), tl('sf.robot.launch'))}`;
+    return `<p class="sf-none">${esc(tl('sf.robot.none'))}</p>${sfBroadHTML(s)}${sfCopyHTML(String(s.robotLaunch || ''), tl('sf.robot.launch'))}`;
   }
   const st = robotState[r.label] || { state: 'idle', act: '' };
   const lamp = LAMP_TEXT[st.state] || st.state;
   // the session's name (claude -n, from robotLaunch) where it has one, its label beside it
   const name = typeof r.title === 'string' && r.title.trim() ? r.title.trim() : '';
   return `<p class="sf-who"><span class="sf-lamp" data-state="${esc(st.state)}"></span><b class="sf-robot-name">${esc(name || r.label)}</b>${name ? ` <span class="sf-act">${esc(r.label)}</span>` : ''} ${esc(lamp)} <span class="sf-act">${esc(st.act || '')}</span></p>`
+    + sfBroadHTML(s)
     + (r.canPrompt ? '' : `<p class="sf-why">${esc(tl('sf.robot.cannot', { why: String(r.why || '') }))}</p>${sfCopyHTML(String(s.robotLaunch || ''), tl('sf.robot.launch'))}`);
+}
+/* The robot starts reading the folder and writing tasks/ only (slack_room.ROBOT_FLAGS); an allow rule in the settings
+   it reads that names a tool without a path, or a whole MCP server, widens that again (measured 12-01): named here. */
+function sfBroadHTML(s) {
+  const rules = Array.isArray(s.robotBroadAllows) ? s.robotBroadAllows.filter((x) => typeof x === 'string') : [];
+  return rules.length ? `<p class="sf-why sf-broad">${esc(tl('sf.robot.broad', { rules: rules.join(', ') }))}</p>` : '';
 }
 function sfRenderRobot(s) {
   const r = s.robot, st = r ? robotState[r.label] || {} : {};
-  keyed($('sf-robot'), JSON.stringify([r, st.state, st.act, s.robotLaunch]), () => sfRobotHTML(s));
+  keyed($('sf-robot'), JSON.stringify([r, st.state, st.act, s.robotLaunch, s.robotBroadAllows]), () => sfRobotHTML(s));
   const can = !!(r && r.canPrompt);
   $('sf-say').disabled = !can;
   $('sf-send').disabled = !can;
@@ -122,13 +129,37 @@ function sfFlowHTML(s) {
     : s.note === 'busy' ? tl('sf.flow.note.busy') : '';
   const binsHTML = by.map(([p, n]) => `<li><span class="sf-bin-dot" style="background:${esc(sfProjectColor(p))}"></span>${esc(p)} <b>${esc(String(n))}</b></li>`).join('');
   const rowsHTML = recent.map((r) => `<li class="sf-msg" data-sf-msg="${esc(String(r.path || ''))}"><span class="sf-to" style="border-color:${esc(sfProjectColor(String(r.projectId || '')))}">${esc(String(r.projectId || ''))}</span>`
-    + `<span class="sf-from">${esc(String(r.channel || ''))} · ${esc(String(r.user || ''))}</span><span class="sf-head">${esc(r.broken ? tl('sf.flow.broken') : String(r.head || ''))}</span></li>`).join('');
+    + `<span class="sf-from">${sfSourceMarkHTML(r)}${esc(String(r.channel || ''))} · ${esc(String(r.user || ''))}</span>`
+    + (r.subject ? `<span class="sf-subject">${esc(String(r.subject))}</span>` : '')
+    + `<span class="sf-head">${esc(r.broken ? tl('sf.flow.broken') : String(r.head || ''))}</span></li>`).join('');
   return `<p class="sf-counts">${esc(tl('sf.flow.counts', { total: Number(a.total) || 0, pending: Number(a.pending) || 0, unsorted: Number(a.unsorted) || 0 }))}</p>`
     + (note ? `<p class="sf-why">${esc(note)}</p>` : '')
     + (Number(s.toldAt) > 0 ? `<p class="dev-note">${esc(tl('sf.flow.told', { at: sfClock(s.toldAt), n: Number(s.told) || 0 }))}</p>` : '')
     + (by.length ? `<ul class="sf-bins">${binsHTML}</ul>` : '')
     + (recent.length ? `<ol class="sf-msgs">${rowsHTML}</ol>` : `<p class="sf-none">${esc(tl('sf.flow.none'))}</p>`)
+    + sfQuarantineHTML(s.quarantine)
     + sfUnsortedHTML(a);
+}
+/* Where a message came from (slack/intake: source), and spam's mark: a mark and a word for a screen reader. */
+function sfSourceMarkHTML(r) {
+  const src = r && r.source === 'gmail' ? 'gmail' : 'slack';
+  const mark = src === 'gmail' ? '✉' : '#', word = src === 'gmail' ? tl('sf.src.gmail') : tl('sf.src.slack');
+  return `<span class="sf-src" data-src="${esc(src)}" title="${esc(word)}" aria-label="${esc(word)}">${esc(mark)}</span>`
+    + (r && r.spam ? `<span class="sf-spam">${esc(tl('sf.src.spam'))}</span>` : '');
+}
+/* Spam held for the person (_quarantine/, design 2026-11-02 §9.14.4): never routed, told to the robot or forwarded
+   until 通す. Every word is escaped; no link is drawn (a mail's URL stays words). */
+function sfQuarantineHTML(q) {
+  const rows = q && Array.isArray(q.rows) ? q.rows : [], n = q ? Number(q.total) || 0 : 0;
+  if (!n) return '';
+  const rowsHTML = rows.map((r) => `<li class="sf-msg sf-held"><span class="sf-to sf-to-none">${esc(tl('sf.src.spam'))}</span>`
+    + `<span class="sf-from">${esc(String(r.user || ''))}</span>`
+    + `<span class="sf-subject">${esc(r.broken ? tl('sf.flow.broken') : String(r.subject || ''))}</span>`
+    + `<span class="sf-head">${esc(String(r.head || ''))}</span>`
+    + `<span class="sf-held-act"><button type="button" class="wb-btn" data-sf-q="release" data-sf-q-file="${esc(String(r.file || ''))}">${esc(tl('sf.q.release'))}</button>`
+    + `<button type="button" class="wb-btn" data-sf-q="delete" data-sf-q-file="${esc(String(r.file || ''))}">${esc(tl('sf.q.delete'))}</button></span></li>`).join('');
+  return `<details class="sf-quarantine" open><summary>${esc(tl('sf.q.summary', { n }))}</summary>`
+    + `<p class="dev-note">${esc(tl('sf.q.note'))}</p><ol class="sf-msgs">${rowsHTML}</ol></details>`;
 }
 /* What the router could not decide (_unsorted/): its own list, closed under a line that says how many. Each row says
    what the router guessed and how sure it was, or that it only followed its thread's first message. */
@@ -150,7 +181,7 @@ function sfRenderFlow(s) {
   // the not-sorted list stays open when a new arrival draws the panel again
   const was = $('sf-flow-body').querySelector('details.sf-unsorted');
   const open = !!(was && was.open);
-  keyed($('sf-flow-body'), JSON.stringify([s.arrivals, s.note, s.toldAt, s.told]), () => sfFlowHTML(s));
+  keyed($('sf-flow-body'), JSON.stringify([s.arrivals, s.note, s.toldAt, s.told, s.quarantine]), () => sfFlowHTML(s));
   const now = $('sf-flow-body').querySelector('details.sf-unsorted');
   if (now && open) now.open = true;
   sfRenderIntake();
@@ -175,7 +206,7 @@ function sfRenderIntake() {
    first one's words, with a hint where the fix is known; and the connector's warning (modeNote) while mode is
    connector. The server writes paths from ~ and keeps no key in them (slack/intake.py); a key-shaped word is masked
    here again. */
-const SF_KEY_SHAPE = /\b(?:xox[a-z]-|xapp-|sk-ant-)[A-Za-z0-9_-]+/g;
+const SF_KEY_SHAPE = /\b(?:xox[a-z]-|xapp-|sk-ant-|GOCSPX-|ya29\.)[A-Za-z0-9_.-]+|\b1\/\/[A-Za-z0-9_-]{10,}/g;
 function sfFetchHint(text) {
   /* Socket Mode's line (slack/socket_mode.py): no appToken; apps.connections.open's Slack error, HTTP status or
      aiohttp's words; the connection closed; disconnect: link_disabled; aiohttp's or the OS's words from the WebSocket. */
@@ -198,6 +229,7 @@ function sfRenderFetchErrors(k) {
   setText(el, text ? tl('sf.intake.errors', { n: errs.length, error: text }) + (hint ? tl('sf.intake.sep') + hint : '') : '');
   el.hidden = !text;
   sfRenderSocket(k);
+  sfRenderSources(k);
   const connector = !!(k && k.configured && k.mode === 'connector');
   setText(note, connector ? tl('sf.intake.modeNote', { note: tl('srv.slack.modeNote') }) : '');
   note.hidden = !connector;
@@ -232,6 +264,41 @@ function sfRenderSocket(k) {
   });
   setHTML(box, rowsHTML.join(''));
   box.hidden = !rowsHTML.length;
+}
+/* The sources beside Slack (design 2026-11-02 §9.10): one line each while it is on — the last fetch, what it took,
+   the spam folder's key state with what to do about it, the last error; and the note that the inbox's mail passes
+   through Claude. Counts and times only: no subject, no sender. */
+function sfRenderSources(k) {
+  const box = $('sf-sources');
+  const g = k && k.configured && k.sources && k.sources.gmail && typeof k.sources.gmail === 'object' ? k.sources.gmail : null;
+  if (!g) { setHTML(box, ''); box.hidden = true; return; }
+  const last = g.lastRun && typeof g.lastRun === 'object' ? g.lastRun : null;
+  const errs = last && Array.isArray(last.errors) ? last.errors.filter((e) => typeof e === 'string') : [];
+  const spam = g.spam && typeof g.spam === 'object' ? g.spam : {};
+  const parts = [last ? tl('sf.src.gmail.last', { at: sfClock(last.at), inbox: Number(last.inbox) || 0, spam: Number(last.spam) || 0 }) : tl('sf.src.gmail.never')];
+  if (last && Number(last.left) > 0) parts.push(tl('sf.src.left', { n: Number(last.left) }));
+  const spamLine = spam.state === 'off' ? tl('sf.src.spam.off') : spam.state === 'noKey' ? tl('sf.src.spam.noKey')
+    : spam.state === 'expired' ? tl('sf.src.spam.expired') : spam.state === 'error' ? tl('sf.src.spam.error', { error: String(spam.error || '').replace(SF_KEY_SHAPE, '…') }) : '';
+  const bad = errs.length > 0 || spam.state === 'noKey' || spam.state === 'expired' || spam.state === 'error';
+  const err = errs.length ? String(errs[0]).replace(SF_KEY_SHAPE, '…') : '';
+  const hint = err ? sfGmailHint(err) : '';
+  setHTML(box, `<li class="${bad ? 'sf-socket-off' : 'sf-socket-on'}"><span class="sf-lamp" data-state="${bad ? 'idle' : 'typing'}"></span>`
+    + `<span class="sf-socket-line"><span class="sf-src" data-src="gmail">✉</span> ${esc(tl('sf.src.gmail.name', { name: String(g.name || 'gmail') }))} ${esc(parts.join(tl('sf.intake.sep')))}</span>`
+    + (spamLine ? `<span class="sf-why">${esc(spamLine)}</span>` : '')
+    + (err ? `<span class="sf-why">${esc(tl('sf.intake.errors', { n: errs.length, error: err }) + (hint ? tl('sf.intake.sep') + hint : ''))}</span>` : '')
+    + `<span class="dev-note sf-src-note">${esc(String(g.modeNote || ''))}</span></li>`);
+  box.hidden = false;
+}
+function sfGmailHint(text) {
+  if (/connect Gmail again|has no (?:search_threads|get_thread|get_message)/.test(text)) return tl('sf.src.hint.reconnect');
+  if (/does not know|built-in tools/.test(text)) return tl('sf.src.hint.tools');
+  if (/claude not found/.test(text)) return tl('sf.src.hint.claude');
+  return '';
+}
+async function sfQuarantine(btn) {
+  btn.disabled = true;
+  const got = await sfPost('/api/slack/quarantine', { op: btn.dataset.sfQ, file: btn.dataset.sfQFile });
+  if (!got.ok) { btn.disabled = false; setText($('sf-intake'), tl('sf.failed', { error: got.error || String(got.status) })); }
 }
 async function sfFetch() {
   $('sf-fetch').disabled = true;
@@ -1180,6 +1247,8 @@ sfEl.addEventListener('keydown', (e) => {
   else if (SF.sel) sfView(true, SF.lane); else if (SF.lane) sfView(true); else if (SF.full) sfFull(false); else sfClose();
 });
 sfEl.addEventListener('click', async (e) => {
+  const held = e.target.closest('[data-sf-q]');
+  if (held) { sfQuarantine(held); return; }
   const copy = e.target.closest('[data-sf-copy]');
   if (copy) {
     try { await navigator.clipboard.writeText(copy.dataset.sfCopy); setText(copy, tl('sf.copied')); } catch (err) { setText(copy, tl('sf.copy.failed')); }

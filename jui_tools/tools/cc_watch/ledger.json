@@ -105,7 +105,7 @@
     {
       "id": "cli-args",
       "name": "起動の引数（-n / --name、-p、--resume、--settings、--plugin-dir ほか）",
-      "relies_on": "the main command's options our launchers pass and our pages tell the user to type; the call bell's command line (viz/callcmd.py): `claude --channels plugin:jui-viz@jsonui --name=<name> <prompt>`, the --name=<value> form unmeasured on a real launch; the Slack intake's connector (viz/slack/fetch.py, source.mode connector): `claude -p <prompt> --output-format stream-json --verbose --permission-mode dontAsk --tools \"\" --allowedTools <the Slack read tools, by name, comma-joined> --disallowedTools <the Slack write, search and profile tools, by name, comma-joined> [--model <source.connectorModel>]`, run without a screen in <orchestrationDir>/.state; its stdout one JSON record per line: the system/init record's \"tools\" (the Slack connector's tools named mcp__claude_ai_Slack__<tool>, read before the model runs, the run stopped when a read tool is missing, an unknown Slack tool or a built-in tool is listed) and the result record's \"result\" (the model's text, a JSON array cut out of it) and \"is_error\" — the flags probed; dontAsk, the per-name allow and the deny measured with a stand-in MCP server (a deny wins over a settings allow); the Slack tools' names, the init listing claude.ai connectors and the result's shape unmeasured on a real launch",
+      "relies_on": "the main command's options our launchers pass and our pages tell the user to type; the call bell's command line (viz/callcmd.py): `claude --channels plugin:jui-viz@jsonui --name=<name> <prompt>`, the --name=<value> form unmeasured on a real launch; the Slack intake's connector (viz/slack/fetch.py, source.mode connector): `claude -p <prompt> --output-format stream-json --verbose --permission-mode dontAsk --tools \"\" --allowedTools <the Slack read tools, by name, comma-joined> --disallowedTools <the Slack write, search and profile tools, by name, comma-joined> [--model <source.connectorModel>]`, run without a screen in <orchestrationDir>/.state; its stdout one JSON record per line: the system/init record's \"tools\" (the Slack connector's tools named mcp__claude_ai_Slack__<tool>, read before the model runs, the run stopped when a read tool is missing, an unknown Slack tool or a built-in tool is listed) and the result record's \"result\" (the model's text, a JSON array cut out of it) and \"is_error\" — the flags probed; dontAsk, the per-name allow and the deny measured with a stand-in MCP server (a deny wins over a settings allow); the Slack tools' names, the init listing claude.ai connectors and the result's shape unmeasured on a real launch; the Gmail intake (viz/slack/connector.py, viz/slack/gmail.py): `claude -p <prompt> --output-format stream-json --verbose --permission-mode dontAsk --tools \"\" --allowedTools <the Gmail read tools by name> --disallowedTools <its other tools by name> [--model m]`, the stream's system/init carrying \"tools\" (read before the model acts) and a result record whose \"result\" is the text, the Gmail connector's MCP server named claude_ai_Gmail with search_threads, get_thread and get_message — dontAsk, the allow and deny by name and --tools \"\" measured 12-01 with a fake MCP server in a temporary config folder (a deny removes the tool; a broad allow in settings beats an allow by name), the connector's names read from a session's tool list 12-01, a real claude.ai connector in a run of this shape unmeasured",
       "probe": "cli_flags",
       "impact": "viz の呼び出し・名札（-n）、session-recovery の起こし直し（--resume）が動かない、Slack の取り込みを connector で取ると何も取れない（状態にエラー。api の取り込みは変わらない）",
       "files": [
@@ -122,6 +122,8 @@
         "jui_tools/jui_cli/viz/callcmd.py",
         "jui_tools/tools/viz_promo/capture.py",
         "jui_tools/jui_cli/viz/slack/fetch.py",
+        "jui_tools/jui_cli/viz/slack/connector.py",
+        "jui_tools/jui_cli/viz/slack/gmail.py",
         "jui_tools/jui_cli/viz/slack_room.py"
       ]
     },
@@ -327,6 +329,8 @@
     }
   ],
   "not_relying": {
+    "jui_tools/jui_cli/viz/slack/sanitize.py": "メールの HTML を字にし、見えない文字を捨て、長さで切るだけ。CLI・フック・設定の形は読まない",
+    "jui_tools/jui_cli/viz/slack/gmail_auth.py": "Google の OAuth（127.0.0.1 で答えを受ける）で迷惑メールの読みの鍵を作り、slack.json に書くだけ。claude を起動せず、CLI・設定の形は読まない",
     "jui_tools/jui_cli/viz/sources/codex_clients.py": "OS open-file owners and Codex terminal process identities; no Claude Code dependency.",
     "jui_tools/jui_cli/viz/sources/codex_history.py": "Codex rollout response_item records only; no Claude Code dependency.",
     "jui_tools/jui_cli/viz/attachments.py": "プロンプトの添付を viz の私用の場所に保存し、消すだけ。CLI の形は読まず、受け手の設定も許可の規則も書かない。受け手の Read が許可を求めること（10-20 の測り 1）は、許可の板にそのまま出るだけで、この file の動作はそれに依らない",

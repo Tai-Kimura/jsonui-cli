@@ -116,10 +116,19 @@ def register_viz_command(subparsers: argparse._SubParsersAction) -> None:
     cl.add_argument("provider", nargs="?", choices=["lmstudio", "ollama"], help="ensure: the server's provider")
     cl.add_argument("--json", action="store_true", help="Machine-readable output")
 
+    slack = sub.add_parser("slack", help="The sorting factory's intake: make the Gmail spam folder's read-only key")
+    slack.add_argument("slack_action", choices=["gmail-auth"],
+                       help="gmail-auth: make the key (gmail.readonly) and write it to slack.json's gmail.spamApi")
+
     relay = sub.add_parser("relay", help="Register the permission relay (an MCP channel) with Claude Code")
     relay.add_argument("relay_action", nargs="?", choices=["install", "uninstall", "status"])
     relay.add_argument("--dry-run", dest="dry_run", action="store_true", help="Show the command, run nothing")
     relay.add_argument("--yes", action="store_true", help="Do not ask before running claude mcp")
+
+
+def _cmd_slack(args) -> int:
+    from ..viz.slack import gmail_auth
+    return gmail_auth.main()
 
 
 def cmd_viz(args: argparse.Namespace) -> int:
@@ -140,10 +149,11 @@ def cmd_viz(args: argparse.Namespace) -> int:
         "prices": _cmd_prices,
         "cloud-prices": _cmd_cloud_prices,
         "codex-local": _cmd_codex_local,
+        "slack": _cmd_slack,
     }
     handler = handlers.get(getattr(args, "viz_cmd", None))
     if handler is None:
-        _err("usage: jui viz {serve,start,status,stop,open,doctor,hooks,statusline,relay,export-demo,strings,prices,cloud-prices,codex-local}")
+        _err("usage: jui viz {serve,start,status,stop,open,doctor,hooks,statusline,relay,export-demo,strings,prices,cloud-prices,codex-local,slack}")
         return 1
     try:
         # Every command that reads or writes the runtime folder moves the old one first; export-demo uses none.

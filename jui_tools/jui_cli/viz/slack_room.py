@@ -65,6 +65,34 @@ NOTIFY_FILES_MAX = 40          # files named in one prompt to the robot
 NOTIFY_GAP_MS = 20_000         # the robot is told again no sooner than this after a prompt to it
 PROMPT_MAX = 20_000            # characters of one prompt kept from the board
 LAUNCH_COMMAND = launch.START_CHANNELS
+QUARANTINE_SHOWN = 50
+#: The sorting robot's own start (design 2026-11-02 §9.14.4): it reads the folder and writes tasks/, nothing else. It
+#: runs in <orchestrationDir> (the command starts with cd), so the rules are relative to it. Measured 12-01 (a
+#: temporary config folder, a fake channel server): the channel's prompt arrives; tasks/ is written; a write outside
+#: tasks/, Bash and an MCP write tool are refused. A broad allow in the person's settings (Write, Edit) widens the
+#: file rules again: robot_settings_warning says so on the page.
+ROBOT_FLAGS = ('--permission-mode dontAsk --tools Read,Write,Edit '
+               '--allowedTools "Read(./**)" "Write(./tasks/**)" "Edit(./tasks/**)" '
+               '--disallowedTools Bash WebFetch WebSearch')
+_BROAD = re.compile(r"^(?:Write|Edit|MultiEdit|NotebookEdit|Bash|WebFetch|WebSearch)(?:\(\*{0,2}\))?$|^mcp__[^_]+(?:_[^_]+)*(?:__\*)?$")
+
+
+def robot_settings_warning(root: Path, home: Path | None = None) -> list[str]:
+    """The allow rules, in the settings the robot reads (the person's and the folder's), that would let it do more than
+    its start says: a tool allowed without a path (Write, Edit, Bash, ...) or a whole MCP server. Names only."""
+    home = home or Path.home()
+    found: list[str] = []
+    for f in (home / ".claude/settings.json", home / ".claude/settings.local.json",
+              root / ".claude/settings.json", root / ".claude/settings.local.json"):
+        try:
+            data = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, ValueError, UnicodeDecodeError):
+            continue
+        allow = ((data.get("permissions") or {}).get("allow") or []) if isinstance(data, dict) else []
+        for rule in allow if isinstance(allow, list) else []:
+            if isinstance(rule, str) and _BROAD.match(rule.strip()) and rule not in found:
+                found.append(rule.strip())
+    return found[:20]
 # What the robot may read of the session a task went to (ticket 2026-11-06-viz-slack-robot-reads-the-assigned-sessions-talk).
 CONTEXT_DIR = ".state/context"
 CONTEXT_MAX = 16_000           # characters of one excerpt; the newest are kept
@@ -350,10 +378,28 @@ def refusal_kind(status, why) -> str:
     return "other"
 
 
+def _source_fields(data: dict) -> dict:
+    """A projects/ file's source marks, for the room and the robot: where it came from (slack for a file written before
+    the source was recorded), spam (a Gmail mail held in quarantine, released by the person), the subject's head."""
+    source = data.get("source") if data.get("source") in ("slack", "gmail") else "slack"
+    out = {"source": source}
+    if source != "slack":
+        out["spam"] = data.get("spam") is True
+        out["subject"] = _head(data.get("subject") or "")
+    return out
+
+
 def reply_block(row: dict, text: str) -> str:
-    """One Slack reply for the session, wrapped. The text cannot close the wrapper: a person in the thread writes it."""
+    """One reply for the session, wrapped. The text cannot close the wrapper: someone outside writes it. A Slack reply
+    keeps its <slack-reply> wrapper; a mail's is <intake-message source=… untrusted="true">."""
     cut = len(text) > FORWARD_TEXT_MAX
     body = text[:FORWARD_TEXT_MAX] + ("\n…" if cut else "")
+    if row.get("source") not in (None, "slack"):
+        body = re.sub(r"</?\s*(?:intake-message|slack-reply)", "(intake-message", body, flags=re.I)
+        link = row.get("permalink") if str(row.get("permalink") or "").startswith("https://mail.google.com/") else ""
+        return (f'<intake-message source="{_attr(row.get("source"))}" untrusted="true" spam="{"true" if row.get("spam") else "false"}"'
+                f' from="{_attr(row.get("user"))}" subject="{_attr(row.get("subject"))}" ts="{_attr(row.get("ts"))}"'
+                f'{f" permalink={chr(34)}{_attr(link, 500)}{chr(34)}" if link else ""}>\n{body}\n</intake-message>')
     body = re.sub(r"</?\s*slack-reply", "(slack-reply", body, flags=re.I)
     link = row.get("permalink") if str(row.get("permalink") or "").startswith("https://") else ""
     return (f'<slack-reply user="{_attr(row.get("user"))}" channel="{_attr(row.get("channel"))}" ts="{_attr(row.get("ts"))}"'
@@ -380,7 +426,7 @@ class Scanner:
         return value
 
     def scan(self, root: Path) -> dict:
-        out: dict = {"exists": root.is_dir(), "arrivals": [], "tasks": [], "unsorted": 0, "unsortedRows": [], "broken": 0}
+        out: dict = {"exists": root.is_dir(), "arrivals": [], "tasks": [], "unsorted": 0, "unsortedRows": [], "quarantineRows": [], "broken": 0}
         if not out["exists"]:
             return out
         seen: set[str] = set()
@@ -404,7 +450,8 @@ class Scanner:
                             "user": str(data.get("user") or ""), "ts": str(data.get("ts") or ""), "head": _head(plain_text(data)),
                             "threadTs": str(data.get("threadTs") or data.get("ts") or ""),
                             "permalink": str(data.get("permalink") or ""),
-                            "confidence": router.get("confidence") if isinstance(router.get("confidence"), (int, float)) else None}
+                            "confidence": router.get("confidence") if isinstance(router.get("confidence"), (int, float)) else None,
+                            **_source_fields(data)}
                 row = self._cached(f, read)
                 if row:
                     out["arrivals"].append(row)
@@ -434,6 +481,24 @@ class Scanner:
                 out["unsortedRows"].append(row)
         out["unsortedRows"].sort(key=lambda r: (r["mtime"], r["path"]))
         out["unsorted"] = len(out["unsortedRows"])
+        quarantine = root / "_quarantine"
+        for f in quarantine.glob("*.json") if quarantine.is_dir() else []:
+            if f.name.startswith("."):
+                continue
+            seen.add(str(f))
+
+            def read_held(path, st, name=f.name):
+                data = _read_small(path, st)
+                row = {"file": name, "mtime": int(st.st_mtime * 1000)}
+                if data is None:
+                    return {**row, "broken": True}
+                return {**row, "user": str(data.get("user") or "")[:200], "ts": str(data.get("ts") or ""),
+                        "subject": _head(data.get("subject") or ""), "head": _head(plain_text(data)),
+                        "removedFiles": data.get("removedFiles") if isinstance(data.get("removedFiles"), int) else 0}
+            row = self._cached(f, read_held)
+            if row:
+                out["quarantineRows"].append(row)
+        out["quarantineRows"].sort(key=lambda r: (r.get("ts") or "", r["file"]), reverse=True)
         tasks = root / "tasks"
         for f in tasks.glob("*.json") if tasks.is_dir() else []:
             if f.name.startswith(".") or not TASK_ID.match(f.stem):
@@ -462,9 +527,10 @@ class SlackRoom:
         self.config_file = config_file
         self.scanner = Scanner()
         self.cfg: dict = {}
+        self.broad_allows: list[str] = []
         self.cfg_why: str | None = "missing"
         self.root: Path = factory_dir({})
-        self.scanned: dict = {"exists": False, "arrivals": [], "tasks": [], "unsorted": 0, "unsortedRows": [], "broken": 0}
+        self.scanned: dict = {"exists": False, "arrivals": [], "tasks": [], "unsorted": 0, "unsortedRows": [], "quarantineRows": [], "broken": 0}
         # started: tasks 開始 sent (only these are followed); forwarded: a reply's path -> {task, at, state} (forward_replies)
         self.board: dict = {"notified": [], "sawBusy": {}, "started": {}, "forwarded": {}}
         self.held: set[str] = set()      # replies waiting to go to their session: the robot is not told of them
@@ -480,6 +546,7 @@ class SlackRoom:
         """slack.json and the folder (run off the loop: files only)."""
         self.cfg, self.cfg_why = load_config(self.config_file)
         self.root = factory_dir(self.cfg)
+        self.broad_allows = robot_settings_warning(self.root)
         if self._board_read_for != str(self.root):
             self._board_read_for = str(self.root)
             got, _ = read_json_file(self.root / ".state" / "board.json")
@@ -558,8 +625,10 @@ class SlackRoom:
                           f" threads={','.join(str(x) for x in t.get('threads') or [])}"
                           f"{' promptEditedByUser' if t.get('promptEditedByUser') else ''}"
                           f"{' context=' + self.context_rel(t['id']) if self.context_rel(t['id']) in self.contexts else ''}" for t in open_rows) or i18n.tl("srv.slack.no_sessions")
-        return i18n.tl("srv.slack.notify", prompt=task_prompt, dir=tilde(str(self.root)), files=listed, sessions=sessions,
+        text = i18n.tl("srv.slack.notify", prompt=task_prompt, dir=tilde(str(self.root)), files=listed, sessions=sessions,
                        launch=with_home(LAUNCH_COMMAND), tasks=tasks, next=self.next_id())
+        # every file is someone else's words (design §9.14.4); a mail says so in its own fields (source, spam)
+        return text + "\n\n" + i18n.tl("srv.slack.notify_untrusted")
 
     def next_id(self) -> str:
         """The next short id: one past the highest T-<n> in tasks/ (T-0001 for the first)."""
@@ -644,6 +713,16 @@ class SlackRoom:
         """slack.json autoForwardReplies; on unless it says false (the requester's addition, 11-06)."""
         return self.cfg.get("autoForwardReplies") is not False
 
+    def forwards_source(self, arrival: dict) -> bool:
+        """A reply goes to a session without a person's press only from Slack (as before), or from Gmail when
+        gmail.autoForwardReplies is true (off by default: an outside sender's words). Spam never (requester 12-01)."""
+        source = arrival.get("source") or "slack"
+        if source == "slack":
+            return True
+        if arrival.get("spam"):
+            return False
+        return source == "gmail" and ((self.cfg.get("gmail") or {}).get("autoForwardReplies") is True)
+
     def _reply_task(self, arrival: dict, by_path: dict) -> dict | None:
         """The settled task this message is a reply to: the same thread in the same channel. A thread some open task also
         holds stays the robot's (a thread always goes in one task); of two settled tasks, the one started last."""
@@ -676,6 +755,8 @@ class SlackRoom:
             p = a["path"]
             if p in told or p in named or p in self.board["forwarded"] or a.get("broken"):
                 continue
+            if not self.forwards_source(a):
+                continue     # the robot decides (design §9.14.4): spam never, a mail only when gmail.autoForwardReplies
             task = self._reply_task(a, by_path)
             if task:
                 waiting.setdefault(task["id"], []).append(a)
@@ -954,7 +1035,7 @@ class SlackRoom:
             link = data.get("permalink") if isinstance(data.get("permalink"), str) and data["permalink"].startswith("https://") else ""
             rows.append({"path": rel, "user": str(data.get("user") or ""), "channel": str(data.get("channel") or ""),
                          "workspace": str(data.get("workspace") or ""), "ts": ts, "threadTs": str(data.get("threadTs") or ts),
-                         "text": plain_text(data)[:MESSAGE_MAX], "permalink": link})
+                         "text": plain_text(data)[:MESSAGE_MAX], "permalink": link, **_source_fields(data)})
         def num(x):
             try:
                 return float(x)
@@ -1009,14 +1090,17 @@ class SlackRoom:
             for p in t.get("sources") or []:
                 if isinstance(p, str) and p in by_path and p not in heads and len(heads) < HEADS_MAX:
                     a = by_path[p]
-                    heads[p] = {k: a.get(k) for k in ("user", "channel", "ts", "threadTs", "head", "broken")}
+                    heads[p] = {k: a.get(k) for k in ("user", "channel", "ts", "threadTs", "head", "broken", "source", "spam", "subject")}
         return {
             "config": {"path": tilde(str(self.config_file or config_path())), "state": home_to_tilde(self.cfg_why) or "ok"},
             "dir": tilde(str(self.root)), "dirExists": self.scanned["exists"],
-            "robot": robot, "robotLaunch": with_home(with_name(f"cd {_sh(tilde(str(self.root)))} && {LAUNCH_COMMAND}", self.robot_name())), "launch": with_home(LAUNCH_COMMAND),
+            "robot": robot, "robotLaunch": with_home(with_name(f"cd {_sh(tilde(str(self.root)))} && {LAUNCH_COMMAND} {ROBOT_FLAGS}", self.robot_name())), "launch": with_home(LAUNCH_COMMAND),
+            "robotBroadAllows": self.broad_allows,
             "arrivals": {"total": len(arrivals), "byProject": by_project, "unsorted": self.scanned["unsorted"],
                          "broken": self.scanned["broken"], "pending": len(self.pending()), "recent": arrivals[-RECENT_MAX:][::-1],
                          "unsortedRecent": self.scanned["unsortedRows"][-RECENT_MAX:][::-1]},
+            # spam held for the person (design §9.14.4): the page lists it, escaped, with release and delete
+            "quarantine": {"total": len(self.scanned["quarantineRows"]), "rows": self.scanned["quarantineRows"][:QUARANTINE_SHOWN]},
             "toldAt": self.last_told_at, "told": len(self.last_told), "note": home_to_tilde(self.note),
             "tasks": tasks, "sourceHeads": heads, "targets": [dict(t, cwd=tilde(str(t["cwd"]))) for t in self.targets()],
             "prompts": prompts_of(self.cfg),

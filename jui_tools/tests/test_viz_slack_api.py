@@ -40,7 +40,7 @@ def _post(viz, path, **over):
 def test_status_and_fetch_now_with_the_page_checks(viz):
     status, got = _post(viz, "/api/slack/status")
     assert status == 200 and got["configured"] is True and got["mode"] == "api" and got["nextRun"] is None
-    assert got["counts"] == {"inbox": 0, "projects": {}, "unsorted": 0} and "ant-key-QQ8" not in json.dumps(got)
+    assert got["counts"] == {"inbox": 0, "projects": {}, "unsorted": 0, "quarantine": 0} and "ant-key-QQ8" not in json.dumps(got)
     status, got = _post(viz, "/api/slack/fetch")
     assert status == 202 and got == {"started": True}
     viz.wait(lambda: (viz.snapshot()["slices"].get("slack") or {}).get("lastRun"), "the fetch's lastRun in the slice")

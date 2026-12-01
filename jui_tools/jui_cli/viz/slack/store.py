@@ -12,6 +12,14 @@
                                                      socket never write one twice; forgotten once the cursor and the
                                                      thread watch have passed it
     .state/status.json                               last run, failures (written by the intake only)
+    _quarantine/<ts>-gmail-<account>-<id>.json       spam, filtered, held for the person: never routed, told to the
+                                                     robot or forwarded until released on the page (design §9.14.4)
+    .state/gmail/cursor.json                         {"inbox": "<ts>", "spam": "<ts>"}: the last mail taken in each place
+    .state/gmail/taken.json                          {"<message id>": <ts>}: a mail is written once, whichever place
+                                                     (connector or API) found it; forgotten two days behind both cursors
+
+A message's ``source`` is "slack" (or absent, written before 2.5.65), or "gmail". A Gmail file's name carries its
+message id; its ``threadTs`` is the Gmail thread id (a string compared as one, never read as a number).
 
 Every write is a temporary dot-file renamed into place (the watcher skips dot-files), files 0600, folders 0700.
 """
@@ -24,12 +32,30 @@ import tempfile
 from pathlib import Path
 
 INBOX, PROJECTS, UNSORTED, TASKS, STATE = "inbox", "projects", "_unsorted", "tasks", ".state"
+QUARANTINE = "_quarantine"
+GMAIL_STATE = ".state/gmail"
 _TS = re.compile(r"^\d{1,12}\.\d{1,9}$")
+#: A Gmail message or thread id: hex, as Gmail writes it.
+_GMAIL_ID = re.compile(r"^[0-9a-f]{6,32}$")
 
 
 def ensure(root: Path) -> None:
-    for sub in ("", INBOX, PROJECTS, UNSORTED, TASKS, STATE):
+    for sub in ("", INBOX, PROJECTS, UNSORTED, TASKS, STATE, QUARANTINE, GMAIL_STATE):
         (root / sub).mkdir(parents=True, exist_ok=True, mode=0o700)
+
+
+def valid_gmail_id(value) -> bool:
+    return isinstance(value, str) and bool(_GMAIL_ID.match(value))
+
+
+def gmail_file_name(ts: str, account: str, message_id: str) -> str:
+    return f"{ts}-gmail-{account}-{message_id}.json"
+
+
+def source_of(record: dict) -> str:
+    """slack for a file written before the source was recorded."""
+    src = record.get("source") if isinstance(record, dict) else None
+    return src if src in ("slack", "gmail") else "slack"
 
 
 def valid_ts(ts) -> bool:
@@ -84,7 +110,8 @@ def counts(root: Path) -> dict:
                 projects[d.name] = n(d)
     except OSError:
         pass
-    return {"inbox": n(root / INBOX), "projects": projects, "unsorted": n(root / UNSORTED)}
+    return {"inbox": n(root / INBOX), "projects": projects, "unsorted": n(root / UNSORTED),
+            "quarantine": n(root / QUARANTINE)}
 
 
 class Cursor:
@@ -126,10 +153,18 @@ class KeyedState:
             self.dirty = True
 
     def prune(self, before: float) -> None:
-        """Drop the threads started before ``before`` (epoch seconds)."""
+        """Drop the threads started before ``before`` (epoch seconds). A key whose last part is not a ts (a Gmail
+        thread: "gmail/<account>/<thread id>") is judged by its value's ``at`` (epoch seconds) instead; one without a
+        usable ``at`` is dropped."""
         for key in list(self.data):
             ts = key.rsplit("/", 1)[-1]
-            if not valid_ts(ts) or float(ts) < before:
+            if key.startswith("gmail/"):
+                value = self.data[key]
+                at = value.get("at") if isinstance(value, dict) else None
+                if not isinstance(at, (int, float)) or isinstance(at, bool) or at < before:
+                    del self.data[key]
+                    self.dirty = True
+            elif not valid_ts(ts) or float(ts) < before:
                 del self.data[key]
                 self.dirty = True
 

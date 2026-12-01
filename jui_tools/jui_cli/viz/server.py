@@ -1170,6 +1170,12 @@ def make_app(ctx: ServerContext) -> web.Application:
             status, body = ctx.slack.start_fetch()
             log(f"slack: fetch asked from the page ({status})")
             return web.json_response(body, status=status, headers={"Cache-Control": "no-store"})
+        if route == "/api/slack/quarantine":
+            status, body = await ctx.slack.quarantine(_body if isinstance(_body, dict) else {})
+            log(f"slack: quarantine {(_body or {}).get('op') if isinstance(_body, dict) else '?'} from the page ({status})")
+            if status == 200 and ctx.slack_refresh is not None:
+                await ctx.slack_refresh()
+            return web.json_response(body, status=status, headers={"Cache-Control": "no-store"})
         return web.json_response(ctx.slack.status(), headers={"Cache-Control": "no-store"})
 
     async def api_session_end(request: web.Request) -> web.Response:
@@ -1279,6 +1285,7 @@ def make_app(ctx: ServerContext) -> web.Application:
     app.router.add_route("*", "/api/session/end", api_session_end)
     app.router.add_route("*", "/api/slack/status", api_slack)
     app.router.add_route("*", "/api/slack/fetch", api_slack)
+    app.router.add_route("*", "/api/slack/quarantine", api_slack)
     app.router.add_route("*", "/api/stop", api_stop)
     app.router.add_route("*", "/api/call-command", api_call_command)
     app.router.add_route("*", "/api/local-models", api_local_models)

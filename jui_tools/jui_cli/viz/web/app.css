@@ -2299,3 +2299,11 @@ body.sd-on { overflow: hidden; }
 .sf-socket .sf-lamp { flex: none; align-self: center; }
 .sf-socket .sf-socket-line { flex: 1 1 0; min-width: 0; }
 .sf-socket .sf-why { flex-basis: 100%; margin: 0; }
+.sf-sources .sf-src-note { flex-basis: 100%; margin: 0; }
+.sf-src { display: inline-block; min-width: 1.2em; margin-right: 2px; text-align: center; font-weight: 600; color: var(--muted, #888); }
+.sf-src[data-src="gmail"] { color: var(--accent, #c0392b); }
+.sf-spam { display: inline-block; margin-right: 4px; padding: 0 4px; border-radius: 3px; font-size: 11px; background: #c0392b; color: #fff; }
+.sf-subject { font-weight: 600; overflow-wrap: anywhere; }
+.sf-quarantine { margin: 8px 0; }
+.sf-quarantine summary { cursor: pointer; font-weight: 600; color: #c0392b; }
+.sf-held-act { display: flex; gap: 6px; margin-top: 2px; }

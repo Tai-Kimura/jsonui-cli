@@ -270,7 +270,7 @@ def test_the_slice_says_what_the_page_shows(home, factory):
     assert s["arrivals"]["byProject"] == {"shop": 2} and s["arrivals"]["pending"] == 1
     assert any(r.get("head") == "line one and two" for r in s["arrivals"]["recent"])
     assert s["tasks"][0]["status"] == "draft"                    # a status that is not one shows as a draft
-    assert s["robotLaunch"] == f"cd ~/orch && {slack_room.LAUNCH_COMMAND} -n 'Sorting factory'"   # named: the room's name
+    assert s["robotLaunch"] == f"cd ~/orch && {slack_room.LAUNCH_COMMAND} -n 'Sorting factory' {slack_room.ROBOT_FLAGS}"   # named: the room's name
     assert s["prompts"]["instructions"] == "old"
     assert s["work"] == {}                                       # (14) the intake's stage: nothing runs
 
@@ -494,7 +494,7 @@ def test_the_start_command_names_this_vizs_folder_when_it_is_not_the_default(hom
     assert slack_room.with_home(f"cd a && {want}claude x") == f"cd a && {want}claude x"            # once
     room = room_for(FakeWorld())
     s = room.slice()
-    assert s["robotLaunch"] == f"cd {slack_room._sh(str(room.root).replace(str(home), '~', 1))} && {want}{slack_room.LAUNCH_COMMAND} -n 'Sorting factory'"
+    assert s["robotLaunch"] == f"cd {slack_room._sh(str(room.root).replace(str(home), '~', 1))} && {want}{slack_room.LAUNCH_COMMAND} -n 'Sorting factory' {slack_room.ROBOT_FLAGS}"
     assert s["launch"] == want + slack_room.LAUNCH_COMMAND
     monkeypatch.setenv("JUI_VIZ_HOME", "/srv/viz")                                              # outside the home: as it is
     assert slack_room.home_prefix() == "JUI_VIZ_HOME=/srv/viz "
@@ -589,14 +589,14 @@ def test_a_file_written_before_the_text_was_written_out_shows_it_written_out(hom
 
 def test_the_robots_start_command_names_its_session_and_slack_json_may_rename_it(home, factory, monkeypatch):
     room = room_for(FakeWorld())
-    assert room.slice()["robotLaunch"].endswith(f"{slack_room.LAUNCH_COMMAND} -n 'Sorting factory'")   # -n after the channels' value
+    assert room.slice()["robotLaunch"].endswith(f"{slack_room.LAUNCH_COMMAND} -n 'Sorting factory' {slack_room.ROBOT_FLAGS}")   # -n after the channels' value
     cfg = json.loads(slack_room.config_path().read_text())
     slack_config.save({**cfg, "robotName": "Slack の受付"})
     room.load()
-    assert room.slice()["robotLaunch"].endswith(f"{slack_room.LAUNCH_COMMAND} -n 'Slack の受付'")
+    assert room.slice()["robotLaunch"].endswith(f"{slack_room.LAUNCH_COMMAND} -n 'Slack の受付' {slack_room.ROBOT_FLAGS}")
     slack_config.save({**cfg, "robotName": "--evil\nname"})                   # one line, never a flag
     room.load()
-    assert room.slice()["robotLaunch"].endswith(f"{slack_room.LAUNCH_COMMAND} -n 'evil name'")
+    assert room.slice()["robotLaunch"].endswith(f"{slack_room.LAUNCH_COMMAND} -n 'evil name' {slack_room.ROBOT_FLAGS}")
 
 
 def test_a_tasks_start_command_names_its_session_on_the_page_and_the_file_keeps_the_robots_words(home, factory):
