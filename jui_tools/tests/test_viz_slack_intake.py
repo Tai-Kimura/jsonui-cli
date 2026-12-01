@@ -436,13 +436,26 @@ def test_thread_watch_days_is_read_and_checked(tmp_path):
 
 # ---------------------------------------------------------------- fetch: connector (a claude of this test)
 
-def fake_claude(tmp_path, out: str, rc: int = 0) -> Path:
+READS = ["mcp__claude_ai_Slack__slack_read_channel", "mcp__claude_ai_Slack__slack_read_thread"]
+# what the init lists: the Slack connector's tools (the refused ones are gone from it), another connector's, no built-in
+TOOLS = READS + ["mcp__claude_ai_Gmail__search_threads"]
+
+
+def fake_claude(tmp_path, out: str, rc: int = 0, tools=TOOLS, init: bool = True, is_error: bool = False) -> Path:
+    """A claude printing stream-json: the init with its tool list, then (after a pause, long enough for a stop on
+    the init to land first) a mark file and the result."""
     path = tmp_path / "bin" / "claude"
     path.parent.mkdir(exist_ok=True)
-    log = tmp_path / "claude-argv.json"
-    path.write_text(f"#!{sys.executable} -I\nimport json, os, sys\n"
+    log, reached = tmp_path / "claude-argv.json", tmp_path / "claude-reached-the-model"
+    lines = []
+    if init:
+        lines.append(json.dumps({"type": "system", "subtype": "init", "tools": tools}))
+    result = json.dumps({"type": "result", "subtype": "success", "is_error": is_error, "result": out})
+    path.write_text(f"#!{sys.executable} -I\nimport json, os, sys, time\n"
                     f"json.dump({{'argv': sys.argv[1:], 'cwd': os.getcwd(), 'home': os.environ.get('HOME')}}, open({str(log)!r}, 'w'))\n"
-                    f"sys.stdout.write({out!r})\nsys.exit({rc})\n")
+                    f"for line in {lines!r}:\n    print(line, flush=True)\n"
+                    f"time.sleep(0.8)\nopen({str(reached)!r}, 'w').close()\n"
+                    f"print({result!r}, flush=True)\nsys.exit({rc})\n")
     path.chmod(0o755)
     return path
 
@@ -474,16 +487,16 @@ def test_the_connector_prompt_says_the_messages_are_data(tmp_path):
 
 
 def test_the_connector_runs_claude_with_the_slack_tools_only_and_writes_what_it_printed(tmp_path):
-    answer = json.dumps({"type": "result", "result": "```json\n" + json.dumps([
+    answer = "```json\n" + json.dumps([
         {"workspace": "acme", "channel": "C0123", "ts": "1730000001.000100", "user": "U1", "text": "在庫 " + AWS,
          "permalink": "https://t/p1", "files": [{"name": "a.pdf"}]},
-        {"workspace": "acme", "channel": "C9999", "ts": "1730000002.000100", "text": "not asked for"}]) + "\n```"})
+        {"workspace": "acme", "channel": "C9999", "ts": "1730000002.000100", "text": "not asked for"}]) + "\n```"
     claude = fake_claude(tmp_path, answer)
     cfg = cfg_of(tmp_path, source={"mode": "connector", "claudeCommand": str(claude)})
     root = C.orchestration_dir(cfg)
     assert FE.fetch(cfg, root, now=1730000100.0) == {"fetched": 1, "errors": []}
     seen = json.loads((tmp_path / "claude-argv.json").read_text())
-    assert seen["argv"][0] == "-p" and seen["argv"][2:] == ["--output-format", "json"] + PERMISSION + ["--model", "claude-haiku-5-5"]
+    assert seen["argv"][0] == "-p" and seen["argv"][2:] == ["--output-format", "stream-json", "--verbose"] + PERMISSION + ["--model", "claude-haiku-5-5"]
     assert 'workspace "acme", channel C0123' in seen["argv"][1]
     assert Path(seen["cwd"]).resolve() == (root / S.STATE).resolve()
     assert seen["home"] == str(tmp_path / "home")        # the test's HOME, never the real one
@@ -510,7 +523,7 @@ def test_the_connector_passes_its_model_unless_it_is_empty(tmp_path, given, want
     C.validate(cfg)
     assert FE.fetch(cfg, C.orchestration_dir(cfg), now=1730000100.0) == {"fetched": 0, "errors": []}
     argv = json.loads((tmp_path / "claude-argv.json").read_text())["argv"]
-    assert argv[2:] == ["--output-format", "json"] + PERMISSION + want
+    assert argv[2:] == ["--output-format", "stream-json", "--verbose"] + PERMISSION + want
     assert argv.count("--model") == len(want) // 2
 
 
@@ -525,12 +538,50 @@ def test_a_connector_model_that_is_not_a_name_is_refused(tmp_path, bad):
         C.validate(cfg)
 
 
-@pytest.mark.parametrize("out,rc,said", [("not json at all", 0, "no JSON array"), ("[]", 1, "exited 1")])
-def test_a_connector_that_fails_writes_nothing_and_says_why(tmp_path, out, rc, said):
-    cfg = cfg_of(tmp_path, source={"mode": "connector", "claudeCommand": str(fake_claude(tmp_path, out, rc))})
+@pytest.mark.parametrize("out,rc,kw,said", [
+    ("not json at all", 0, {}, "no JSON array"),
+    ("[]", 1, {}, "exited 1"),
+    ("[]", 0, {"is_error": True}, "answered with an error"),
+    ("[]", 0, {"init": False}, "printed no tool list"),
+])
+def test_a_connector_that_fails_writes_nothing_and_says_why(tmp_path, out, rc, kw, said):
+    cfg = cfg_of(tmp_path, source={"mode": "connector", "claudeCommand": str(fake_claude(tmp_path, out, rc, **kw))})
     root = C.orchestration_dir(cfg)
     got = FE.fetch(cfg, root)
     assert got["fetched"] == 0 and said in got["errors"][0] and S.inbox_files(root) == []
+
+
+GOOD = json.dumps([{"workspace": "acme", "channel": "C0123", "ts": "1730000001.000100", "text": "x"}])
+
+
+@pytest.mark.parametrize("tools,said", [
+    (TOOLS + ["mcp__claude_ai_Slack__slack_delete_message"], "does not know: slack_delete_message"),  # a tool gained later
+    (TOOLS + ["Bash"], "built-in tools: Bash"),
+    (["mcp__claude_ai_Slack__slack_read_channel"], "has no slack_read_thread"),
+    (["mcp__claude_ai_Gmail__search_threads"], "has no slack_read_channel, slack_read_thread"),   # Slack not connected
+])
+def test_a_tool_list_with_what_should_not_be_there_stops_claude_before_the_model(tmp_path, tools, said):
+    cfg = cfg_of(tmp_path, source={"mode": "connector", "claudeCommand": str(fake_claude(tmp_path, GOOD, tools=tools))})
+    root = C.orchestration_dir(cfg)
+    got = FE.fetch(cfg, root)
+    assert got["fetched"] == 0 and said in got["errors"][0] and S.inbox_files(root) == []
+    time.sleep(1.2)
+    assert not (tmp_path / "claude-reached-the-model").exists()       # stopped on the init, not after the answer
+
+
+def test_a_connector_that_does_not_answer_in_time_is_stopped(tmp_path, monkeypatch):
+    monkeypatch.setattr(FE, "CONNECTOR_TIMEOUT_SEC", 0.2)
+    cfg = cfg_of(tmp_path, source={"mode": "connector", "claudeCommand": str(fake_claude(tmp_path, GOOD))})
+    root = C.orchestration_dir(cfg)
+    got = FE.fetch(cfg, root)
+    assert got["fetched"] == 0 and "no answer in 0.2 s" in got["errors"][0] and S.inbox_files(root) == []
+
+
+def test_the_refused_slack_tools_may_be_listed_or_not(tmp_path):
+    # the deny takes them off the list; were one still listed, it is refused by name all the same
+    tools = TOOLS + ["mcp__claude_ai_Slack__slack_send_message"]
+    cfg = cfg_of(tmp_path, source={"mode": "connector", "claudeCommand": str(fake_claude(tmp_path, GOOD, tools=tools))})
+    assert FE.fetch(cfg, C.orchestration_dir(cfg), now=1730000100.0) == {"fetched": 1, "errors": []}
 
 
 def test_the_connector_mode_shows_its_warning_and_api_does_not(tmp_path):

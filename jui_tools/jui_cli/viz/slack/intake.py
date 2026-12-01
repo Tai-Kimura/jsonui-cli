@@ -298,7 +298,7 @@ def run_once(cfg: dict, root: Path, trigger: str, **kw) -> dict:
     """Fetch, then process inbox/ (a fetch by hand also retries the failed files). Records lastRun."""
     _work("fetch")
     try:
-        got = F.fetch(cfg, root, **{k: v for k, v in kw.items() if k in ("get", "run", "now")})
+        got = F.fetch(cfg, root, **{k: v for k, v in kw.items() if k in ("get", "popen", "now")})
     finally:
         _work(None)
     status = Status(root)

@@ -7,7 +7,8 @@ mode "connector"  ``claude -p`` without a screen, reading Slack through the pers
                   the messages as JSON. The messages then pass through Claude (Anthropic) BEFORE the filter: the
                   config's source._modeNote and the status say so. The command is source.claudeCommand or ``claude``
                   on PATH, run in <orchestrationDir>/.state with only the Slack connector's read tools allowed (by name; dontAsk; its
-                  write tools refused by name; no built-in tools), with
+                  write tools refused by name; no built-in tools). Its stream-json init is read first: a Slack tool
+                  neither allowed nor refused, a built-in tool, or a missing read tool stops it before the model. With
                   ``--model source.connectorModel`` (default the light model; "" leaves --model off).
 
 mode "socket"     the messages are pushed as they are written (socket_mode.py); this fetch is the Web API's, run by the
@@ -276,14 +277,86 @@ def connector_prompt(cfg: dict, root: Path, now: float) -> str:
 _ARRAY = re.compile(r"\[[\s\S]*\]")
 
 
-def parse_connector_output(stdout: str) -> list[dict]:
+def check_connector_tools(tools) -> None:
+    """The tool list claude prints first (stream-json's init), read before the model has done anything: the read
+    tools must be there, and no Slack tool may be there that is neither allowed nor refused by name (a tool the
+    connector gained since this list was written, which a broad allow in the person's settings would let run)."""
+    if not isinstance(tools, list):
+        raise FetchError("connector: claude printed no tool list")
+    slack = {t for t in tools if isinstance(t, str) and t.startswith(CONNECTOR_SERVER + "__")}
+    missing = [t for t in CONNECTOR_READ_TOOLS if t not in slack]
+    if missing:
+        raise FetchError("connector: the Slack connector has no " + ", ".join(t.split("__")[-1] for t in missing)
+                         + " (connect Slack again on claude.ai)")
+    unknown = sorted(slack - set(CONNECTOR_READ_TOOLS) - set(CONNECTOR_DENIED_TOOLS))
+    if unknown:
+        raise FetchError("connector: the Slack connector has tools this fetch does not know: "
+                         + ", ".join(t.split("__")[-1] for t in unknown) + "; not run")
+    # --tools "" leaves the built-in tools out; other connectors' tools may be listed, and dontAsk refuses them.
+    builtin = sorted(t for t in tools if isinstance(t, str) and not t.startswith("mcp__"))
+    if builtin:
+        raise FetchError("connector: claude offered built-in tools: " + ", ".join(builtin[:5]) + "; not run")
+
+
+def run_connector(argv: list[str], cwd: Path, popen=subprocess.Popen) -> str:
+    """Run claude with stream-json, stop it as soon as its init shows a tool it should not have, and return the
+    result's text."""
     try:
-        outer = json.loads(stdout)
-        text = outer.get("result") if isinstance(outer, dict) else stdout
-    except ValueError:
-        text = stdout
+        proc = popen(argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+                     text=True, cwd=str(cwd))
+    except OSError as exc:
+        raise FetchError(f"connector: {exc}") from None
+    timer = threading.Timer(CONNECTOR_TIMEOUT_SEC, proc.kill)
+    timer.daemon = True
+    timer.start()
+    result, checked, refused = None, False, None
+    try:
+        for line in proc.stdout:
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(event, dict):
+                continue
+            if event.get("type") == "system" and event.get("subtype") == "init" and not checked:
+                checked = True
+                try:
+                    check_connector_tools(event.get("tools"))
+                except FetchError as exc:
+                    refused = exc
+                    proc.kill()
+                    break
+            elif event.get("type") == "result":
+                if not checked:
+                    refused = FetchError("connector: claude printed no tool list")
+                    proc.kill()
+                    break
+                result = event
+        rc = proc.wait()
+    finally:
+        timed_out = not timer.is_alive() and result is None and refused is None
+        timer.cancel()
+        if proc.stdout:
+            proc.stdout.close()
+    if refused:
+        raise refused
+    if timed_out:
+        raise FetchError(f"connector: no answer in {CONNECTOR_TIMEOUT_SEC:g} s")
+    if rc != 0:
+        raise FetchError(f"connector: claude exited {rc}")
+    if not checked:
+        raise FetchError("connector: claude printed no tool list")
+    if result is None:
+        raise FetchError("connector: no result")
+    if result.get("is_error"):
+        raise FetchError("connector: claude answered with an error")
+    text = result.get("result")
     if not isinstance(text, str):
         raise FetchError("connector: no result text")
+    return text
+
+
+def parse_connector_output(text: str) -> list[dict]:
     m = _ARRAY.search(text)
     if not m:
         raise FetchError("connector: no JSON array in the answer")
@@ -296,7 +369,7 @@ def parse_connector_output(stdout: str) -> list[dict]:
     return [i for i in items if isinstance(i, dict)]
 
 
-def fetch_connector(cfg: dict, root: Path, run=subprocess.run, now: float | None = None) -> dict:
+def fetch_connector(cfg: dict, root: Path, popen=subprocess.Popen, now: float | None = None) -> dict:
     now = time.time() if now is None else now
     command = connector_command(cfg)
     if not command:
@@ -304,21 +377,13 @@ def fetch_connector(cfg: dict, root: Path, run=subprocess.run, now: float | None
     wanted = {(ws["name"], ch) for ws in (cfg.get("source") or {}).get("workspaces") or [] for ch in ws.get("channels") or []}
     if not wanted:
         return {"fetched": 0, "errors": []}
-    argv = [command, "-p", connector_prompt(cfg, root, now), "--output-format", "json"] + connector_permission_args()
+    argv = ([command, "-p", connector_prompt(cfg, root, now), "--output-format", "stream-json", "--verbose"]
+            + connector_permission_args())
     model = (cfg.get("source") or {}).get("connectorModel")
     if model:
         argv += ["--model", model]
     try:
-        proc = run(argv, capture_output=True, text=True,
-                   timeout=CONNECTOR_TIMEOUT_SEC, cwd=str(root / store.STATE), stdin=subprocess.DEVNULL)
-    except subprocess.TimeoutExpired:
-        return {"fetched": 0, "errors": [f"connector: no answer in {CONNECTOR_TIMEOUT_SEC:g} s"]}
-    except OSError as exc:
-        return {"fetched": 0, "errors": [f"connector: {exc}"]}
-    if proc.returncode != 0:
-        return {"fetched": 0, "errors": [f"connector: claude exited {proc.returncode}"]}
-    try:
-        items = parse_connector_output(proc.stdout or "")
+        items = parse_connector_output(run_connector(argv, root / store.STATE, popen))
     except FetchError as exc:
         return {"fetched": 0, "errors": [str(exc)]}
     cursor, fetched, newest = store.Cursor(root), 0, {}
@@ -345,6 +410,6 @@ def fetch_connector(cfg: dict, root: Path, run=subprocess.run, now: float | None
 def fetch(cfg: dict, root: Path, **kw) -> dict:
     store.ensure(root)
     if (cfg.get("source") or {}).get("mode") == "connector":
-        return fetch_connector(cfg, root, **{k: v for k, v in kw.items() if k in ("run", "now")})
+        return fetch_connector(cfg, root, **{k: v for k, v in kw.items() if k in ("popen", "now")})
     # api, and socket: the schedule (and a fetch by hand) reads the Web API to pick up what the socket missed
     return fetch_api(cfg, root, **{k: v for k, v in kw.items() if k in ("get", "now")})
