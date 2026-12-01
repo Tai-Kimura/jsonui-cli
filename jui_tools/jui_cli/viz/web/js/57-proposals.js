@@ -8,7 +8,8 @@
    and タスクにする (a draft on the sorting factory's board). Every word from outside is escaped; only a permalink the
    server kept (the mail's own page) is a link. Live only (the demo has no intake). ---------- */
 const pbEl = $('pb');
-const PB = { open: false, opener: null, tab: 'open', data: null, fetchedAt: 0, loading: false, hand: null, sig: '' };
+const PB = { open: false, opener: null, tab: 'open', data: null, fetchedAt: 0, loading: false, hand: null, sig: '',
+  detailId: null, detail: null, detailOpener: null, detailSig: '' };
 const PB_TABS = ['open', 'later', 'closed', 'log'];
 const PB_POLL_MS = 3000;
 const PB_KIND = { incident: 'pb.kind.incident', remind: 'pb.kind.remind', route: 'pb.kind.route' };
@@ -25,6 +26,12 @@ const PB_SAID = { seen: 'pb.said.seen', snooze: 'pb.said.snooze', done: 'pb.said
   learn: 'pb.said.learn', forget: 'pb.said.forget', route: 'pb.said.route', task: 'pb.said.taskDone' };
 const PB_EMPTY = { open: 'pb.empty.open', later: 'pb.empty.later', closed: 'pb.empty.closed' };
 const PB_UPCOMING = { woke: 'pb.up.woke', reshown: 'pb.up.reshown', shown: 'pb.up.shown' };
+const PB_NOUN = { security: 'pb.say.noun.security', account: 'pb.say.noun.account', deadline: 'pb.say.noun.deadline', other_action: 'pb.say.noun.other_action' };
+const PB_ADVICE = { security: 'pb.say.advice.security', account: 'pb.say.advice.account', deadline: 'pb.say.advice.deadline', other_action: 'pb.say.advice.other_action' };
+const PB_ROLE = { incident: { first: 'pb.role.alert', again: 'pb.role.alertAgain', candidate: 'pb.role.candidate', recovery: 'pb.role.recovery' },
+  remind: { first: 'pb.role.first', again: 'pb.role.thread' }, route: { message: 'pb.role.message' } };
+const PB_BY = { rule: 'pb.by.rule', llm: 'pb.by.llm', intake: 'pb.by.intake' };
+const PB_LLM_KIND = { alert: 'pb.llmKind.alert', recovery: 'pb.llmKind.recovery', remind: 'pb.llmKind.remind', none: 'pb.llmKind.none' };
 const PB_SNOOZE = [['1h', 'pb.snooze.1h'], ['evening', 'pb.snooze.evening'], ['morning', 'pb.snooze.morning'], ['monday', 'pb.snooze.monday']];
 const pbLive = () => SOURCE.mode === 'live' && typeof LIVE !== 'undefined';
 function pbSlice() {
@@ -76,9 +83,10 @@ async function pbLoad() {
   PB.fetchedAt = Date.now();
   if (got.ok) { PB.data = got.body; PB.error = null; } else PB.error = got.error;
   pbRender();
+  if (PB.detailId) pbDetailLoad();
 }
 async function pbAct(body, btn) {
-  const card = btn && btn.closest('.pb-card');
+  const card = btn && btn.closest('[data-pb-id]');
   const buttons = card ? card.querySelectorAll('button, select, input') : [];
   for (const b of buttons) b.disabled = true;
   const got = await pbPost(body);
@@ -108,6 +116,7 @@ function pbOpen(opener) {
 function pbClose(back = true) {
   if (!PB.open) return;
   pbHandClose(false);
+  pbDetailClose(false);
   PB.open = false;
   hideOverlay(pbEl);
   $('chip-prop').setAttribute('aria-expanded', 'false');
@@ -154,19 +163,6 @@ function pbTitle(p) {
   if (p.kind === 'route') return tl('pb.title.route', { where: m.source === 'gmail' ? tl('pb.src.mail') : tl('pb.src.chat') });
   return String(m.subject || '') || tl('pb.title.remind');
 }
-function pbWhy(p) {
-  if (p.kind === 'incident') {
-    const why = p.by === 'llm' ? tl('pb.why.incident.llm') : tl('pb.why.incident.rule', { rule: String(p.rule || '') });
-    return `${why} · ${tl('pb.why.incident.count', { n: Number(p.count) || 1, last: pbTime(p.lastAt) })}`;
-  }
-  if (p.kind === 'route') {
-    const g = p.guess || {};
-    if (g.followed) return tl('pb.why.route.followed', { guess: String(g.choice || '?') });
-    return tl('pb.why.route', { guess: String(g.choice || '?'), sure: typeof g.confidence === 'number' ? `${Math.round(g.confidence * 100)}%` : '?' });
-  }
-  const cat = PB_CAT[p.category] ? tl(PB_CAT[p.category]) : '';
-  return p.by === 'rule' ? tl('pb.why.remind.rule', { rule: String(p.rule || ''), cat }) : tl('pb.why.remind.llm', { cat });
-}
 function pbMailHTML(m, more) {
   const who = String(m.user || ''), subj = String(m.subject || '');
   const linkHTML = m.permalink ? `<a class="pb-link" href="${esc(m.permalink)}" target="_blank" rel="noopener noreferrer">${esc(tl('pb.mail.open'))}</a>` : '';
@@ -194,18 +190,23 @@ function pbWhenHTML(p) {
   if (p.state === 'stopped') out.push(tl('pb.when.stopped', { at: pbTime(p.stoppedAt), how: tl(PB_SCOPE[p.stopScope] || 'pb.stop.one') }));
   return out.length ? `<p class="pb-time">${out.map((x) => esc(x)).join(' · ')}</p>` : '';
 }
+function pbTopHTML(p) {
+  return `<div class="pb-top"><span class="pb-badge pb-kind" data-kind="${esc(p.kind)}">${esc(tl(PB_KIND[p.kind] || 'pb.kind.remind'))}</span>`
+    + (PB_CAT[p.category] ? `<span class="pb-badge">${esc(tl(PB_CAT[p.category]))}</span>` : '')
+    + pbMarksHTML(p) + `<span class="pb-id">${esc(p.id)}</span></div>`;
+}
 function pbCardHTML(p, d) {
   const mails = p.mails || [], last = mails[mails.length - 1] || {};
   const cand = (p.marks || {}).recoveryCandidate;
   const closedHTML = p.closedBy ? `<p class="pb-closed">${esc(tl('pb.closedBy', { subject: String(p.closedBy.subject || ''), who: String(p.closedBy.user || '') }))}</p>` : '';
   const candHTML = cand && (p.state === 'new' || p.state === 'snoozed')
     ? `<p class="pb-cand">${esc(tl(cand.spam ? 'pb.cand.spam' : 'pb.cand', { subject: String(cand.subject || '') }))}</p>` : '';
-  return `<li class="pb-card" data-pb-id="${esc(p.id)}" data-pb-kind="${esc(p.kind)}" tabindex="-1">`
-    + `<div class="pb-top"><span class="pb-badge pb-kind" data-kind="${esc(p.kind)}">${esc(tl(PB_KIND[p.kind] || 'pb.kind.remind'))}</span>`
-    + (PB_CAT[p.category] ? `<span class="pb-badge">${esc(tl(PB_CAT[p.category]))}</span>` : '')
-    + pbMarksHTML(p) + `<span class="pb-id">${esc(p.id)}</span></div>`
+  const picked = p.id === PB.detailId;
+  return `<li class="pb-card${picked ? ' pb-picked' : ''}" data-pb-id="${esc(p.id)}" data-pb-kind="${esc(p.kind)}" tabindex="0"`
+    + ` aria-label="${esc(tl('pb.card.aria', { id: String(p.id), title: pbTitle(p) }))}"${picked ? ' aria-current="true"' : ''}>`
+    + pbTopHTML(p)
     + `<h3 class="pb-title">${esc(pbTitle(p))}</h3>`
-    + `<p class="pb-why">${esc(tl('pb.why.label'))} ${esc(pbWhy(p))}</p>`
+    + `<p class="pb-say">${esc(pbSayText(p))}</p>`
     + pbWhenHTML(p) + pbMailHTML(last, Math.max(0, (Number(p.count) || mails.length) - 1)) + candHTML + closedHTML
     + pbActsHTML(p, d) + '</li>';
 }
@@ -278,6 +279,175 @@ function pbAuditWhat(r) {
   return bits.join(' · ').slice(0, 300);
 }
 
+/* ---------- 「何を・なぜ」: one to three plain sentences from fixed patterns (design §4.5). Only the rule's name, a
+   subject, a time, the key, the class and a confidence go in; a subject is quoted, and the whole is escaped where it is
+   drawn. The model writes none of it. ---------- */
+function pbDur(ms) {
+  const min = Math.max(0, Math.round(Number(ms) / 60000) || 0);
+  if (min < 60) return tl('pb.dur.min', { n: min });
+  if (min < 48 * 60) return tl('pb.dur.hour', { n: Math.round(min / 60) });
+  return tl('pb.dur.day', { n: Math.round(min / 1440) });
+}
+const pbSure = (c) => (typeof c === 'number' ? `${Math.round(c * 100)}%` : '?');
+const pbQuote = (text) => tl('pb.say.q', { text: String(text || '') });
+function pbSayText(p) {
+  const mails = p.mails || [], first = mails[0] || {}, last = mails[mails.length - 1] || {};
+  const open = p.state === 'new' || p.state === 'snoozed';
+  const out = [];
+  if (p.kind === 'incident') {
+    const base = { rule: String(p.rule || ''), key: String(p.key || ''), at: pbTime(p.firstAt), subject: pbQuote(first.subject),
+      dur: pbDur(Date.now() - Number(p.firstAt || Date.now())), sure: pbSure((p.llm || {}).confidence) };
+    const cand = (p.marks || {}).recoveryCandidate;
+    if (p.state === 'done' && p.doneReason === 'recovered' && p.closedBy) {
+      return tl('pb.say.incident.recovered', { ...base, rec: pbQuote(p.closedBy.subject), recAt: pbTsTime(p.closedBy.ts) });
+    }
+    if (!open || cand) {
+      out.push(tl('pb.say.incident.plain', base));
+      if (open) out.push(tl(cand.by === 'llm' ? 'pb.say.incident.cand.llm' : 'pb.say.incident.cand',
+        { subject: pbQuote(cand.subject), at: pbTsTime(cand.ts), sure: pbSure(cand.confidence) }));
+      return out.join('');
+    }
+    out.push(tl(p.by === 'llm' ? 'pb.say.incident.llm' : 'pb.say.incident', base));
+    if (p.by !== 'llm' && Number(p.count) > 1) out.push(tl('pb.say.incident.count', { n: Number(p.count), last: pbTime(p.lastAt) }));
+    out.push(tl('pb.say.incident.ask'));
+    return out.join('');
+  }
+  if (p.kind === 'remind') {
+    const vals = { at: pbTsTime(first.ts), noun: tl(PB_NOUN[p.category] || 'pb.say.noun.other_action'), subject: pbQuote(first.subject),
+      rule: String(p.rule || ''), sure: pbSure((p.llm || {}).confidence), due: String(p.due || '') };
+    if (!open) return tl('pb.say.remind.closed', vals);
+    out.push(tl(p.by === 'llm' ? 'pb.say.remind.llm' : 'pb.say.remind', vals));
+    out.push(tl(p.category === 'deadline' && p.due ? 'pb.say.advice.deadline.due' : (PB_ADVICE[p.category] || 'pb.say.advice.other_action'), vals));
+    if (p.state === 'snoozed') out.push(tl('pb.say.until', { at: pbTime(p.until) }));
+    else if (p.nextAt) out.push(tl('pb.say.next', { at: pbTime(p.nextAt) }));
+    return out.join('');
+  }
+  const where = tl(last.source === 'gmail' ? 'pb.say.src.mail' : 'pb.say.src.chat');
+  const g = p.guess || {};
+  if (p.state === 'done' && p.doneReason === 'routed') return tl('pb.say.route.done', { where, to: String(p.routedTo || ''), at: pbTime(p.doneAt) });
+  if (g.followed) out.push(tl('pb.say.route.followed', { where, guess: String(g.choice || '?') }));
+  else if (g.choice) out.push(tl('pb.say.route', { where, guess: String(g.choice), sure: pbSure(g.confidence) }));
+  else out.push(tl('pb.say.route.none', { where }));
+  if (open) out.push(tl('pb.say.route.ask'));
+  return out.join('');
+}
+
+/* ---------- the side panel: one proposal in full (design §4.4). A card's press opens it on the board's right; on a
+   phone it covers the board. The bodies are text only (escaped, no link made of a URL); its buttons are the card's. ---------- */
+async function pbDetailOpen(id, opener) {
+  if (!id) return;
+  PB.detailId = id; PB.detailOpener = opener || null; PB.detail = null; PB.detailSig = '';
+  $('pb-detail').hidden = false;
+  pbEl.classList.add('pb-with-detail');
+  setHTML($('pb-detail-body'), `<p class="dev-note">${esc(tl('pb.loading'))}</p>`);
+  PB.sig = ''; pbRender();
+  $('pb-detail-close').focus({ preventScroll: true });
+  await pbDetailLoad();
+}
+function pbDetailClose(back = true) {
+  if (!PB.detailId) return false;
+  PB.detailId = null; PB.detail = null;
+  $('pb-detail').hidden = true;
+  pbEl.classList.remove('pb-with-detail');
+  const to = PB.detailOpener; PB.detailOpener = null;
+  PB.sig = ''; pbRender();
+  const again = to && to.dataset && to.dataset.pbId ? pbEl.querySelector(`.pb-card[data-pb-id="${CSS.escape(to.dataset.pbId)}"]`) : null;
+  if (back && again) again.focus({ preventScroll: true });
+  return true;
+}
+async function pbDetailLoad() {
+  const id = PB.detailId;
+  if (!id) return;
+  const got = await pbPost({ op: 'detail', id });
+  if (id !== PB.detailId) return;
+  if (!got.ok) {
+    if (got.status === 404) { pbDetailClose(false); return; }
+    setHTML($('pb-detail-body'), `<p class="dev-note pb-bad">${esc(tl('pb.said.failed', { why: got.error || '' }))}</p>`);
+    return;
+  }
+  PB.detail = got.body;
+  const sig = JSON.stringify(got.body);
+  if (sig === PB.detailSig) return;
+  const box = $('pb-detail-body'), fo = document.activeElement;
+  if (fo && box.contains(fo) && (fo.matches('input, select, textarea') || fo.closest('details[open]'))) return;
+  PB.detailSig = sig;
+  setHTML(box, pbDetailHTML(got.body, PB.data));
+}
+function pbDetailHTML(x, d) {
+  const p = x.proposal || {}, mails = Array.isArray(x.mails) ? x.mails : [];
+  const main = [...mails].reverse().find((m) => m.role !== 'candidate' && m.role !== 'recovery') || mails[mails.length - 1];
+  return `<div class="pb-detail-in" data-pb-id="${esc(String(p.id || ''))}" data-pb-kind="${esc(String(p.kind || ''))}">`
+    + pbTopHTML(p) + `<h4 class="pb-title">${esc(pbTitle(p))}</h4>`
+    + `<p class="pb-say">${esc(pbSayText(p))}</p>` + pbWhenHTML(p) + pbActsHTML(p, d)
+    + `<section class="pb-dsec" data-pb-sec="body"><h5>${esc(tl('pb.d.body'))}</h5>${main ? pbBodyHTML(main) : `<p class="dev-note">${esc(tl('pb.d.noMail'))}</p>`}</section>`
+    + `<section class="pb-dsec" data-pb-sec="group"><h5>${esc(tl('pb.d.group'))}</h5>${pbGroupHTML(p, mails, main)}</section>`
+    + `<section class="pb-dsec" data-pb-sec="reason"><h5>${esc(tl('pb.d.reason'))}</h5>${pbReasonHTML(p, x.reason || {})}</section>`
+    + `<section class="pb-dsec" data-pb-sec="history"><h5>${esc(tl('pb.d.history'))}</h5>${pbHistoryHTML(x.history)}</section></div>`;
+}
+function pbBodyHTML(m) {
+  if (m.gone) return `<p class="dev-note">${esc(tl('pb.d.gone'))}</p>`;
+  const cutHTML = m.cut ? `<p class="dev-note pb-cut">${esc(tl('pb.d.cut', { n: String((m.body || '').length) }))}</p>` : '';
+  return `<p class="pb-mail"><span class="pb-from">${esc(String(m.user || ''))}</span>`
+    + (m.subject ? `<span class="pb-subject">${esc(String(m.subject))}</span>` : '') + `<span class="pb-when">${esc(pbTsTime(m.ts))}</span></p>`
+    + `<pre class="pb-text">${esc(String(m.body || ''))}</pre>${cutHTML}`;
+}
+function pbGroupHTML(p, mails, main) {
+  if (!mails.length) return `<p class="dev-note">${esc(tl('pb.d.noMail'))}</p>`;
+  const roles = PB_ROLE[p.kind] || PB_ROLE.remind;
+  return `<ol class="pb-group">${mails.map((m) => {
+    const linkHTML = m.permalink ? `<a class="pb-link" href="${esc(m.permalink)}" target="_blank" rel="noopener noreferrer">${esc(tl('pb.mail.open'))}</a>` : '';
+    const roleHTML = `<span class="pb-badge pb-role" data-role="${esc(String(m.role || ''))}">${esc(tl(roles[m.role] || 'pb.role.message'))}</span>`;
+    const spamHTML = m.spam ? `<span class="pb-badge pb-spam">${esc(tl('pb.mark.spam'))}</span>` : '';
+    const byHTML = m.role === 'candidate' ? `<span class="pb-why">${esc(tl(m.by === 'llm' ? 'pb.d.cand.llm' : 'pb.d.cand.spam', { sure: pbSure(m.confidence) }))}</span>` : '';
+    const bodyHTML = m === main ? '' : `<details class="pb-more-body"><summary>${esc(tl('pb.d.showBody'))}</summary>${pbBodyHTML(m)}</details>`;
+    return `<li class="pb-gmail"><p class="pb-mail"><span class="pb-when">${esc(pbTsTime(m.ts))}</span>${roleHTML}${spamHTML}`
+      + `<span class="pb-from">${esc(String(m.user || ''))}</span>${m.subject ? `<span class="pb-subject">${esc(String(m.subject))}</span>` : ''}${linkHTML}</p>`
+      + `${byHTML}${bodyHTML}</li>`;
+  }).join('')}</ol>`;
+}
+function pbReasonHTML(p, r) {
+  // [label key, plain text] or [label key, [patterns shown as code]]: every value escaped where it is drawn
+  const rows = [['pb.d.r.by', tl(PB_BY[r.by] || 'pb.by.rule')]];
+  if (r.rule) rows.push(['pb.d.r.rule', String(r.rule)]);
+  const pt = r.patterns || {};
+  if (Array.isArray(pt.from) && pt.from.length) rows.push(['pb.d.r.from', pt.from.map(String)]);
+  if (pt.alert) rows.push(['pb.d.r.alert', [String(pt.alert)]]);
+  if (pt.recovery) rows.push(['pb.d.r.recovery', [String(pt.recovery)]]);
+  if (pt.key) rows.push(['pb.d.r.keyPattern', [String(pt.key)]]);
+  if (pt.subject) rows.push(['pb.d.r.subject', [String(pt.subject)]]);
+  if (r.key) rows.push(['pb.d.r.key', [String(r.key)]]);
+  if (p.kind === 'incident') {
+    rows.push(['pb.d.r.grace', tl(Number(r.graceLeftMs) > 0 ? 'pb.d.r.grace.left' : 'pb.d.r.grace.over',
+      { n: Number(r.graceMinutes) || 0, left: pbDur(r.graceLeftMs) })]);
+    rows.push(['pb.d.r.noRecovery', tl('pb.d.r.noRecovery.v', { n: Number(r.noRecoveryHours) || 24 })]);
+  }
+  if (p.kind === 'remind') {
+    if (PB_CAT[r.category]) rows.push(['pb.d.r.category', tl(PB_CAT[r.category])]);
+    rows.push(['pb.d.r.every', tl('pb.d.r.every.v', { n: Number(r.everyHours) || 24 })]);
+    if (r.nextAt && p.state === 'new') rows.push(['pb.d.r.next', pbTime(r.nextAt)]);
+    if (r.due) rows.push(['pb.d.r.due', String(r.due)]);
+  }
+  if (r.llm) {
+    rows.push(['pb.d.r.llm', tl('pb.d.r.llm.v', { kind: tl(PB_LLM_KIND[r.llm.kind] || 'pb.llmKind.none'),
+      cat: PB_CAT[r.llm.category] ? tl(PB_CAT[r.llm.category]) : '—', sure: pbSure(r.llm.confidence) })]);
+  }
+  if (p.kind === 'route') {
+    const g = r.guess || {};
+    rows.push(['pb.d.r.guess', String(g.choice || '—')], ['pb.d.r.sure', pbSure(g.confidence)]);
+    if (g.followed) rows.push(['pb.d.r.followed', tl('pb.d.r.followed.v')]);
+  }
+  const rowsHTML = rows.map(([key, v]) => `<dt>${esc(tl(key))}</dt><dd>${Array.isArray(v)
+    ? v.map((c) => `<code>${esc(c)}</code>`).join(' ') : esc(v)}</dd>`).join('');
+  return `<dl class="pb-reason">${rowsHTML}</dl>`;
+}
+function pbHistoryHTML(rows) {
+  if (!Array.isArray(rows) || !rows.length) return `<p class="dev-note">${esc(tl('pb.log.none'))}</p>`;
+  return `<ol class="pb-history">${rows.map((r) => `<li><span class="pb-when">${esc(pbTime(r.at))}</span>`
+    + `<span class="pb-hev">${esc(tl(PB_EVENT[r.event] || 'pb.ev.other', { event: String(r.event || '') }))}</span>`
+    + `<span class="pb-hwhat">${esc(pbAuditWhat(r))}</span></li>`).join('')}</ol>`;
+}
+$('pb-detail-close').addEventListener('click', () => pbDetailClose());
+
 /* ---------- 作業セッションに渡す: the preview, then 送る ---------- */
 async function pbHandOpen(id, opener, withBody = false) {
   const got = await pbPost({ op: 'preview', id, withBody });
@@ -335,8 +505,12 @@ pbEl.addEventListener('click', async (e) => {
     return;
   }
   const b = e.target.closest('[data-pb-act]');
-  if (!b) return;
-  const card = b.closest('.pb-card'), id = card && card.dataset.pbId, act = b.dataset.pbAct;
+  if (!b) {
+    const c = e.target.closest('.pb-card');
+    if (c && !e.target.closest('a, button, select, input, label, summary, details')) pbDetailOpen(c.dataset.pbId, c);
+    return;
+  }
+  const card = b.closest('[data-pb-id]'), id = card && card.dataset.pbId, act = b.dataset.pbAct;
   if (!id) return;
   if (act === 'handoff') { pbHandOpen(id, b); return; }
   if (act === 'task') { const p = pbFind(id); await pbAct({ op: 'task', id, title: p ? pbTitle(p) : '' }, b); return; }
@@ -372,6 +546,7 @@ pbEl.addEventListener('keydown', (e) => {
     const menu = pbEl.querySelector('details.pb-menu[open]');
     if (pbHandClose()) return;
     if (menu) { menu.open = false; menu.querySelector('summary').focus({ preventScroll: true }); return; }
+    if (pbDetailClose()) return;
     pbClose();
     return;
   }
@@ -385,8 +560,9 @@ pbEl.addEventListener('keydown', (e) => {
     return;
   }
   // in a card (not in a field): S puts it off an hour, D is done
-  const card = e.target.closest && e.target.closest('.pb-card');
+  const card = e.target.closest && e.target.closest('[data-pb-id]');
   if (!card || e.altKey || e.ctrlKey || e.metaKey || e.target.matches('input, select, textarea')) return;
+  if (e.key === 'Enter' && e.target === card && card.matches('.pb-card')) { e.preventDefault(); pbDetailOpen(card.dataset.pbId, card); return; }
   const k = e.key.toLowerCase();
   if (k === 's' && card.querySelector('[data-pb-until="1h"]')) { e.preventDefault(); pbAct({ op: 'snooze', id: card.dataset.pbId, until: '1h' }, card.querySelector('[data-pb-until="1h"]')); }
   if (k === 'd' && card.querySelector('[data-pb-act="done"]')) { e.preventDefault(); pbAct({ op: 'done', id: card.dataset.pbId }, card.querySelector('[data-pb-act="done"]')); }

@@ -35,7 +35,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import adapters, routers, store
+from . import adapters, routers, sanitize, store
 
 DIR, INBOX, MAIL = "proposals", "proposals/inbox", "proposals/mail"
 STATE_DIR = ".state/proposals"
@@ -446,6 +446,7 @@ class _Tick:
         self.per_sender: dict[str, int] = {}
         self.errors: list[str] = []
         self.changed = False
+        self.last_llm: dict | None = None
 
     # -- the book
     def new_id(self) -> str:
@@ -472,6 +473,8 @@ class _Tick:
                 "lastAt": _ts_ms(ref["ts"], self.at), "count": 1, "mails": [ref], "marks": {}, **fields}
         if ref.get("spam"):
             prop["marks"]["spam"] = True
+        if by == "llm" and self.last_llm:
+            prop["llm"] = dict(self.last_llm)
         self.book["proposals"][pid] = prop
         self.changed = True
         self.log("made", proposal=pid, kind=kind, by=by, rule=rule, category=category, key=fields.get("key"),
@@ -563,7 +566,9 @@ class _Tick:
         if by_rule and not ref.get("spam"):
             self.close(prop, "recovered", ref)
         else:
-            prop["marks"]["recoveryCandidate"] = {k: ref[k] for k in ("file", "id", "ts", "user", "subject", "spam")}
+            prop["marks"]["recoveryCandidate"] = {**{k: ref[k] for k in ("file", "id", "ts", "user", "subject", "spam")},
+                                                  "by": "spam" if ref.get("spam") else "llm",
+                                                  **({"confidence": self.last_llm["confidence"]} if not ref.get("spam") and self.last_llm else {})}
             self.changed = True
             self.log("candidate", proposal=prop["id"], mail=ref["id"], by="spam" if ref.get("spam") else "llm")
         return True
@@ -573,7 +578,7 @@ class _Tick:
         prop["doneAt"] = self.at
         prop["doneReason"] = reason
         if ref is not None:
-            prop["closedBy"] = {k: ref[k] for k in ("id", "ts", "user", "subject")}
+            prop["closedBy"] = {k: ref.get(k) for k in ("file", "id", "ts", "user", "subject")}
         prop["marks"].pop("recoveryCandidate", None)
         self.book["incidents"].pop(prop.get("ikey"), None)
         self.changed = True
@@ -633,6 +638,7 @@ class _Tick:
             self.errors.append(f"propose: {exc}")
             raise _Later() from None
         got = llm_check(raw, message)
+        self.last_llm = {"kind": got["kind"], "category": got["category"], "confidence": got["confidence"]}
         self.log("judged", by="llm", mail=ref["id"], kind=got["kind"], category=got["category"],
                  confidence=got["confidence"], sent=min(len(str(message.get("text") or "")), int(llm.get("maxChars") or 2000)))
         if got["confidence"] < float(llm.get("minConfidence") or 0):
@@ -667,7 +673,8 @@ def judge_one(t: _Tick, name: str, message: dict) -> None:
 
 def _referenced(book: dict) -> set[str]:
     return {m.get("file") for x in book["proposals"].values() for m in x.get("mails") or []} | \
-        {(x.get("marks") or {}).get("recoveryCandidate", {}).get("file") for x in book["proposals"].values()}
+        {(x.get("marks") or {}).get("recoveryCandidate", {}).get("file") for x in book["proposals"].values()} | \
+        {(x.get("closedBy") or {}).get("file") for x in book["proposals"].values()}
 
 
 def tick(cfg: dict, root: Path, now: float | None = None, call=propose, tasks: dict | None = None) -> dict:
@@ -915,14 +922,16 @@ def counts(cfg: dict | None, root: Path, now: float | None = None) -> dict | Non
 def public(prop: dict, at: int) -> dict:
     out = {k: prop.get(k) for k in ("id", "kind", "by", "state", "rule", "category", "key", "count", "firstAt", "lastAt",
                                     "visibleAt", "nextAt", "until", "due", "hotAt", "doneAt", "doneReason", "stoppedAt",
-                                    "stopScope", "closedBy", "createdAt", "guess", "routedTo", "learnable")}
+                                    "stopScope", "createdAt", "guess", "routedTo", "learnable", "llm")}
+    if isinstance(prop.get("closedBy"), dict):
+        out["closedBy"] = {k: prop["closedBy"].get(k) for k in ("id", "ts", "user", "subject")}
     out["mails"] = [{k: m.get(k) for k in ("id", "ts", "user", "subject", "permalink", "spam", "source", "head", "channel")
                      if k in m} for m in prop.get("mails") or []]
     marks = prop.get("marks") or {}
     out["marks"] = {k: marks[k] for k in ("handed", "tasked", "spam", "noRecoverySeen") if k in marks}
     cand = marks.get("recoveryCandidate")
     if isinstance(cand, dict):
-        out["marks"]["recoveryCandidate"] = {k: cand.get(k) for k in ("id", "ts", "user", "subject", "spam")}
+        out["marks"]["recoveryCandidate"] = {k: cand.get(k) for k in ("id", "ts", "user", "subject", "spam", "by", "confidence")}
     out["shown"] = visible(prop, at)
     return out
 
@@ -955,6 +964,86 @@ def listing(cfg: dict, root: Path, now: float | None = None, with_audit: bool = 
     if with_audit:
         out["audit"] = audit_rows(root)
     return out
+
+
+BODY_SHOWN = 4000                  # the body's cap in the intake (design 2026-11-02 §9.14.5: maxChars 4000)
+HISTORY_SCAN = 5000
+
+
+def _mail_body(root: Path, prop: dict, ref: dict) -> tuple[str | None, bool]:
+    """A mail's whole kept body, cleaned again (no control, direction or zero-width characters), and whether it was cut
+    (at the intake's cap, or here). None when its file is gone."""
+    name = str(ref.get("file") or "")
+    if not name or "/" in name or name.startswith("."):
+        return None, False
+    if prop["kind"] == "route":
+        where = [root / store.UNSORTED / name]
+        if prop.get("routedTo"):
+            where.append(root / store.PROJECTS / str(prop["routedTo"]) / name)
+    else:
+        where = [root / MAIL / name, root / INBOX / name]
+    data = next((d for d in (store.read_json(f, None) for f in where if f.is_file()) if isinstance(d, dict)), None)
+    if data is None:
+        return None, False
+    raw = str(data.get("text") or "")
+    cut = raw.endswith(sanitize.CUT_MARK)
+    text = sanitize.clean(raw[: -len(sanitize.CUT_MARK)] if cut else raw)
+    if len(text) > BODY_SHOWN:
+        text, cut = text[:BODY_SHOWN], True
+    return text, cut
+
+
+def _rule_of(p: dict, kind: str, name) -> dict | None:
+    part = (p.get("incident") if kind == "incident" else p.get("remind")) or {}
+    return next((r for r in part.get("rules") or [] if r.get("name") == name), None) if name else None
+
+
+def detail(cfg: dict, root: Path, pid, now: float | None = None) -> dict:
+    """One proposal in full for the board's side panel (design §4.4): the mails of its group in time order with their
+    whole bodies (text only; the page escapes it and makes no link of it), why it was made, and its history from the
+    audit. The model's own words are never here: only its enums and confidence."""
+    at = int((time.time() if now is None else now) * 1000)
+    p = cfg_of(cfg)
+    with _LOCK:
+        book = load_book(root)
+        prop = copy.deepcopy(_get(book, pid))
+    mails = []
+    for i, m in enumerate(prop.get("mails") or []):
+        role = "message" if prop["kind"] == "route" else ("first" if i == 0 else "again")
+        mails.append((role, m))
+    cand = (prop.get("marks") or {}).get("recoveryCandidate")
+    if isinstance(cand, dict):
+        mails.append(("candidate", cand))
+    if isinstance(prop.get("closedBy"), dict):
+        mails.append(("recovery", prop["closedBy"]))
+    out_mails = []
+    for role, m in sorted(mails, key=lambda rm: (_ts_ms(rm[1].get("ts"), 0), rm[0])):
+        body, cut = _mail_body(root, prop, m)
+        out_mails.append({"role": role, **{k: m.get(k) for k in ("id", "ts", "user", "subject", "permalink", "spam", "source",
+                                                                   "channel", "by", "confidence") if m.get(k) is not None},
+                          "body": body, "cut": cut, "gone": body is None})
+    reason: dict = {"by": prop.get("by"), "kind": prop["kind"]}
+    if prop.get("llm"):
+        reason["llm"] = prop["llm"]
+    rule = _rule_of(p, prop["kind"], prop.get("rule"))
+    if prop["kind"] == "incident":
+        grace = int((p.get("incident") or {}).get("graceMinutes") or 0)
+        reason.update(rule=prop.get("rule"), key=prop.get("key"), graceMinutes=grace,
+                      graceLeftMs=max(0, int(prop.get("visibleAt") or 0) - at), noRecoveryHours=NO_RECOVERY_HOURS)
+        if rule:
+            reason["patterns"] = {k: rule.get(k) for k in ("from", "alert", "recovery", "key") if rule.get(k)}
+    elif prop["kind"] == "remind":
+        reason.update(rule=prop.get("rule"), category=prop.get("category"), due=prop.get("due"), nextAt=prop.get("nextAt"),
+                      everyHours=int(((p.get("remind") or {}).get("everyHours") or {}).get(prop.get("category")) or 24))
+        if rule:
+            reason["patterns"] = {k: rule.get(k) for k in ("from", "subject") if rule.get(k)}
+    else:
+        reason["guess"] = prop.get("guess") or {}
+    ids = {m.get("id") for _, m in mails if m.get("id")}
+    history = [r for r in audit_rows(root, HISTORY_SCAN)
+               if r.get("proposal") == prop["id"] or (not r.get("proposal") and r.get("mail") in ids)]
+    history.reverse()
+    return {"proposal": public(prop, at), "mails": out_mails, "reason": reason, "history": history[-200:]}
 
 
 # ---------------------------------------------------------------- the person's presses

@@ -363,6 +363,10 @@
     <button type="button" role="tab" class="sf-tab" data-pb-tab="log" aria-controls="pb-body" aria-selected="false" tabindex="-1">{{tl:page.pb.tab.log}}記録{{/tl}}</button>
   </div>
   <div class="pb-body" id="pb-body" role="tabpanel"></div>
+  <aside class="pb-detail" id="pb-detail" hidden aria-labelledby="pb-detail-h">
+    <header class="pb-detail-head"><h3 id="pb-detail-h">{{tl:page.pb.detail.title}}提案の詳しい中身{{/tl}}</h3><button type="button" class="wb-btn" id="pb-detail-close" aria-label="{{tl:page.pb.detail.close}}詳しい欄を閉じる（Esc）{{/tl}}">×</button></header>
+    <div class="pb-detail-body" id="pb-detail-body"></div>
+  </aside>
   <div class="sf-modal" id="pb-hand" hidden role="dialog" aria-modal="true" aria-labelledby="pb-hand-h">
     <div class="sf-modal-box pb-hand-box">
       <header class="sf-chat-head"><h3 id="pb-hand-h"></h3><button type="button" class="wb-btn" id="pb-hand-close" aria-label="{{tl:page.sf.chat.close}}閉じる（Esc）{{/tl}}">×</button></header>
