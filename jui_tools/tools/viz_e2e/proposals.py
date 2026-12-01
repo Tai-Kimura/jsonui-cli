@@ -66,6 +66,10 @@ def mail(folder, t, mid, subject, text, user, spam=False, released=False, thread
 
 
 
+#: the Slack message's own page (a route card from Slack opens it in Slack)
+SLACK_LINK = "https://examplews.slack.com/archives/C1/p1700000000000100"
+
+
 def _words_re(key: str, params: dict) -> "re.Pattern":
     """common.T_pattern with the slots given as a dict: the sentences have a {key} slot, which T's own first argument
     would take. The slots given are filled (a compiled pattern goes in as it is), every other slot is any words."""
@@ -109,7 +113,7 @@ async def run_proposals(pw, out, failures):
          spam=True, released=True)
     write(orch / "_unsorted" / f"{ts(90)}-examplews-C1.json",
           {"workspace": "examplews", "channel": "C1", "user": "U1", "ts": ts(90), "threadTs": ts(90),
-           "text": "この件、どこで見てもらえばいいですか？ 予約の画面かショップか分からない", "permalink": "", "removedFiles": 0, "redactions": 0,
+           "text": "この件、どこで見てもらえばいいですか？ 予約の画面かショップか分からない", "permalink": SLACK_LINK, "removedFiles": 0, "redactions": 0,
            "router": {"adapter": "haiku", "choice": "booking", "confidence": 0.41}})
     mail(orch / "_unsorted", ts(30), "1b00000000000d01", "見積もりのご相談", "新しい案件の見積もりをお願いできますか。", "Client <…@client.example>",
          extra={"router": {"adapter": "haiku", "choice": "chitchat", "confidence": 0.35}})
@@ -171,6 +175,27 @@ async def run_proposals(pw, out, failures):
         check(chip["text"] == T("pb.chip", n=5) and chip["hot"], f"the chip counts what is shown and is lit: {chip}")
         await shot(page, "proposals-1-chip", out, failures, clip={"x": 0, "y": 0, "width": 1440, "height": 72})
 
+        # 1b. the sorting factory's way to the board (requester 12-02: 「仕分け工場からも提案への動線つけて」): the same chip
+        # on its task board, the same count; the board opens over the factory, and Esc gives the focus back to it
+        await page.click("#btn-slack")
+        await wait(page, "() => { const c = document.getElementById('sf-prop'); return c && !c.hidden && c.getClientRects().length > 0; }",
+                   label="the proposals chip in the sorting factory")
+        sfc = res["factoryChip"] = await page.evaluate("""() => { const c = document.getElementById('sf-prop');
+          return { text: c.textContent, hot: c.classList.contains('pb-hot'), head: !!c.closest('.sf-board-head') }; }""")
+        check(sfc["text"] == T("pb.chip", n=5) and sfc["hot"] and sfc["head"], f"the factory's chip is the header's, on the task board's heading: {sfc}")
+        await page.mouse.move(2, 2)
+        await shot(page, "proposals-13-factory-chip", out, failures)
+        await page.click("#sf-prop")
+        await wait(page, "() => !document.getElementById('pb').hidden && document.querySelectorAll('#pb-body .pb-card').length === 5", label="the board from the factory")
+        opened = res["fromFactory"] = await page.evaluate("""() => ({ sf: document.getElementById('sf-prop').getAttribute('aria-expanded'),
+          head: document.getElementById('chip-prop').getAttribute('aria-expanded') })""")
+        check(opened == {"sf": "true", "head": "false"}, f"the chip pressed is the one opened: {opened}")
+        await page.keyboard.press("Escape")
+        await wait(page, "() => document.getElementById('pb').hidden && document.activeElement && document.activeElement.id === 'sf-prop'",
+                   label="Esc back to the factory's chip")
+        await page.keyboard.press("Escape")
+        await wait(page, "() => !document.getElementById('sf').offsetParent || document.getElementById('sf').hidden", label="the factory closed")
+
         # 2. the board
         await page.click("#chip-prop")
         await wait(page, "() => document.querySelectorAll('#pb-body .pb-card').length === 5", label="five cards")
@@ -178,11 +203,22 @@ async def run_proposals(pw, out, failures):
           xss: !!document.getElementById('xss'), pwned: !!window.__pwned, imgs: document.querySelectorAll('#pb img').length,
           links: [...document.querySelectorAll('#pb a')].map((a) => a.getAttribute('href')),
           cand: (document.querySelector('.pb-card[data-pb-kind="incident"] .pb-cand') || {}).textContent || '',
-          spam: document.querySelectorAll('#pb-body .pb-spam').length,
+          spam: document.querySelectorAll('#pb-body .pb-src[data-src="spam"]').length,
+          from: [...document.querySelectorAll('#pb-body .pb-card')].map((c) => ({ kind: c.dataset.pbKind, title: c.querySelector('.pb-title').textContent,
+            src: (c.querySelector('.pb-top .pb-src') || {}).dataset?.src, mark: getComputedStyle(c.querySelector('.pb-top .pb-src'), '::before').content,
+            link: (c.querySelector('.pb-link') || {}).textContent || '' })),
           roster: (document.getElementById('roster') || {}).hidden !== false })""")
         check(two["kinds"] == ["incident", "remind", "remind", "route", "route"], f"the cards: {two['kinds']}")
         check(not two["xss"] and not two["pwned"] and two["imgs"] == 0, f"the mails' words make no element: {two}")
-        check(two["links"] and all(h.startswith("https://mail.google.com/") for h in two["links"]), f"only the mail's own page is a link: {two['links']}")
+        check(two["links"] and all(h.startswith("https://mail.google.com/") or h == SLACK_LINK for h in two["links"]), f"only the message's own page is a link: {two['links']}")
+        # where each came from (ticket 2026-12-02-viz-proposals-show-where-it-came-from): a badge with its own mark, and the link in its words
+        srcs = sorted((x["kind"], x["src"]) for x in two["from"])
+        check(srcs == [("incident", "gmail"), ("remind", "gmail"), ("remind", "spam"), ("route", "gmail"), ("route", "slack")], f"each card's source: {two['from']}")
+        marks = {x["src"]: x["mark"] for x in two["from"]}
+        check(len(set(marks.values())) == 3 and all(m not in ("none", "normal", "") for m in marks.values()), f"Slack, Gmail and spam each have a mark: {marks}")
+        slack_card = next((x for x in two["from"] if x["src"] == "slack"), {})
+        check(slack_card.get("title") == T("pb.src.slack") and slack_card.get("link") == T("pb.open.slack"), f"a Slack card says Slack and opens in Slack: {slack_card}")
+        check(all(x["link"] in ("", T("pb.mail.open")) for x in two["from"] if x["src"] != "slack"), f"a mail's card opens the mail: {two['from']}")
         check("[watch] db-1 RESOLVED" in two["cand"] and two["spam"] == 1, f"the recovery that was spam is a candidate, not a close: {two}")
         await shot(page, "proposals-2-board", out, failures)
 
@@ -191,12 +227,16 @@ async def run_proposals(pw, out, failures):
           ({ kind: c.dataset.pbKind, say: (c.querySelector('.pb-say') || {}).textContent || '' }))""")
         inc_say = next((x["say"] for x in say if x["kind"] == "incident"), "")
         # the open incident with a spam recovery: what happened, then the candidate, as the run's language joins sentences
-        inc_words = _words_re("pb.say.join", {"a": _words_re("pb.say.incident.plain", {"rule": "監視A", "key": "db-1"}),
+        lead = re.compile(re.escape(T("pb.say.from.gmail")))
+        inc_words = _words_re("pb.say.join", {"a": _words_re("pb.say.join", {"a": lead, "b": _words_re("pb.say.incident.plain", {"rule": "監視A", "key": "db-1"})}),
                                                "b": _words_re("pb.say.incident.cand", {"subject": re.compile(r"\S*\[watch\] db-1 RESOLVED\S*")})})
         check(inc_words.fullmatch(inc_say) is not None, f"the incident says what and why: {inc_say}")
         # a sentence's end is followed by the next one's start as the language writes it (no "load”).What" in English)
         check(not any(re.search(r"[.!?][”\")]?[A-Z]", x["say"]) for x in say), f"sentences are set apart: {say}")
-        check(any(x["kind"] == "route" and "booking" in x["say"] and "41%" in x["say"] for x in say), f"a route card says its guess: {say}")
+        check(any(x["kind"] == "route" and "booking" in x["say"] and "41%" in x["say"] and T("pb.say.src.slack") in x["say"] for x in say),
+              f"a route card says its guess and that it is Slack's: {say}")
+        check(any(x["kind"] == "route" and T("pb.say.src.mail") in x["say"] for x in say), f"the mail's route card says it is Gmail's: {say}")
+        check(sum(x["say"].startswith(T("pb.say.from.spam")) for x in say) == 1, f"the reminder from spam says so first: {say}")
         check(all(x["say"] and "{" not in x["say"] for x in say), f"every card has its sentence, filled: {say}")
         await page.click('#pb-body .pb-card[data-pb-kind="incident"] .pb-title')
         await wait(page, "() => { const d = document.getElementById('pb-detail'); return d && !d.hidden && d.querySelector('.pb-text'); }", label="the side panel")
@@ -205,6 +245,9 @@ async def run_proposals(pw, out, failures):
             body: (d.querySelector('.pb-text') || {}).textContent || '', roles: [...d.querySelectorAll('.pb-role')].map((x) => x.dataset.role),
             secs: [...d.querySelectorAll('[data-pb-sec]')].map((x) => x.dataset.pbSec), history: d.querySelectorAll('.pb-history li').length,
             reason: (d.querySelector('.pb-reason') || {}).textContent || '', acts: d.querySelectorAll('[data-pb-act]').length,
+            heads: [...d.querySelectorAll('.pb-dsec h5')].map((h) => h.textContent), srcs: [...d.querySelectorAll('.pb-group > li > .pb-mail .pb-src')].map((x) => x.dataset.src),
+            top: (d.querySelector('.pb-top .pb-src') || {}).dataset?.src, where: [...d.querySelectorAll('.pb-where')].map((x) => x.textContent),
+            linkWords: [...d.querySelectorAll('a.pb-link')].map((a) => a.textContent),
             links: [...d.querySelectorAll('a')].map((a) => a.getAttribute('href')), picked: (document.querySelector('.pb-card[aria-current=\"true\"]') || {}).dataset?.pbId,
             xss: !!document.getElementById('xss'), pwned: !!window.__pwned }; }"""
         det = res["detailIncident"] = await page.evaluate(panel_look)
@@ -212,6 +255,8 @@ async def run_proposals(pw, out, failures):
         check(det["body"].startswith("CPU 98% on db-1") and det["roles"] == ["first", "candidate"], f"the incident's body and its group in time order: {det}")
         check("監視A" in det["reason"] and "db-1" in det["reason"] and "ALERT" in det["reason"] and det["history"] >= 2, f"why, and the history: {det}")
         check(det["left"] > det["w"] / 2 and det["picked"] == det["id"], f"the panel is beside the cards, its card marked: {det}")
+        check(det["top"] == "gmail" and det["srcs"] == ["gmail", "spam"] and det["heads"][:2] == [T("pb.d.body"), T("pb.d.group")]
+              and set(det["linkWords"]) <= {T("pb.mail.open")}, f"a mail's panel: Gmail, the spam recovery marked, mail words: {det}")
         await page.mouse.move(2, 2)
         await page.evaluate("() => { const c = document.querySelector('.pb-card[aria-current=\"true\"]'); if (c) c.scrollIntoView({ block: 'nearest' }); }")
         await shot(page, "proposals-8-detail-incident", out, failures)
@@ -223,6 +268,17 @@ async def run_proposals(pw, out, failures):
         check("セキュリティの知らせ" in det["reason"] and "security" in det["reason"], f"the rule and its subject pattern: {det}")
         await page.mouse.move(2, 2)
         await shot(page, "proposals-9-detail-remind", out, failures)
+        # a Slack message's panel: message words, its channel, opened in Slack
+        await page.click('#pb-body .pb-card[data-pb-kind="route"]:has(.pb-src[data-src="slack"]) .pb-title')
+        await wait(page, "() => !!document.querySelector('#pb-detail .pb-top .pb-src[data-src=\"slack\"]') && !!document.querySelector('#pb-detail .pb-text')",
+                   label="the Slack message in the panel")
+        det = res["detailSlack"] = await page.evaluate(panel_look)
+        check(det["top"] == "slack" and det["srcs"] == ["slack"] and det["heads"][:2] == [T("pb.d.body.msg"), T("pb.d.group.msg")]
+              and det["linkWords"] == [T("pb.open.slack")] and det["links"] == [SLACK_LINK] and "C1" in det["where"],
+              f"a Slack message's panel: Slack, its channel, message words, opened in Slack: {det}")
+        check("予約の画面" in det["body"], f"the message's text: {det['body']}")
+        await page.mouse.move(2, 2)
+        await shot(page, "proposals-11-detail-slack", out, failures)
         await page.keyboard.press("Escape")
         await wait(page, "() => document.getElementById('pb-detail').hidden && !document.getElementById('pb').hidden", label="Esc closes the panel first")
 
