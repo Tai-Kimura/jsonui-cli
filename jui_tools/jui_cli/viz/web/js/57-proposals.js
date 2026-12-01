@@ -290,6 +290,10 @@ function pbDur(ms) {
 }
 const pbSure = (c) => (typeof c === 'number' ? `${Math.round(c * 100)}%` : '?');
 const pbQuote = (text) => tl('pb.say.q', { text: String(text || '') });
+/* the sentences one after another as the language writes them (pb.say.join: none between in Japanese, a space in English) */
+function pbSayJoin(out) {
+  return out.length ? out.reduce((a, b) => tl('pb.say.join', { a, b })) : '';
+}
 function pbSayText(p) {
   const mails = p.mails || [], first = mails[0] || {}, last = mails[mails.length - 1] || {};
   const open = p.state === 'new' || p.state === 'snoozed';
@@ -305,12 +309,12 @@ function pbSayText(p) {
       out.push(tl('pb.say.incident.plain', { ...base }));
       if (open) out.push(tl(cand.by === 'llm' ? 'pb.say.incident.cand.llm' : 'pb.say.incident.cand',
         { subject: pbQuote(cand.subject), at: pbTsTime(cand.ts), sure: pbSure(cand.confidence) }));
-      return out.join('');
+      return pbSayJoin(out);
     }
     out.push(tl(p.by === 'llm' ? 'pb.say.incident.llm' : 'pb.say.incident', base));
     if (p.by !== 'llm' && Number(p.count) > 1) out.push(tl('pb.say.incident.count', { n: Number(p.count), last: pbTime(p.lastAt) }));
     out.push(tl('pb.say.incident.ask'));
-    return out.join('');
+    return pbSayJoin(out);
   }
   if (p.kind === 'remind') {
     const vals = { at: pbTsTime(first.ts), noun: tl(PB_NOUN[p.category] || 'pb.say.noun.other_action'), subject: pbQuote(first.subject),
@@ -320,7 +324,7 @@ function pbSayText(p) {
     out.push(tl(p.category === 'deadline' && p.due ? 'pb.say.advice.deadline.due' : (PB_ADVICE[p.category] || 'pb.say.advice.other_action'), vals));
     if (p.state === 'snoozed') out.push(tl('pb.say.until', { at: pbTime(p.until) }));
     else if (p.nextAt) out.push(tl('pb.say.next', { at: pbTime(p.nextAt) }));
-    return out.join('');
+    return pbSayJoin(out);
   }
   const where = tl(last.source === 'gmail' ? 'pb.say.src.mail' : 'pb.say.src.chat');
   const g = p.guess || {};
@@ -329,7 +333,7 @@ function pbSayText(p) {
   else if (g.choice) out.push(tl('pb.say.route', { where, guess: String(g.choice), sure: pbSure(g.confidence) }));
   else out.push(tl('pb.say.route.none', { where }));
   if (open) out.push(tl('pb.say.route.ask'));
-  return out.join('');
+  return pbSayJoin(out);
 }
 
 /* ---------- the side panel: one proposal in full (design §4.4). A card's press opens it on the board's right; on a

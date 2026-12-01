@@ -2839,6 +2839,7 @@
   "pb.dur.hour": "{n} 時間",
   "pb.dur.day": "{n} 日",
   "pb.say.q": "「{text}」",
+  "pb.say.join": "{a}{b}",
   "pb.say.incident": "{rule} の {key} で {at} にエラー（{subject}）が出てから {dur}、復帰の知らせが来ていません。",
   "pb.say.incident.llm": "{at} に届いたメール（{subject}）は、分類でエラーの知らせと見た物です（確かさ {sure}）。それから {dur}、復帰の知らせが来ていません。",
   "pb.say.incident.count": "同じエラーはこれまでに {n} 回来ています（最後 {last}）。",
