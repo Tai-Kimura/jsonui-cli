@@ -2338,7 +2338,7 @@ body.sd-on { overflow: hidden; }
 .pb-badge { padding: 1px 8px; border-radius: 999px; background: var(--chip); color: var(--ink-soft); font: 600 12px/1.6 var(--font-body); }
 .pb-kind[data-kind="incident"] { background: var(--warn-bg); color: var(--warn); }
 .pb-kind[data-kind="route"] { background: var(--ink); color: var(--panel); }
-.pb-spam, .pb-warn { background: var(--warn-bg); color: var(--warn); }
+.pb-warn { background: var(--warn-bg); color: var(--warn); }
 .pb-id { margin-left: auto; color: var(--ink-soft); font: 500 12px/1.6 var(--font-mono); }
 .pb-title { font: 700 15px/1.45 var(--font-body); overflow-wrap: anywhere; }
 .pb-why, .pb-time, .pb-cand, .pb-closed { font: 13px/1.55 var(--font-body); color: var(--ink-soft); overflow-wrap: anywhere; }
@@ -2415,3 +2415,16 @@ body.sd-on { overflow: hidden; }
   .pb-header, .pb-tabs, .pb-body { padding-left: 16px; padding-right: 16px; }
   .pb-pop { position: static; box-shadow: none; }
 }
+/* where a proposal came from (requester 12-02): a colour and a mark each, so it reads without the word. Slack violet
+   with #, Gmail blue with ✉, Gmail's spam the quarantine's red (.sf-spam, .sf-quarantine) with ! */
+.pb-src { display: inline-flex; align-items: center; gap: 4px; font-weight: 700; }
+.pb-src::before { display: inline-grid; place-items: center; width: 14px; height: 14px; border-radius: 3px; font: 700 10px/1 var(--font-mono); }
+.pb-src[data-src="slack"] { background: var(--violet-bg); color: var(--violet); }
+.pb-src[data-src="slack"]::before { content: "#"; background: var(--violet); color: var(--panel); }
+.pb-src[data-src="gmail"] { background: var(--info-bg); color: var(--info); }
+.pb-src[data-src="gmail"]::before { content: "✉"; border-radius: 50%; background: var(--info); color: var(--panel); }
+.pb-src[data-src="spam"] { background: #b3261e; color: #fff; }
+.pb-src[data-src="spam"]::before { content: "!"; border-radius: 50%; background: #fff; color: #b3261e; }
+.pb-src[data-src="other"] { background: var(--chip); color: var(--ink); }
+.pb-src[data-src="other"]::before { content: "•"; color: var(--ink-soft); }
+.sf-prop { margin-left: 6px; }

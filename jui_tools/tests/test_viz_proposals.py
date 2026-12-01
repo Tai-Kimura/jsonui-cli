@@ -643,3 +643,19 @@ def test_the_api_detail_is_a_read(tmp_path, monkeypatch):
     assert body["reason"]["category"] == "security" and body["reason"]["patterns"]["subject"] == SEC["subject"]
     status, _ = asyncio.run(svc.proposals({"op": "detail", "id": "P-0404"}))
     assert status == 404
+
+
+def test_every_ref_says_where_it_came_from_and_an_old_one_is_gmails():
+    """Ticket 2026-12-02-viz-proposals-show-where-it-came-from: the page marks Slack, Gmail and Gmail's spam apart, so
+    a mail's ref carries source gmail like a route's ref carries its own; a book written before has refs without one,
+    and those were all mail."""
+    ref = P._mail_ref("f.json", {"id": "m1", "ts": "1.0", "user": "A <…@a.example>", "subject": "s", "spam": True,
+                                 "channel": "spam", "permalink": ""})
+    assert ref["source"] == "gmail" and ref["spam"] is True and ref["channel"] == "spam"
+    old = {"id": "P-0001", "kind": "remind", "state": "new",
+           "mails": [{"id": "m0", "ts": "1.0", "user": "u", "subject": "s"},
+                     {"id": "c1", "ts": "2.0", "user": "U1", "source": "slack", "channel": "C1"}],
+           "marks": {"recoveryCandidate": {"id": "m2", "ts": "3.0", "user": "u", "subject": "r", "spam": True}}}
+    out = P.public(old, 0)
+    assert [m["source"] for m in out["mails"]] == ["gmail", "slack"] and out["mails"][1]["channel"] == "C1"
+    assert out["marks"]["recoveryCandidate"]["source"] == "gmail"

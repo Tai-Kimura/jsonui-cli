@@ -321,7 +321,7 @@ def _mail_ref(name: str, message: dict) -> dict:
     subject, _ = _head(message)
     return {"file": name, "id": str(message.get("id") or ""), "ts": str(message.get("ts") or ""),
             "user": str(message.get("user") or "")[:USER_MAX], "subject": subject, "permalink": link,
-            "spam": bool(message.get("spam"))}
+            "spam": bool(message.get("spam")), "source": "gmail", "channel": str(message.get("channel") or "")[:80]}
 
 
 def _muted(p: dict, kind: str, rule: str | None, category: str | None, user: str) -> str | None:
@@ -919,19 +919,27 @@ def counts(cfg: dict | None, root: Path, now: float | None = None) -> dict | Non
             "snoozed": sum(1 for x in book["proposals"].values() if x["state"] == "snoozed")}
 
 
+
+def _source_of_ref(ref: dict) -> str:
+    """Where a mail of a proposal came from: its ref's source, gmail for a ref written before refs carried one."""
+    src = ref.get("source")
+    return src if isinstance(src, str) and src else "gmail"
+
 def public(prop: dict, at: int) -> dict:
     out = {k: prop.get(k) for k in ("id", "kind", "by", "state", "rule", "category", "key", "count", "firstAt", "lastAt",
                                     "visibleAt", "nextAt", "until", "due", "hotAt", "doneAt", "doneReason", "stoppedAt",
                                     "stopScope", "createdAt", "guess", "routedTo", "learnable", "llm")}
     if isinstance(prop.get("closedBy"), dict):
         out["closedBy"] = {k: prop["closedBy"].get(k) for k in ("id", "ts", "user", "subject")}
-    out["mails"] = [{k: m.get(k) for k in ("id", "ts", "user", "subject", "permalink", "spam", "source", "head", "channel")
-                     if k in m} for m in prop.get("mails") or []]
+    # a ref of a book older than 2.5.68 has no source: only mail made incidents and reminders then
+    out["mails"] = [{**{k: m.get(k) for k in ("id", "ts", "user", "subject", "permalink", "spam", "source", "head", "channel")
+                        if k in m}, "source": _source_of_ref(m)} for m in prop.get("mails") or []]
     marks = prop.get("marks") or {}
     out["marks"] = {k: marks[k] for k in ("handed", "tasked", "spam", "noRecoverySeen") if k in marks}
     cand = marks.get("recoveryCandidate")
     if isinstance(cand, dict):
-        out["marks"]["recoveryCandidate"] = {k: cand.get(k) for k in ("id", "ts", "user", "subject", "spam", "by", "confidence")}
+        out["marks"]["recoveryCandidate"] = {**{k: cand.get(k) for k in ("id", "ts", "user", "subject", "spam", "by", "confidence")},
+                                             "source": _source_of_ref(cand)}
     out["shown"] = visible(prop, at)
     return out
 
@@ -1021,7 +1029,7 @@ def detail(cfg: dict, root: Path, pid, now: float | None = None) -> dict:
         body, cut = _mail_body(root, prop, m)
         out_mails.append({"role": role, **{k: m.get(k) for k in ("id", "ts", "user", "subject", "permalink", "spam", "source",
                                                                    "channel", "by", "confidence") if m.get(k) is not None},
-                          "body": body, "cut": cut, "gone": body is None})
+                          "source": _source_of_ref(m), "body": body, "cut": cut, "gone": body is None})
     reason: dict = {"by": prop.get("by"), "kind": prop["kind"]}
     if prop.get("llm"):
         reason["llm"] = prop["llm"]

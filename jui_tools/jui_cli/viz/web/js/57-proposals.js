@@ -32,6 +32,35 @@ const PB_ROLE = { incident: { first: 'pb.role.alert', again: 'pb.role.alertAgain
   remind: { first: 'pb.role.first', again: 'pb.role.thread' }, route: { message: 'pb.role.message' } };
 const PB_BY = { rule: 'pb.by.rule', llm: 'pb.by.llm', intake: 'pb.by.intake' };
 const PB_LLM_KIND = { alert: 'pb.llmKind.alert', recovery: 'pb.llmKind.recovery', remind: 'pb.llmKind.remind', none: 'pb.llmKind.none' };
+/* where a proposal came from (requester 12-02: 「提案のもとがslackでもメールでもメールを開くになってるからわかりづらい」):
+   Slack, Gmail, or Gmail's spam; a mail without a source is Gmail's (the server says so too). Each has its badge (its
+   colour and its mark, design §4.6) and its words: a Slack message is a message, opened in Slack. */
+const PB_FROM = { slack: 'pb.from.slack', gmail: 'pb.from.gmail', spam: 'pb.from.spam' };
+const PB_FROM_WORDS = {
+  slack: { body: 'pb.d.body.msg', group: 'pb.d.group.msg', open: 'pb.open.slack', title: 'pb.src.slack', where: 'pb.say.src.slack', lead: 'pb.say.from.slack' },
+  gmail: { body: 'pb.d.body', group: 'pb.d.group', open: 'pb.mail.open', title: 'pb.src.mail', where: 'pb.say.src.mail', lead: 'pb.say.from.gmail' },
+  spam: { body: 'pb.d.body', group: 'pb.d.group', open: 'pb.mail.open', title: 'pb.src.mail', where: 'pb.say.src.spam', lead: 'pb.say.from.spam' },
+  other: { body: 'pb.d.body.msg', group: 'pb.d.group.msg', open: 'pb.open.msg', title: 'pb.src.chat', where: 'pb.say.src.chat', lead: 'pb.say.from.other' },
+};
+function pbFromOf(m, spam = false) {
+  const src = String((m || {}).source || 'gmail');
+  if (src === 'gmail') return spam || (m || {}).spam ? 'spam' : 'gmail';
+  return PB_FROM[src] ? src : 'other';
+}
+const pbMainMail = (p) => { const mails = p.mails || []; return mails[mails.length - 1] || {}; };
+const pbFromOfProp = (p) => pbFromOf(pbMainMail(p), !!(p.marks || {}).spam);
+const pbFromWords = (f) => PB_FROM_WORDS[f] || PB_FROM_WORDS.other;
+function pbFromHTML(m, spam = false) {
+  const f = pbFromOf(m, spam);
+  const label = PB_FROM[f] ? tl(PB_FROM[f]) : String((m || {}).source || '');
+  return `<span class="pb-badge pb-src" data-src="${esc(f)}">${esc(label)}</span>`;
+}
+function pbOpenHTML(m) {
+  return m.permalink ? `<a class="pb-link" href="${esc(m.permalink)}" target="_blank" rel="noopener noreferrer">${esc(tl(pbFromWords(pbFromOf(m)).open))}</a>` : '';
+}
+function pbWhereHTML(m) {
+  return m.channel && m.source && m.source !== 'gmail' ? `<span class="pb-where">${esc(String(m.channel))}</span>` : '';
+}
 const PB_SNOOZE = [['1h', 'pb.snooze.1h'], ['evening', 'pb.snooze.evening'], ['morning', 'pb.snooze.morning'], ['monday', 'pb.snooze.monday']];
 const pbLive = () => SOURCE.mode === 'live' && typeof LIVE !== 'undefined';
 function pbSlice() {
@@ -48,17 +77,24 @@ const pbTime = (ms) => {
 const pbTsTime = (ts) => pbTime(Math.round(Number(ts) * 1000));
 
 /* ---------- the chip ---------- */
+/* the header's chip, and the same chip on the sorting factory's task board (requester 12-02: 「仕分け工場からも提案への
+   動線つけて」): one count, shown and hidden alike; the board's 閉じる / Esc gives the focus back to the one pressed */
+const PB_CHIPS = ['chip-prop', 'sf-prop'];
 function pbChip() {
-  const s = pbSlice(), chip = $('chip-prop');
+  const s = pbSlice();
   const n = s ? Number(s.new) || 0 : 0;
-  chip.hidden = !s || (!n && !PB.open);
-  if (chip.hidden) return;
-  setText(chip, tl('pb.chip', { n }));
-  chip.classList.toggle('pb-hot', !!s && Number(s.hot) > 0);
-  const aria = tl('pb.chip.aria', { n, hot: s ? Number(s.hot) || 0 : 0 });
-  if (chip.getAttribute('aria-label') !== aria) chip.setAttribute('aria-label', aria);
+  for (const id of PB_CHIPS) {
+    const chip = $(id);
+    if (!chip) continue;
+    chip.hidden = !s || (!n && !PB.open);
+    if (chip.hidden) continue;
+    setText(chip, tl('pb.chip', { n }));
+    chip.classList.toggle('pb-hot', !!s && Number(s.hot) > 0);
+    const aria = tl('pb.chip.aria', { n, hot: s ? Number(s.hot) || 0 : 0 });
+    if (chip.getAttribute('aria-label') !== aria) chip.setAttribute('aria-label', aria);
+  }
 }
-$('chip-prop').addEventListener('click', (e) => pbOpen(e.currentTarget));
+for (const id of PB_CHIPS) if ($(id)) $(id).addEventListener('click', (e) => pbOpen(e.currentTarget));
 
 /* ---------- the server ---------- */
 async function pbPost(body) {
@@ -107,7 +143,7 @@ function pbOpen(opener) {
   if (!pbLive()) return;
   PB.open = true; PB.opener = opener || null; PB.sig = '';
   showOverlay(pbEl);
-  $('chip-prop').setAttribute('aria-expanded', 'true');
+  for (const id of PB_CHIPS) if ($(id)) $(id).setAttribute('aria-expanded', String(!!opener && opener.id === id));
   pbTabs();
   pbLoad();
   pbPost({ op: 'seen' });
@@ -119,7 +155,7 @@ function pbClose(back = true) {
   pbDetailClose(false);
   PB.open = false;
   hideOverlay(pbEl);
-  $('chip-prop').setAttribute('aria-expanded', 'false');
+  for (const id of PB_CHIPS) if ($(id)) $(id).setAttribute('aria-expanded', 'false');
   const to = PB.opener; PB.opener = null;
   if (back && to && document.contains(to)) to.focus({ preventScroll: true });
 }
@@ -160,20 +196,19 @@ function pbListHTML(rows, d) {
 function pbTitle(p) {
   const m = (p.mails || [])[p.mails.length - 1] || {};
   if (p.kind === 'incident') return tl('pb.title.incident', { rule: String(p.rule || ''), key: String(p.key || '') });
-  if (p.kind === 'route') return tl('pb.title.route', { where: m.source === 'gmail' ? tl('pb.src.mail') : tl('pb.src.chat') });
+  if (p.kind === 'route') return tl('pb.title.route', { where: tl(pbFromWords(pbFromOf(m)).title) });
   return String(m.subject || '') || tl('pb.title.remind');
 }
 function pbMailHTML(m, more) {
   const who = String(m.user || ''), subj = String(m.subject || '');
-  const linkHTML = m.permalink ? `<a class="pb-link" href="${esc(m.permalink)}" target="_blank" rel="noopener noreferrer">${esc(tl('pb.mail.open'))}</a>` : '';
+  const linkHTML = pbOpenHTML(m);
   const headHTML = m.head ? `<span class="pb-head">${esc(String(m.head))}</span>` : '';
-  const whereHTML = m.channel && m.source !== 'gmail' ? `<span class="pb-where">${esc(String(m.channel))}</span>` : '';
+  const whereHTML = pbWhereHTML(m);
   return `<p class="pb-mail"><span class="pb-from">${esc(who)}</span>${whereHTML}${subj ? `<span class="pb-subject">${esc(subj)}</span>` : ''}`
     + `<span class="pb-when">${esc(pbTsTime(m.ts))}</span>${linkHTML}${more ? `<span class="pb-more">${esc(tl('pb.mail.more', { n: more }))}</span>` : ''}</p>${headHTML}`;
 }
 function pbMarksHTML(p) {
   const marksHTML = [], mk = p.marks || {};
-  if (mk.spam) marksHTML.push(`<span class="pb-badge pb-spam">${esc(tl('pb.mark.spam'))}</span>`);
   for (const h of (mk.handed || []).slice(-1)) marksHTML.push(`<span class="pb-badge">${esc(tl('pb.mark.handed', { who: String(h.session || ''), at: pbTime(h.at) }))}</span>`);
   if (mk.tasked) marksHTML.push(`<span class="pb-badge">${esc(tl('pb.mark.tasked', { id: String(mk.tasked) }))}</span>`);
   if (mk.noRecoverySeen) marksHTML.push(`<span class="pb-badge pb-warn">${esc(tl('pb.mark.noRecovery'))}</span>`);
@@ -191,7 +226,7 @@ function pbWhenHTML(p) {
   return out.length ? `<p class="pb-time">${out.map((x) => esc(x)).join(' · ')}</p>` : '';
 }
 function pbTopHTML(p) {
-  return `<div class="pb-top"><span class="pb-badge pb-kind" data-kind="${esc(p.kind)}">${esc(tl(PB_KIND[p.kind] || 'pb.kind.remind'))}</span>`
+  return `<div class="pb-top">${pbFromHTML(pbMainMail(p), !!(p.marks || {}).spam)}<span class="pb-badge pb-kind" data-kind="${esc(p.kind)}">${esc(tl(PB_KIND[p.kind] || 'pb.kind.remind'))}</span>`
     + (PB_CAT[p.category] ? `<span class="pb-badge">${esc(tl(PB_CAT[p.category]))}</span>` : '')
     + pbMarksHTML(p) + `<span class="pb-id">${esc(p.id)}</span></div>`;
 }
@@ -294,8 +329,14 @@ const pbQuote = (text) => tl('pb.say.q', { text: String(text || '') });
 function pbSayJoin(out) {
   return out.length ? out.reduce((a, b) => tl('pb.say.join', { a, b })) : '';
 }
+/* 「何を・なぜ」: an incident or a reminder starts with where it came from (pb.say.from.*); a route card names it in
+   its first sentence (pb.say.src.*). Fixed templates only, as before (design §4.5). */
 function pbSayText(p) {
-  const mails = p.mails || [], first = mails[0] || {}, last = mails[mails.length - 1] || {};
+  const f = pbFromOfProp(p), rest = pbSayRest(p, f);
+  return p.kind === 'route' ? rest : pbSayJoin([tl(pbFromWords(f).lead), rest]);
+}
+function pbSayRest(p, f) {
+  const mails = p.mails || [], first = mails[0] || {};
   const open = p.state === 'new' || p.state === 'snoozed';
   const out = [];
   if (p.kind === 'incident') {
@@ -326,7 +367,7 @@ function pbSayText(p) {
     else if (p.nextAt) out.push(tl('pb.say.next', { at: pbTime(p.nextAt) }));
     return pbSayJoin(out);
   }
-  const where = tl(last.source === 'gmail' ? 'pb.say.src.mail' : 'pb.say.src.chat');
+  const where = tl(pbFromWords(f).where);
   const g = p.guess || {};
   if (p.state === 'done' && p.doneReason === 'routed') return tl('pb.say.route.done', { where, to: String(p.routedTo || ''), at: pbTime(p.doneAt) });
   if (g.followed) out.push(tl('pb.say.route.followed', { where, guess: String(g.choice || '?') }));
@@ -380,18 +421,19 @@ async function pbDetailLoad() {
 function pbDetailHTML(x, d) {
   const p = x.proposal || {}, mails = Array.isArray(x.mails) ? x.mails : [];
   const main = [...mails].reverse().find((m) => m.role !== 'candidate' && m.role !== 'recovery') || mails[mails.length - 1];
+  const words = pbFromWords(main ? pbFromOf(main, !!(p.marks || {}).spam) : pbFromOfProp(p));
   return `<div class="pb-detail-in" data-pb-id="${esc(String(p.id || ''))}" data-pb-kind="${esc(String(p.kind || ''))}">`
     + pbTopHTML(p) + `<h4 class="pb-title">${esc(pbTitle(p))}</h4>`
     + `<p class="pb-say">${esc(pbSayText(p))}</p>` + pbWhenHTML(p) + pbActsHTML(p, d)
-    + `<section class="pb-dsec" data-pb-sec="body"><h5>${esc(tl('pb.d.body'))}</h5>${main ? pbBodyHTML(main) : `<p class="dev-note">${esc(tl('pb.d.noMail'))}</p>`}</section>`
-    + `<section class="pb-dsec" data-pb-sec="group"><h5>${esc(tl('pb.d.group'))}</h5>${pbGroupHTML(p, mails, main)}</section>`
+    + `<section class="pb-dsec" data-pb-sec="body"><h5>${esc(tl(words.body))}</h5>${main ? pbBodyHTML(main) : `<p class="dev-note">${esc(tl('pb.d.noMail'))}</p>`}</section>`
+    + `<section class="pb-dsec" data-pb-sec="group"><h5>${esc(tl(words.group))}</h5>${pbGroupHTML(p, mails, main)}</section>`
     + `<section class="pb-dsec" data-pb-sec="reason"><h5>${esc(tl('pb.d.reason'))}</h5>${pbReasonHTML(p, x.reason || {})}</section>`
     + `<section class="pb-dsec" data-pb-sec="history"><h5>${esc(tl('pb.d.history'))}</h5>${pbHistoryHTML(x.history)}</section></div>`;
 }
 function pbBodyHTML(m) {
   if (m.gone) return `<p class="dev-note">${esc(tl('pb.d.gone'))}</p>`;
   const cutHTML = m.cut ? `<p class="dev-note pb-cut">${esc(tl('pb.d.cut', { n: String((m.body || '').length) }))}</p>` : '';
-  return `<p class="pb-mail"><span class="pb-from">${esc(String(m.user || ''))}</span>`
+  return `<p class="pb-mail">${pbFromHTML(m)}<span class="pb-from">${esc(String(m.user || ''))}</span>${pbWhereHTML(m)}`
     + (m.subject ? `<span class="pb-subject">${esc(String(m.subject))}</span>` : '') + `<span class="pb-when">${esc(pbTsTime(m.ts))}</span></p>`
     + `<pre class="pb-text">${esc(String(m.body || ''))}</pre>${cutHTML}`;
 }
@@ -399,13 +441,12 @@ function pbGroupHTML(p, mails, main) {
   if (!mails.length) return `<p class="dev-note">${esc(tl('pb.d.noMail'))}</p>`;
   const roles = PB_ROLE[p.kind] || PB_ROLE.remind;
   return `<ol class="pb-group">${mails.map((m) => {
-    const linkHTML = m.permalink ? `<a class="pb-link" href="${esc(m.permalink)}" target="_blank" rel="noopener noreferrer">${esc(tl('pb.mail.open'))}</a>` : '';
+    const linkHTML = pbOpenHTML(m);
     const roleHTML = `<span class="pb-badge pb-role" data-role="${esc(String(m.role || ''))}">${esc(tl(roles[m.role] || 'pb.role.message'))}</span>`;
-    const spamHTML = m.spam ? `<span class="pb-badge pb-spam">${esc(tl('pb.mark.spam'))}</span>` : '';
     const byHTML = m.role === 'candidate' ? `<span class="pb-why">${esc(tl(m.by === 'llm' ? 'pb.d.cand.llm' : 'pb.d.cand.spam', { sure: pbSure(m.confidence) }))}</span>` : '';
     const bodyHTML = m === main ? '' : `<details class="pb-more-body"><summary>${esc(tl('pb.d.showBody'))}</summary>${pbBodyHTML(m)}</details>`;
-    return `<li class="pb-gmail"><p class="pb-mail"><span class="pb-when">${esc(pbTsTime(m.ts))}</span>${roleHTML}${spamHTML}`
-      + `<span class="pb-from">${esc(String(m.user || ''))}</span>${m.subject ? `<span class="pb-subject">${esc(String(m.subject))}</span>` : ''}${linkHTML}</p>`
+    return `<li class="pb-gmail"><p class="pb-mail"><span class="pb-when">${esc(pbTsTime(m.ts))}</span>${pbFromHTML(m)}${roleHTML}`
+      + `<span class="pb-from">${esc(String(m.user || ''))}</span>${pbWhereHTML(m)}${m.subject ? `<span class="pb-subject">${esc(String(m.subject))}</span>` : ''}${linkHTML}</p>`
       + `${byHTML}${bodyHTML}</li>`;
   }).join('')}</ol>`;
 }
