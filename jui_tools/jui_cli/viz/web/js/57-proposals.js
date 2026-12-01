@@ -202,7 +202,7 @@ function pbCardHTML(p, d) {
   const candHTML = cand && (p.state === 'new' || p.state === 'snoozed')
     ? `<p class="pb-cand">${esc(tl(cand.spam ? 'pb.cand.spam' : 'pb.cand', { subject: String(cand.subject || '') }))}</p>` : '';
   const picked = p.id === PB.detailId;
-  return `<li class="pb-card${picked ? ' pb-picked' : ''}" data-pb-id="${esc(p.id)}" data-pb-kind="${esc(p.kind)}" tabindex="0"`
+  return `<li class="pb-card" data-pb-id="${esc(p.id)}" data-pb-kind="${esc(p.kind)}" tabindex="0"`
     + ` aria-label="${esc(tl('pb.card.aria', { id: String(p.id), title: pbTitle(p) }))}"${picked ? ' aria-current="true"' : ''}>`
     + pbTopHTML(p)
     + `<h3 class="pb-title">${esc(pbTitle(p))}</h3>`
@@ -302,7 +302,7 @@ function pbSayText(p) {
       return tl('pb.say.incident.recovered', { ...base, rec: pbQuote(p.closedBy.subject), recAt: pbTsTime(p.closedBy.ts) });
     }
     if (!open || cand) {
-      out.push(tl('pb.say.incident.plain', base));
+      out.push(tl('pb.say.incident.plain', { ...base }));
       if (open) out.push(tl(cand.by === 'llm' ? 'pb.say.incident.cand.llm' : 'pb.say.incident.cand',
         { subject: pbQuote(cand.subject), at: pbTsTime(cand.ts), sure: pbSure(cand.confidence) }));
       return out.join('');
@@ -315,7 +315,7 @@ function pbSayText(p) {
   if (p.kind === 'remind') {
     const vals = { at: pbTsTime(first.ts), noun: tl(PB_NOUN[p.category] || 'pb.say.noun.other_action'), subject: pbQuote(first.subject),
       rule: String(p.rule || ''), sure: pbSure((p.llm || {}).confidence), due: String(p.due || '') };
-    if (!open) return tl('pb.say.remind.closed', vals);
+    if (!open) return tl('pb.say.remind.closed', { ...vals });
     out.push(tl(p.by === 'llm' ? 'pb.say.remind.llm' : 'pb.say.remind', vals));
     out.push(tl(p.category === 'deadline' && p.due ? 'pb.say.advice.deadline.due' : (PB_ADVICE[p.category] || 'pb.say.advice.other_action'), vals));
     if (p.state === 'snoozed') out.push(tl('pb.say.until', { at: pbTime(p.until) }));

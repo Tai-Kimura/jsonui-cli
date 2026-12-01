@@ -184,7 +184,7 @@ async def run_proposals(pw, out, failures):
             body: (d.querySelector('.pb-text') || {}).textContent || '', roles: [...d.querySelectorAll('.pb-role')].map((x) => x.dataset.role),
             secs: [...d.querySelectorAll('[data-pb-sec]')].map((x) => x.dataset.pbSec), history: d.querySelectorAll('.pb-history li').length,
             reason: (d.querySelector('.pb-reason') || {}).textContent || '', acts: d.querySelectorAll('[data-pb-act]').length,
-            links: [...d.querySelectorAll('a')].map((a) => a.getAttribute('href')), picked: (document.querySelector('.pb-card.pb-picked') || {}).dataset?.pbId,
+            links: [...d.querySelectorAll('a')].map((a) => a.getAttribute('href')), picked: (document.querySelector('.pb-card[aria-current=\"true\"]') || {}).dataset?.pbId,
             xss: !!document.getElementById('xss'), pwned: !!window.__pwned }; }"""
         det = res["detailIncident"] = await page.evaluate(panel_look)
         check(det["secs"] == ["body", "group", "reason", "history"] and det["acts"] >= 4, f"the panel has its four parts and the card's buttons: {det}")
@@ -192,7 +192,7 @@ async def run_proposals(pw, out, failures):
         check("監視A" in det["reason"] and "db-1" in det["reason"] and "ALERT" in det["reason"] and det["history"] >= 2, f"why, and the history: {det}")
         check(det["left"] > det["w"] / 2 and det["picked"] == det["id"], f"the panel is beside the cards, its card marked: {det}")
         await page.mouse.move(2, 2)
-        await page.evaluate("() => { const c = document.querySelector('.pb-card.pb-picked'); if (c) c.scrollIntoView({ block: 'nearest' }); }")
+        await page.evaluate("() => { const c = document.querySelector('.pb-card[aria-current=\"true\"]'); if (c) c.scrollIntoView({ block: 'nearest' }); }")
         await shot(page, "proposals-8-detail-incident", out, failures)
         await page.click('#pb-body .pb-card[data-pb-kind="remind"]:has-text("Security") .pb-title')
         await wait(page, "() => /前の指示/.test((document.querySelector('#pb-detail .pb-text') || {}).textContent || '')", label="the reminder in the panel")
