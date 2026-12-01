@@ -14,6 +14,7 @@ import tempfile
 from pathlib import Path
 
 from .. import paths
+from . import proposals as P
 
 FILE_NAME = "slack.json"
 #: api: the Web API on the schedule. connector: claude -p with the Slack connector. socket: Socket Mode pushes each
@@ -74,6 +75,8 @@ DEFAULT: dict = {
         "quarantineDays": 30,
         "spamApi": {"clientId": "", "clientSecret": "", "refreshToken": ""},
     },
+    # proposals and reminders from the mail (design 2026-12-01): off until enabled
+    "proposals": P.DEFAULT,
 }
 
 
@@ -156,7 +159,7 @@ def validate(cfg: dict) -> None:
     if not isinstance(projects, dict):
         raise ConfigError("router.prompt.projects must be an object")
     for pid in projects:
-        if not safe_name(pid) or pid in ("chitchat", "_unsorted", "inbox", "tasks"):
+        if not safe_name(pid) or pid in ("chitchat", "_unsorted", "inbox", "tasks", "proposals"):
             raise ConfigError(f"project id {pid!r}: letters, digits, '.', '_' and '-', not a reserved name")
     if not isinstance((cfg.get("filter") or {}).get("extraPatterns"), list):
         raise ConfigError("filter.extraPatterns must be a list")
@@ -164,6 +167,10 @@ def validate(cfg: dict) -> None:
     if not isinstance(rmax, int) or isinstance(rmax, bool) or not 200 <= rmax <= 20000:
         raise ConfigError("router.maxChars must be a whole number from 200 to 20000")
     _validate_gmail(cfg.get("gmail"))
+    try:
+        P.validate(cfg.get("proposals"))
+    except ValueError as exc:
+        raise ConfigError(str(exc)) from None
 
 
 def _validate_gmail(gm) -> None:

@@ -48,7 +48,7 @@ from .slack import intake as slack_intake
 from .sources import launch
 
 DEFAULT_DIR = slack_config.DEFAULT["orchestrationDir"]
-RESERVED_IDS = ("chitchat", "_unsorted", "inbox", "tasks")   # stage 1's (slack/config.validate)
+RESERVED_IDS = ("chitchat", "_unsorted", "inbox", "tasks", "proposals")   # stage 1's (slack/config.validate)
 STATUSES = ("talking", "draft", "ready", "working", "ended", "done")
 EDITABLE = ("talking", "draft", "ready")
 OPEN_SHOWN = 60                # open tasks listed in a notice to the robot (it adds to one or makes a new one)
@@ -1020,11 +1020,12 @@ class SlackRoom:
         under projects/ are read (a source path that leaves it, or is not there, is listed as missing)."""
         _, task = self._task(task_id)
         top = (self.root / "projects").resolve()
+        mail = (self.root / "proposals" / "mail").resolve()   # a task made from a proposal (its mail kept there)
         rows, missing = [], []
         for rel in [p for p in task.get("sources") or [] if isinstance(p, str)][:200]:
             try:
                 full = (self.root / rel).resolve()
-                st = full.stat() if full.is_relative_to(top) else None
+                st = full.stat() if full.is_relative_to(top) or full.is_relative_to(mail) else None
             except (OSError, ValueError):
                 st = None
             data = _read_small(full, st) if st is not None and full.is_file() else None
@@ -1043,6 +1044,31 @@ class SlackRoom:
                 return 0.0
         rows.sort(key=lambda r: (num(r["threadTs"]), num(r["ts"])))
         return {"id": task["id"], "title": task.get("title") or task["id"], "messages": rows, "missing": missing}
+
+    def task_from_proposal(self, fields: dict, at: int) -> dict:
+        """A draft task from a proposal the person pressed タスクにする on (design 2026-12-01 §5.2). A task that already
+        names one of the proposal's mails is not made again: {"existing": id}. The sources are the mail's routed file
+        when there is one (the robot is then not told of it again), else the proposal's own copy."""
+        ids = {str(i) for i in fields.get("mailIds") or []}
+        for t in self.scanned["tasks"]:
+            if t.get("proposal") == fields.get("proposal"):
+                return {"existing": t["id"]}
+        for a in self.scanned["arrivals"]:
+            if any(i and i in a["path"] for i in ids):
+                owner = next((t for t in self.scanned["tasks"] if a["path"] in (t.get("sources") or [])), None)
+                if owner is not None:
+                    return {"existing": owner["id"]}
+        sources = []
+        for name in fields.get("mailFiles") or []:
+            routed = next((a["path"] for a in self.scanned["arrivals"] if a["path"].endswith("/" + name)), None)
+            sources.append(routed or f"proposals/mail/{name}")
+        task_id = self.next_id()
+        task = {"title": _text(fields.get("title"), 120) or task_id, "status": "draft", "sources": sources,
+                "threads": [], "prompt": _text(fields.get("prompt"), PROMPT_MAX), "target": {"sessionName": "", "sessionId": None},
+                "createdAt": at, "proposal": fields.get("proposal")}
+        self._write_task(self.task_path(task_id), task)
+        self.scanned = self.scanner.scan(self.root)
+        return {"task": task_id}
 
     def _target(self, value) -> dict:
         if not isinstance(value, dict):

@@ -36,7 +36,7 @@ from typing import Callable
 
 from . import config as C
 from . import fetch as F
-from . import filters, gmail, routers, socket_mode, store
+from . import filters, gmail, proposals, routers, socket_mode, store
 
 WATCH_SEC = 2.0
 RETRY_SEC = 600.0
@@ -167,6 +167,13 @@ def process_inbox(cfg: dict, root: Path, *, force: bool = False, now: float | No
             failed.pop(name, None)
             held_threads.discard(gkey)
             continue
+        if proposals.wants(cfg, message):
+            # the proposals' copy (design 2026-12-01 §1.1): after the quarantine fork, before the router, so a mail
+            # the router drops as chitchat is still read; its failure stops nothing here
+            try:
+                proposals.take(root, name, message)
+            except OSError as exc:
+                status.error(f"proposals: {name}: {type(exc).__name__}")
         conf_min = router_cfg.get("confidenceMin", 0.6)
         if message.get("source") == "gmail":
             thread_key = gkey
@@ -224,6 +231,32 @@ def process_inbox(cfg: dict, root: Path, *, force: bool = False, now: float | No
     status.data["lastProcessed"] = {"at": now_ms(), **out}
     status.save()
     return out
+
+
+#: The proposals' pass (judging, snoozes, reminders) runs at most this often, and at once after a fetch or a press.
+PROPOSALS_EVERY_SEC = 20.0
+
+
+def run_proposals(cfg: dict, root: Path, propose=None) -> dict:
+    """One proposals pass; its time and errors on the status (counts only)."""
+    try:
+        got = proposals.tick(cfg, root, **({"call": propose} if propose else {}))
+    except Exception as exc:  # noqa: BLE001 — the proposals' fault stops nothing of the intake
+        got = {"changed": False, "judged": 0, "errors": [f"proposals: unexpected {type(exc).__name__}: {exc}"]}
+    status = Status(root)
+    status.data["proposals"] = {"at": now_ms(), "judged": got["judged"], "errors": got["errors"][:5]}
+    for err in got["errors"]:
+        status.error(err)
+    status.save()
+    return got
+
+
+def _write_proposals_config(out: dict) -> None:
+    """A stop by sender, category or rule, or a learned recovery, into slack.json as the person wrote it."""
+    file = C.path()
+    raw = json.loads(file.read_text(encoding="utf-8"))
+    if proposals.config_change(raw, out):
+        C.save(raw, file)
 
 
 def _said(exc: BaseException, expected: type) -> str:
@@ -483,7 +516,18 @@ def _snapshot(cfg: dict | None, cfg_error: str | None, running: bool, now: float
         "errors": (status.data.get("errors") if status else []) or [],
         "lastProcessed": status.data.get("lastProcessed") if status else None,
         "sources": _sources(cfg, status),
+        "proposals": _proposals(cfg, root, status),
     }
+
+
+def _proposals(cfg: dict, root: Path, status: "Status | None") -> dict | None:
+    """Numbers only (the header's chip): new, hot (shown since the board was last looked at), snoozed; the last
+    judging pass's time and errors."""
+    got = proposals.counts(cfg, root) if (root / store.STATE).is_dir() else None
+    if got is None:
+        return None
+    last = ((status.data.get("proposals") if status else None) or {})
+    return {**got, "lastAt": last.get("at"), "errors": (last.get("errors") or [])[:5]}
 
 
 def _sources(cfg: dict, status: "Status | None") -> dict:
@@ -524,6 +568,13 @@ class Service:
         self.sockets: dict[str, tuple[tuple, socket_mode.Client, asyncio.Task]] = {}
         self._team_urls: dict[str, str] = {}
         self._wake: asyncio.Event | None = None
+        self._proposals_at = 0.0
+
+    def poke_proposals(self) -> None:
+        """A press on the page changed the book: judge and publish on the next pass, not in a minute."""
+        self._proposals_at = 0.0
+        if self._wake is not None:
+            self._wake.set()
 
     def _config(self) -> tuple[dict | None, str | None]:
         try:
@@ -614,6 +665,7 @@ class Service:
             return 500, {"error": text}
         finally:
             self.running = False
+            self._proposals_at = 0.0       # what the fetch brought is judged on the next pass
             self._publish()
 
     async def quarantine(self, body: dict) -> tuple[int, dict]:
@@ -630,6 +682,73 @@ class Service:
             self._wake.set()       # a released mail is routed now
         self._publish()
         return 200, got
+
+    async def proposals(self, body: dict, world=None, room=None) -> tuple[int, dict]:
+        """POST /api/slack/proposals (design 2026-12-01 §4, §5): list, preview, handoff, task, and the presses that only
+        change the book (proposals.act). handoff sends through the jui-viz channel (World.submit_prompt) only with the
+        preview's rev; task writes a draft through the sorting factory (slack_room.task_from_proposal)."""
+        cfg, err = self._config()
+        if cfg is None:
+            return 409, {"error": err or f"no {C.path()}"}
+        root = C.orchestration_dir(cfg)
+        loop = asyncio.get_running_loop()
+        op = body.get("op")
+        from .. import i18n
+        try:
+            if op == "list":
+                got = await loop.run_in_executor(None, lambda: proposals.listing(cfg, root, with_audit=body.get("audit") is True))
+                got["targets"] = room.targets() if room is not None else []
+                return 200, _from_tilde(got)
+            if op == "preview":
+                got = await loop.run_in_executor(None, lambda: proposals.handoff_prepare(cfg, root, body.get("id"), body.get("withBody") is True))
+                got["lead"] = i18n.tl("srv.proposals.lead")
+                got["note"] = i18n.tl(f"srv.proposals.note.{got['kind']}")
+                got["targets"] = room.targets() if room is not None else []
+                return 200, _from_tilde(got)
+            if op == "handoff":
+                if world is None:
+                    return 503, {"error": "no sessions"}
+                sid = body.get("sessionId")
+                allowed = {t["sessionId"]: t for t in (room.targets() if room is not None else [])}
+                if not isinstance(sid, str) or sid not in allowed:
+                    return 400, {"error": "choose a session to hand it to"}
+                pid, rev, with_body = body.get("id"), body.get("rev"), body.get("withBody") is True
+                note = body.get("note") if isinstance(body.get("note"), str) else ""
+                await loop.run_in_executor(None, lambda: proposals.check_rev(root, pid, rev))
+                prep = await loop.run_in_executor(None, lambda: proposals.handoff_prepare(cfg, root, pid, with_body))
+                text = proposals.handoff_text(note, prep["block"], i18n.tl("srv.proposals.lead"))
+                refused = await world.submit_prompt(sid, text, now_ms(), shown=i18n.tl("srv.proposals.shown", id=prep["id"]))
+                if refused is not None:
+                    return refused[0], {"error": refused[1]}
+                name = allowed[sid].get("title") or allowed[sid].get("label") or sid[:8]
+                await loop.run_in_executor(None, lambda: proposals.mark_handed(root, pid, rev, sid, name, len(text), with_body))
+                self.poke_proposals()
+                return 200, {"ok": True, "sent": len(text)}
+            if op == "route":
+                got = await loop.run_in_executor(None, lambda: proposals.route_to(cfg, root, body.get("id"), body.get("project")))
+                self.poke_proposals()
+                return 200, got
+            if op == "task":
+                if room is None:
+                    return 503, {"error": "the sorting factory is unavailable"}
+                pid = body.get("id")
+                fields = await loop.run_in_executor(None, lambda: proposals.task_fields(
+                    cfg, root, pid, i18n.tl("srv.proposals.lead"), i18n.tl("srv.proposals.note.task"),
+                    str(body.get("title") or "")[:120]))
+                if "existing" in fields:
+                    return 200, {"ok": True, "existing": fields["existing"]}
+                made = await loop.run_in_executor(None, lambda: room.task_from_proposal(fields, now_ms()))
+                task_id = made.get("task") or made.get("existing")
+                await loop.run_in_executor(None, lambda: proposals.mark_tasked(root, pid, task_id))
+                self.poke_proposals()
+                return 200, {"ok": True, **made}
+            got = await loop.run_in_executor(None, lambda: proposals.act(cfg, root, body))
+            if got.get("mute") or got.get("learnRule"):
+                await loop.run_in_executor(None, lambda: _write_proposals_config(got))
+            self.poke_proposals()
+            return 200, got
+        except proposals.ProposalError as exc:
+            return exc.status, {"error": str(exc)}
 
     def start_fetch(self) -> tuple[int, dict]:
         """The API's 今すぐ取る: start a fetch on the loop and answer at once (202), or why not (409)."""
@@ -698,3 +817,6 @@ class Service:
             elif store.inbox_files(root):
                 kw = {k: v for k, v in self.work_kw.items() if k in ("route", "apply_filter")}
                 await loop.run_in_executor(None, lambda: process_inbox(cfg, root, **kw))
+            if proposals.on(cfg) and time.time() >= self._proposals_at:
+                await loop.run_in_executor(None, lambda: run_proposals(cfg, root, **{k: v for k, v in self.work_kw.items() if k == "propose"}))
+                self._proposals_at = time.time() + PROPOSALS_EVERY_SEC
