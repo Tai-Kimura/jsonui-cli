@@ -354,6 +354,7 @@
     "jui_tools/jui_cli/viz/web/js/59-sr-flows.js": "サーバールームの flow の再生（辺の中を流れる光・トースト・分かれ道・速さ）。サーバーの /api/infra-docs が返すモデルの flows だけを読み、CLI・フックの形は読まない",
     "jui_tools/jui_cli/viz/infra_cost.py": "コストのシミュレーター: 部屋の負荷定義・単価のファイル・モデルを document_tools の infra.load・infra.cost で読み、計算と画面の形を作らせるだけ。CLI・フック・transcript の形は読まない",
     "jui_tools/jui_cli/viz/infra_words.py": "サーバールームとコストの画面の、document_tools が言う文言（部屋の読みの行・meter の名前）を viz の表（srv.room.*・srv.cost.*）で引くだけ。CLI・フック・transcript の形は読まない",
+    "jui_tools/jui_cli/viz/web/js/57-proposals.js": "提案のボードを viz のサーバーの /api/slack/proposals から読んで描くだけ（ページの中の DOM と viz の API だけ。CLI の形を読まない。作業セッションへ渡すのはサーバーの submit_prompt）",
     "jui_tools/jui_cli/viz/web/js/57-fulltext.js": "カード・パネルの 1 行で切れた文の全文を浮き札で見せるだけ（ページの中の DOM だけ。CLI の形を読まない）",
     "jui_tools/jui_cli/viz/web/js/58-talk.js": "トークの画面（一覧と詳細）。サーバーの talk.* の frame（talk_contract.json）だけを読み、transcript や CLI の形は読まない。msg_id などの CLI の形はサーバー（データの層）の側の項目",
     "jui_tools/jui_cli/viz/export_demo.py": "デモのページを静的に書き出すだけ（サーバーも CLI も無し）",
@@ -401,6 +402,7 @@
     "jui_tools/jui_cli/viz/slack/intake.py": "inbox の見張りと定時。CLI は fetch.py を通してだけ使う",
     "jui_tools/jui_cli/viz/slack/socket_mode.py": "Slack の Socket Mode（apps.connections.open と WebSocket）に aiohttp でつなぐだけ。CLI に触らない",
     "jui_tools/jui_cli/viz/slack/routers.py": "Anthropic の Messages API と TypeSafe の API を HTTP で呼ぶだけ。Claude Code の CLI には触らない",
+    "jui_tools/jui_cli/viz/slack/proposals.py": "提案の判定は routers.py の post で Anthropic の Messages API と TypeSafe の API を HTTP で呼ぶだけ。Claude Code の CLI には触らない（既読の取り直しの claude -p は gmail.py・connector.py の側で、その項に入っている）",
     "jui_tools/jui_cli/viz/slack/store.py": "orchestrationDir のファイルの読み書きだけ"
   }
 }
