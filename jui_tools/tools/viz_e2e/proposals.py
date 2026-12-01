@@ -163,7 +163,7 @@ async def run_proposals(pw, out, failures):
         check(two["kinds"] == ["incident", "remind", "remind", "route", "route"], f"the cards: {two['kinds']}")
         check(not two["xss"] and not two["pwned"] and two["imgs"] == 0, f"the mails' words make no element: {two}")
         check(two["links"] and all(h.startswith("https://mail.google.com/") for h in two["links"]), f"only the mail's own page is a link: {two['links']}")
-        check("[watch] db-1 RESOLVED" in two["cand"] and two["spam"] >= 2, f"the recovery that was spam is a candidate, not a close: {two}")
+        check("[watch] db-1 RESOLVED" in two["cand"] and two["spam"] == 1, f"the recovery that was spam is a candidate, not a close: {two}")
         await shot(page, "proposals-2-board", out, failures)
 
         # 3. あとで and 減らす・止める
