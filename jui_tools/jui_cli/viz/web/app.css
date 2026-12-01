@@ -2378,7 +2378,7 @@ body.sd-on { overflow: hidden; }
   color: var(--ink); font: 12px/1.5 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 .pb-say { margin: 0; font: 14px/1.6 var(--font-body); color: var(--ink); overflow-wrap: anywhere; }
 .pb-card { cursor: pointer; }
-.pb-card.pb-picked { border-color: var(--ink); box-shadow: inset 0 0 0 1px var(--ink); }
+.pb-card[aria-current="true"] { border-color: var(--ink); box-shadow: inset 0 0 0 2px var(--ink); }
 /* the side panel (design §4.4): beside the cards on a wide page, the whole page on a phone */
 .pbm > .pb-header, .pbm > .pb-lead, .pbm > .pb-tabs { grid-column: 1 / -1; }
 .pbm.pb-with-detail { grid-template-columns: minmax(0, 1fr) minmax(0, min(46%, 640px)); }
