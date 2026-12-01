@@ -16,8 +16,10 @@ if (fpsMeter) { fpsMeter.el.className = 'fps-meter'; fpsMeter.el.setAttribute('a
    petals, smoke, the shredder's bits) keeps its own 0.1 s step. The demo's script clock keeps the 0.05 s step: it
    plays its script frame by frame and must not jump. */
 const FRAME_DT_MAX = 1;
+let framed = false;   // the first frame always runs: it fills the log and the ticker up to the start (emitEvents), before anything else can move simT
 function frame(ms) {
-  if (!renderDue(ms, lastMs, !!camTween)) { requestAnimationFrame(frame); return; }   // 20-core.js RENDER_CAP
+  if (framed && !renderDue(ms, lastMs, !!camTween)) { requestAnimationFrame(frame); return; }   // 20-core.js RENDER_CAP
+  framed = true;
   const rawDt = Math.max(0, (ms - lastMs) / 1000);
   const dt = Math.min(0.05, rawDt);
   lastMs = ms;
