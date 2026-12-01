@@ -241,6 +241,14 @@ async def run_proposals(pw, out, failures):
         await wait(page2, "() => document.querySelectorAll('#pb-body .pb-card').length >= 1", label="cards on a phone")
         seven = res["phone"] = await page2.evaluate("() => ({ sw: document.documentElement.scrollWidth, w: window.innerWidth })")
         check(seven["sw"] <= seven["w"] + 1, f"no sideways scroll at 390: {seven}")
+        # the chip's click leaves the pointer where the opened board puts a tab; the shot is taken with the pointer off it
+        tab_look = """() => [...document.querySelectorAll('#pb .sf-tab')].map((b) => ({ tab: b.dataset.pbTab,
+          hover: b.matches(':hover'), selected: b.getAttribute('aria-selected'), bg: getComputedStyle(b).backgroundColor }))"""
+        res["phoneTabsUnderPointer"] = await page2.evaluate(tab_look)
+        await page2.mouse.move(2, 2)
+        tabs = res["phoneTabs"] = await page2.evaluate(tab_look)
+        plain = {t["bg"] for t in tabs if t["selected"] != "true"}
+        check(len(plain) == 1 and not any(t["hover"] for t in tabs), f"the tabs not chosen share one ground on a phone: {tabs}")
         await shot(page2, "proposals-7-phone", out, failures)
         await page2.close()
 
