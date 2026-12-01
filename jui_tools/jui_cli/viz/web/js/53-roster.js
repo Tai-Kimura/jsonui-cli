@@ -6,7 +6,8 @@
    ends and none starts: rosterHides in playIdle / playStopReason). Its desk stays empty rather than the room being
    packed again: the others' desks are remembered (rememberDesk) and would all move.
    - per session: the subagents follow their main session's check, and a main's row lights when one of them waits;
-   - remembered per room in this browser (pref roster:<room>, the sessions hidden; a new one is shown);
+   - remembered per room in this browser (pref roster:<room>, the sessions hidden; a new one is shown, one made again under
+     the name of one hidden stays hidden: rosterKeyOf);
    - 全部 / 作業中だけ (any state but idle and done: waiting is work the person is owed) / なし;
    - a hidden robot waiting on the person (waitKindOf: a permission, a question, input) is not lost: its row is marked
      with what it waits for, and the list's head counts them;
@@ -15,7 +16,8 @@
      opened from the list. The header's waiting chips and the notifications are not the list's: they stay;
    - put in order (requester 10-23: 「ロボットの一覧に並べ替え機能追加できる？左右キーで移動するのもその順番に」): the person's
      own order (dragged, or Alt+↑↓ on a row; remembered per room as the checks are, pref roster-order:<room>, a new
-     session at the end), by name, by state (waiting first) or most recently active (pref roster-sort:<room>). A row
+     session at the end; a named session by its name too, so one made again under the same name comes back to its place
+     and its check: rosterKeyOf), by name, by state (waiting first) or most recently active (pref roster-sort:<room>). A row
      moved while another order shows starts the person's own from the one shown. The card's ‹ › and ← → go in the
      list's order and skip the robots it hides (rosterCycle, robotCycle in a room's view). */
 const ROSTER = { off: new Map(), order: new Map(), sig: '', shape: '', writes: 0, max: 200, placedAt: 0, placeMs: 250, shownFor: null, drag: null };
@@ -28,7 +30,25 @@ const ROSTER_BOARDS = ['wb', 'tb', 'sr', 'ds', 'pr'];
 const rosterUnderBoard = () => ROSTER_BOARDS.some((id) => { const el = document.getElementById(id); return !!el && el._showing === true; })
   || !!document.querySelector('[role="dialog"][aria-modal="true"]:not([hidden])');
 const rosterMainDef = (def) => (def.kind === 'sub' && DEF[def.mainLabel] ? DEF[def.mainLabel] : def);
-const rosterKeyOf = (def) => def.sessionId || def.realId || def.id;
+/* A row's keys, what its check and its place are remembered by (ticket 2026-12-01-viz-roster-own-order-survives-session-
+   restart, requester 12-01: 「ここの並び替えを前回と同じ状態保存することできない？」): its session (own), and a named session's
+   name besides (key), so the session made again under that name takes the place and the check the last one had. Both are
+   written (a session renamed keeps its place by its session; a pref written before names were has sessions only). Two
+   sessions of the room under one name at once, a session leaving (its successor may be in already), and an unnamed one
+   are their sessions only. */
+const ROSTER_NAME = 'name:';
+const rosterOwnKey = (def) => def.sessionId || def.realId || def.id;
+const rosterStays = (def) => !(typeof LIVE === 'object' && LIVE && LIVE.leaving && LIVE.leaving[def.id]);
+function rosterKeyOf(def) {
+  const own = rosterOwnKey(def), name = def.kind === 'sub' ? '' : String(def.title || '');
+  if (!name || !rosterStays(def)) return own;
+  for (const R of robots) {
+    const o = R.def;
+    if (o !== def && o.room === def.room && o.kind !== 'sub' && o.title === name && rosterStays(o)) return own;
+  }
+  return ROSTER_NAME + name;
+}
+const rosterKeysOf = (r) => (r.key === r.own ? [r.key] : [r.key, r.own]);
 function rosterOff(room) {
   if (!ROSTER.off.has(room)) {
     let got = [];
@@ -55,7 +75,9 @@ const rosterById = (a, b) => a.id.localeCompare(b.id, undefined, { numeric: true
 // waiting on the person (its own wait or a subagent's), then at work, then free, then done
 const rosterRank = (r) => (r.wait || r.lamp === 'waiting' || r.lamp === 'asking' ? 0 : r.lamp === 'idle' ? 2 : r.lamp === 'done' ? 3 : 1);
 function rosterArrange(rows, how, own) {
-  const at = new Map(own.map((k, i) => [k, i])), pos = (r) => (at.has(r.key) ? at.get(r.key) : Infinity);
+  const at = new Map();
+  own.forEach((k, i) => { if (!at.has(k)) at.set(k, i); });
+  const pos = (r) => Math.min(...rosterKeysOf(r).map((k) => (at.has(k) ? at.get(k) : Infinity)));
   const by = {
     own: (a, b) => pos(a) - pos(b),
     name: (a, b) => String(a.name).localeCompare(String(b.name), 'ja', { numeric: true }),
@@ -67,13 +89,30 @@ function rosterArrange(rows, how, own) {
 /* A row moved to place `to` among the others (a drop, Alt+↑↓): the order shown becomes the person's own. The sessions
    not in the room now keep their places after it, to come back to. */
 function rosterMove(room, key, to) {
-  const keys = rosterRows(room).map((r) => r.key).filter((k) => k !== key);
-  keys.splice(Math.max(0, Math.min(to, keys.length)), 0, key);
-  const order = [...keys, ...rosterOrder(room).filter((k) => !keys.includes(k))].slice(0, ROSTER.max);
+  const rows = rosterRows(room), moved = rows.find((r) => r.key === key);
+  if (!moved) return;
+  const keys = rows.filter((r) => r !== moved);
+  keys.splice(Math.max(0, Math.min(to, keys.length)), 0, moved);
+  const put = keys.flatMap(rosterKeysOf);
+  const order = [...put, ...rosterOrder(room).filter((k) => !put.includes(k))].slice(0, ROSTER.max);
   ROSTER.order.set(room, order);
   writePref(`roster-order:${room}`, JSON.stringify(order));
   writePref(`roster-sort:${room}`, 'own');
   ROSTER.sig = '';
+}
+/* A session that took its place or its check by its name (made again under it) gets its own key written beside the
+   name's, so a rename afterwards keeps both. Called when the rows changed (rosterSync), not each frame. */
+function rosterAdopt(room, rows) {
+  const order = rosterOrder(room), off = rosterOff(room);
+  let moved = false, hid = false;
+  for (const r of rows) {
+    if (r.key === r.own) continue;
+    const i = order.indexOf(r.key);
+    if (i >= 0 && !order.includes(r.own)) { order.splice(i + 1, 0, r.own); moved = true; }
+    if (off.has(r.key) && !off.has(r.own)) { off.add(r.own); hid = true; }
+  }
+  if (moved) { order.splice(ROSTER.max); writePref(`roster-order:${room}`, JSON.stringify(order)); }
+  if (hid) rosterSave(room);
 }
 /* The robots ‹ › and ← → go through in a room's view: the list's rows in its order, the ones it hides skipped, a
    main session's subagents after it. */
@@ -89,7 +128,9 @@ function rosterCycle(room) {
 /* Hidden by the list now: in a room's own view, its session unchecked there. */
 function rosterHides(R) {
   const solo = liveSolo();
-  return !!solo && R.def.room === solo && rosterOff(solo).has(rosterKeyOf(rosterMainDef(R.def)));
+  if (!solo || R.def.room !== solo) return false;
+  const main = rosterMainDef(R.def), off = rosterOff(solo);
+  return off.has(rosterKeyOf(main)) || off.has(rosterOwnKey(main));
 }
 const ROSTER_QUIET = new Set(['idle', 'done']);
 /* The rows: the room's main sessions (a subagent rides on its main's row), each with its lamp and what it waits on. */
@@ -97,8 +138,8 @@ function rosterRows(room) {
   const off = rosterOff(room), rows = new Map();
   for (const R of robots) {
     if (R.def.room !== room) continue;
-    const main = rosterMainDef(R.def), key = rosterKeyOf(main);
-    const row = rows.get(key) || { key, id: main.id, role: main.role, name: main.title || main.agent || main.id, state: 'idle', lamp: 'idle', wait: null, on: !off.has(key), since: 0 };
+    const main = rosterMainDef(R.def), key = rosterKeyOf(main), own = rosterOwnKey(main);
+    const row = rows.get(key) || { key, own, id: main.id, role: main.role, name: main.title || main.agent || main.id, state: 'idle', lamp: 'idle', wait: null, on: !off.has(key) && !off.has(own), since: 0 };
     row.since = Math.max(row.since, (robotState[R.def.id] && robotState[R.def.id].since) || 0);
     if (R.def === main) {
       const st = robotState[main.id] || { state: 'idle' };
@@ -164,6 +205,7 @@ function rosterSync(solo) {
   const sig = `${solo}|${current}|${rows.map((r) => [r.key, r.id, r.name, r.lamp, r.wait, r.on].join(',')).join(';')}`;
   if (sig === ROSTER.sig) { rosterShowCurrent(current); return; }
   ROSTER.sig = sig;
+  rosterAdopt(solo, rows);
   const list = document.getElementById('roster-list');
   // the same rows in the same order, shown or not as before: a lamp, a wait or a name changed, written into the rows
   // there. Written again whole, each lamp's change took the rows' checks and buttons out of the page, and a press that
@@ -255,8 +297,8 @@ function rosterPlace(box) {
 }
 const rosterNarrow = () => !!(window.matchMedia && window.matchMedia('(max-width: 900px)').matches);   // app.css: the list at the foot
 function rosterSet(room, key, on) {
-  const off = rosterOff(room);
-  if (on) off.delete(key); else off.add(key);
+  const off = rosterOff(room), row = rosterRows(room).find((r) => r.key === key);
+  for (const k of row ? rosterKeysOf(row) : [key]) { off.delete(k); if (!on) off.add(k); }
   rosterSave(room);
   ROSTER.sig = '';
 }

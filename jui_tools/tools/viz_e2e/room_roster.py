@@ -48,6 +48,8 @@ ISOLATE = ("JUI_VIZ_HOME", "XDG_STATE_HOME", "JSONUI_TEST_PROGRESS_DIR", "JSONUI
 N = 9
 # each its own first letter, so the numbers the page gives them are short ones (the last one comes later)
 SID = [f"{c}0e20000-0000-4000-8000-{0x7000 + i:012x}" for i, c in enumerate("123456789a")]
+NAMED = [f"c{i}e20000-0000-4000-8000-{0x7200 + i:012x}" for i in range(2)]   # one named session, then the one made again under its name
+NAMED_TITLE = "roster-named-lane"
 OTHER = [f"b{i}e20000-0000-4000-8000-{0x7100 + i:012x}" for i in range(7)]   # one session each in seven other folders
 RO = "() => window.__dbg.roster()"
 WIDE = {"viewport": {"width": 1920, "height": 1080}, "device_scale_factor": 1}
@@ -106,7 +108,7 @@ async def run_room_roster(pw, out, failures, jt=None):
     res: dict = {}
 
     def hook(i, **payload):
-        body = {"session_id": SID[i], "cwd": str(CWD), "transcript_path": f"{home}/t-{i}.jsonl", "permission_mode": "default", **payload}
+        body = {"session_id": SID[i] if isinstance(i, int) else i, "cwd": str(CWD), "transcript_path": f"{home}/t-{i}.jsonl", "permission_mode": "default", **payload}
         subprocess.run([sys.executable, "-I", "-S", str(forward)], input=json.dumps(body).encode(), capture_output=True,
                        env=dict(base_env, HOME=str(home)), timeout=10)
 
@@ -386,6 +388,45 @@ async def run_room_roster(pw, out, failures, jt=None):
         check(failures, all(next(b for b in s["bots"] if b["id"] == p_)["play"] is None for p_ in players) and next(b for b in s["bots"] if b["id"] == players[1])["root"],
               f"one player hidden: the game is over for its partner too, who stays shown: {players}")
         await page.evaluate("() => window.__dbg.play({ p: 0, endAll: true })")
+        await page.click("[data-roster-bulk='all']")
+
+        # 6e. a named session made again under its name takes its place and its check (ticket 2026-12-01-viz-roster-own-
+        # order-survives-session-restart, requester 12-01: 「ここの並び替えを前回と同じ状態保存することできない？」): put first and
+        # hidden, it ends and the session made again under the name comes in first and hidden; a reload keeps both
+        nkey = f"name:{NAMED_TITLE}"
+        hook(NAMED[0], hook_event_name="SessionStart", source="startup", session_title=NAMED_TITLE)
+        s = await until(page, f"() => {{ const s = window.__dbg.roster(); return s.rows.some((r) => r.key === {json.dumps(nkey)}) ? s : null; }}",
+                        "the named session's row", timeout=20000, why=RO)
+        await page.focus(f"#roster-list [data-roster-check='{nkey}']")
+        for _ in range(len(s["rows"])):
+            at = [r["key"] for r in (await page.evaluate(RO))["rows"]].index(nkey)
+            if at == 0:
+                break
+            await page.keyboard.press("Alt+ArrowUp")
+            await until(page, f"() => window.__dbg.roster().rows.findIndex((r) => r.key === {json.dumps(nkey)}) === {at - 1}", "one up", timeout=5000, why=RO)
+        await page.click(f"#roster-list [data-roster-check='{nkey}']")
+        s = res["namedPut"] = await until(page, f"() => {{ const s = window.__dbg.roster(); return s.rows[0].key === {json.dumps(nkey)} && !s.rows[0].on ? s : null; }}",
+                                          "the named session first and hidden", timeout=5000, why=RO)
+        before = [r["key"] for r in s["rows"]]
+        hook(NAMED[0], hook_event_name="SessionEnd", reason="exit")
+        hook(NAMED[1], hook_event_name="SessionStart", source="startup", session_title=NAMED_TITLE)
+        made = f"""() => {{ const s = window.__dbg.roster(), b = s.bots.find((x) => x.sid === {json.dumps(NAMED[1])});
+          return b && !s.bots.some((x) => x.sid === {json.dumps(NAMED[0])}) && s.rows[0].key === {json.dumps(nkey)} ? s : null; }}"""
+        s = res["namedAgain"] = await until(page, made, "the session made again under the name, the old one gone", timeout=30000, why=RO)
+        nb = next(b for b in s["bots"] if b["sid"] == NAMED[1])
+        check(failures, s["rows"][0]["id"] == nb["id"] and not s["rows"][0]["on"] and not nb["root"] and [r["key"] for r in s["rows"]] == before,
+              f"made again under its name: its place (first) and its check (hidden) kept: {[(r['id'], r['key'], r['on']) for r in s['rows']]} {nb}")
+        check(failures, NAMED[1] in json.loads(s["order"] or "[]") and NAMED[1] in json.loads(s["saved"] or "[]"),
+              f"its own session written beside the name (a rename keeps it): {s['order']} {s['saved']}")
+        await page.reload()
+        await ready(page)
+        await until(page, f"() => window.__dbg.robots.length >= {N}", "robots after the reload", timeout=40000)
+        if await page.evaluate("() => window.__dbg.solo()") != room:
+            await enter()
+        s = res["namedReload"] = await until(page, made, "the named row after a reload", timeout=15000, why=RO)
+        check(failures, [r["key"] for r in s["rows"]] == before and not s["rows"][0]["on"], f"a reload keeps its place and its check: {[(r['key'], r['on']) for r in s['rows']]}")
+        hook(NAMED[1], hook_event_name="SessionEnd", reason="exit")
+        await until(page, f"() => !window.__dbg.roster().rows.some((r) => r.key === {json.dumps(nkey)})", "the named session gone", timeout=30000, why=RO)
         await page.click("[data-roster-bulk='all']")
 
         # 7. the place on the page: on no control (the floor buttons up: two floors), off the error line, inside the 3D,
