@@ -43,8 +43,8 @@ def _node(code: str):
 
 def _src() -> str:
     src = web_text("js", "53-roster.js")
-    consts = "\n".join(re.search(rf"\nconst {n} = [^\n]*", src).group(0) for n in ("rosterMainDef", "rosterKeyOf"))
-    return consts + "\n" + "\n".join(_cut(src, n) for n in ("rosterCurrentKey", "rosterRowHTML", "rosterShowCurrent"))
+    consts = "\n".join(re.search(rf"\nconst {n} = [^\n]*", src).group(0) for n in ("rosterMainDef", "ROSTER_NAME", "rosterOwnKey", "rosterStays"))
+    return consts + "\n" + "\n".join(_cut(src, n) for n in ("rosterKeyOf", "rosterCurrentKey", "rosterRowHTML", "rosterShowCurrent"))
 
 
 def test_the_selected_robots_row_and_only_it_is_highlighted_and_moves_with_the_selection():

@@ -48,8 +48,10 @@ def _node(code: str):
 
 def _roster() -> str:
     src = web_text("js", "53-roster.js")
-    consts = "\n".join(_const(src, n) for n in ("ROSTER", "ROSTER_SORTS", "rosterMainDef", "rosterKeyOf", "rosterSort", "rosterById", "rosterRank"))
-    return consts + "\n" + "\n".join(_cut(src, n) for n in ("rosterOff", "rosterOrder", "rosterRows", "rosterArrange", "rosterMove", "rosterCycle"))
+    consts = "\n".join(_const(src, n) for n in ("ROSTER", "ROSTER_SORTS", "rosterMainDef", "ROSTER_NAME", "rosterOwnKey", "rosterStays", "rosterKeysOf",
+                                         "rosterSort", "rosterById", "rosterRank"))
+    return consts + "\n" + "\n".join(_cut(src, n) for n in ("rosterKeyOf", "rosterOff", "rosterSave", "rosterOrder", "rosterRows", "rosterArrange",
+                                                         "rosterMove", "rosterCycle", "rosterSet", "rosterHides", "rosterAdopt"))
 
 
 def test_each_order_puts_the_rows_as_it_says():
@@ -74,9 +76,9 @@ process.stdout.write(JSON.stringify(out));""")
 def test_a_row_moved_is_remembered_per_room_and_a_new_session_comes_last():
     got = _node(STAND_IN + _roster() + r"""
 PREF['roster-sort:r'] = 'name';
-rosterMove('r', 'S-10', 0);                                    // moved while by name shows: the person's own from that
+rosterMove('r', 'name:うし', 0);                                    // moved while by name shows: the person's own from that
 const fromName = [keys(), PREF['roster-sort:r'], JSON.parse(PREF['roster-order:r'])];
-rosterMove('r', 'S-20', 3);                                    // to the end (Alt+↓ from the last but one)
+rosterMove('r', 'name:いぬ', 3);                                    // to the end (Alt+↓ from the last but one)
 const toEnd = keys();
 ROSTER.order.clear();                                          // the page loaded again: from the pref
 const again = keys();
@@ -84,16 +86,16 @@ robots.push(mk('05', 'r'));
 const withNew = keys();
 const otherRoom = keys('other');
 robots.splice(robots.findIndex((R) => R.def.id === '30'), 1);  // 30 left the room: kept in the order to come back to
-rosterMove('r', 'S-05', 0);
+rosterMove('r', 'name:05', 0);
 const kept = JSON.parse(PREF['roster-order:r']);
 process.stdout.write(JSON.stringify({ fromName, toEnd, again, withNew, otherRoom, kept }));""")
     assert got == {
-        "fromName": [["10", "30", "20"], "own", ["S-10", "S-30", "S-20"]],
+        "fromName": [["10", "30", "20"], "own", ["name:うし", "S-10", "name:あひる", "S-30", "name:いぬ", "S-20"]],
         "toEnd": ["10", "30", "20"],
         "again": ["10", "30", "20"],
         "withNew": ["10", "30", "20", "05"],
         "otherRoom": ["40"],
-        "kept": ["S-05", "S-10", "S-20", "S-30"],
+        "kept": ["name:05", "S-05", "name:うし", "S-10", "name:いぬ", "S-20", "name:あひる", "S-30"],
     }
 
 
@@ -134,4 +136,62 @@ process.stdout.write(JSON.stringify({ cycle, walk, back, hidden, fromHidden, fro
         "buildingOwn": ["20", "ag", "30", "40"],
         "no3D": ["10", "20", "30", "ag", "40"],        # no 3D, no list: rooms, then numbers
         "demo": ["10", "20", "30", "ab", "ag", "40"],  # the demo: as before (no leaving there)
+    }
+
+
+def test_a_session_made_again_under_its_name_comes_back_to_its_place_and_its_check():
+    """Ticket 2026-12-01-viz-roster-own-order-survives-session-restart (requester 12-01: 「ここの並び替えを前回と同じ状態保存する
+    ことできない？」): the order and the checks are kept by a named session's name besides its session, so the session made
+    again under the name takes the old one's place and check; two under one name at once, the one leaving, and an unnamed
+    one keep their sessions; a pref of sessions only (written before) is still read; a session renamed keeps its place."""
+    got = _node(STAND_IN + _roster() + r"""
+const LIVE = { leaving: {} };
+let SOLO = 'r';
+const liveSolo = () => SOLO;
+rosterMove('r', 'name:あひる', 0);                              // あひる (30) first: 30 10 20
+rosterSet('r', 'name:うし', false);                             // うし (10) hidden
+const before = { order: JSON.parse(PREF['roster-order:r']), off: JSON.parse(PREF['roster:r']) };
+// あひる made again: the old one leaving (its successor already in), then gone
+const R31 = mk('31', 'r', { title: 'あひる' }); robots.push(R31); DEF['31'] = R31.def;
+LIVE.leaving['30'] = true;
+const whileLeaving = rosterRows('r').map((r) => [r.id, r.key]);
+robots.splice(robots.findIndex((R) => R.def.id === '30'), 1); delete LIVE.leaving['30'];
+// うし made again, the page loaded again (from the prefs)
+robots.splice(robots.findIndex((R) => R.def.id === '10'), 1);
+const R11 = mk('11', 'r', { title: 'うし' }); robots.push(R11); DEF['11'] = R11.def;
+ROSTER.order.clear(); ROSTER.off.clear();
+const again = rosterRows('r').map((r) => [r.id, r.on]);
+const hides11 = rosterHides(R11);
+rosterAdopt('r', rosterRows('r'));                             // the rows changed (rosterSync): their sessions written beside
+const adopted = { order: JSON.parse(PREF['roster-order:r']), off: JSON.parse(PREF['roster:r']) };
+// two under one name at once: their sessions, the newer at the end
+const R12 = mk('12', 'r', { title: 'いぬ' }); robots.push(R12); DEF['12'] = R12.def;
+const twins = rosterRows('r').map((r) => [r.id, r.key]);
+robots.splice(robots.findIndex((R) => R.def.id === '12'), 1);
+// shown again: both keys out of the hidden
+rosterSet('r', 'name:うし', true);
+const shown = { on: rosterRows('r').map((r) => r.on), off: JSON.parse(PREF['roster:r']) };
+// a session renamed keeps its place by its session
+R31.def.title = 'がちょう';
+const renamed = rosterRows('r').map((r) => r.id);
+// an unnamed session: its session only
+const R50 = mk('50', 'r', { title: '' }); R50.def.title = ''; robots.push(R50); DEF['50'] = R50.def;
+const unnamed = rosterRows('r').find((r) => r.id === '50').key;
+// a pref of sessions only, as before names were
+PREF['roster-order:r'] = JSON.stringify(['S-20', 'S-11', 'S-31']); PREF['roster:r'] = JSON.stringify(['S-20']);
+ROSTER.order.clear(); ROSTER.off.clear();
+const old = rosterRows('r').map((r) => [r.id, r.on]);
+process.stdout.write(JSON.stringify({ before, whileLeaving, again, hides11, adopted, twins, shown, renamed, unnamed, old }));""")
+    assert got == {
+        "before": {"order": ["name:あひる", "S-30", "name:うし", "S-10", "name:いぬ", "S-20"], "off": ["name:うし", "S-10"]},
+        "whileLeaving": [["31", "name:あひる"], ["30", "S-30"], ["10", "name:うし"], ["20", "name:いぬ"]],
+        "again": [["31", True], ["11", False], ["20", True]],       # あひる first again, うし hidden again
+        "hides11": True,
+        "adopted": {"order": ["name:あひる", "S-31", "S-30", "name:うし", "S-11", "S-10", "name:いぬ", "S-20"],
+                    "off": ["name:うし", "S-10", "S-11"]},
+        "twins": [["31", "name:あひる"], ["11", "name:うし"], ["20", "S-20"], ["12", "S-12"]],
+        "shown": {"on": [True, True, True], "off": ["S-10"]},      # the session gone stays where it was, out of the rows
+        "renamed": ["31", "11", "20"],
+        "unnamed": "S-50",
+        "old": [["20", False], ["11", True], ["31", True], ["50", True]],
     }
