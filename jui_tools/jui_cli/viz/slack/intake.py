@@ -233,6 +233,8 @@ def process_inbox(cfg: dict, root: Path, *, force: bool = False, now: float | No
     return out
 
 
+#: The words the hand-off's note starts with, by kind (the person edits them in the preview).
+NOTE_KEYS = {"incident": "srv.proposals.note.incident", "remind": "srv.proposals.note.remind", "route": "srv.proposals.note.route"}
 #: The proposals' pass (judging, snoozes, reminders) runs at most this often, and at once after a fetch or a press.
 PROPOSALS_EVERY_SEC = 20.0
 
@@ -698,11 +700,12 @@ class Service:
             if op == "list":
                 got = await loop.run_in_executor(None, lambda: proposals.listing(cfg, root, with_audit=body.get("audit") is True))
                 got["targets"] = room.targets() if room is not None else []
+                got["projects"] = [{"id": k} for k in sorted((((cfg.get("router") or {}).get("prompt") or {}).get("projects") or {}))]
                 return 200, _from_tilde(got)
             if op == "preview":
                 got = await loop.run_in_executor(None, lambda: proposals.handoff_prepare(cfg, root, body.get("id"), body.get("withBody") is True))
                 got["lead"] = i18n.tl("srv.proposals.lead")
-                got["note"] = i18n.tl(f"srv.proposals.note.{got['kind']}")
+                got["note"] = i18n.tl(NOTE_KEYS.get(got["kind"], "srv.proposals.note.remind"))
                 got["targets"] = room.targets() if room is not None else []
                 return 200, _from_tilde(got)
             if op == "handoff":

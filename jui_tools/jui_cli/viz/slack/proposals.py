@@ -915,7 +915,7 @@ def counts(cfg: dict | None, root: Path, now: float | None = None) -> dict | Non
 def public(prop: dict, at: int) -> dict:
     out = {k: prop.get(k) for k in ("id", "kind", "by", "state", "rule", "category", "key", "count", "firstAt", "lastAt",
                                     "visibleAt", "nextAt", "until", "due", "hotAt", "doneAt", "doneReason", "stoppedAt",
-                                    "stopScope", "closedBy", "createdAt", "guess", "routedTo")}
+                                    "stopScope", "closedBy", "createdAt", "guess", "routedTo", "learnable")}
     out["mails"] = [{k: m.get(k) for k in ("id", "ts", "user", "subject", "permalink", "spam", "source", "head", "channel")
                      if k in m} for m in prop.get("mails") or []]
     marks = prop.get("marks") or {}

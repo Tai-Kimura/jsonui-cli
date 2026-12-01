@@ -36,6 +36,7 @@
       <button type="button" class="chip perm-chip" id="chip-ask" hidden aria-controls="questions-sec">{{tl:page.chip.ask}}質問 0{{/tl}}</button>
       <button type="button" class="chip" id="chip-input" hidden title="{{tl:page.chip.input.title}}返事を待っているセッション（押すとそのセッションのトークを開く）{{/tl}}">{{tl:page.chip.input}}… 入力待ち 0{{/tl}}</button>
       <button type="button" class="chip perm-chip" id="chip-denied" hidden aria-haspopup="dialog" title="{{tl:page.chip.denied.title}}自動モードが止めた操作（押すとボードで見られる）{{/tl}}">{{tl:page.chip.denied}}止められた 0{{/tl}}</button>
+      <button type="button" class="chip prop-chip" id="chip-prop" hidden aria-haspopup="dialog" aria-controls="pb" aria-expanded="false">{{tl:page.chip.prop}}提案 0{{/tl}}</button>
       <button type="button" class="chip" id="chip-askwait" hidden aria-haspopup="dialog" title="{{tl:page.chip.askwait.title}}質問が viz で待つ間、ターミナルや VS Code には質問が出ない（押すと変えられる）{{/tl}}"></button>
       <button type="button" class="chip perm-chip price-chip" id="chip-price" hidden aria-haspopup="dialog">{{tl:page.chip.price}}単価の無いモデル 0{{/tl}}</button>
     </div>
@@ -346,6 +347,37 @@
 <div class="sr-bubble" id="sr-bubble" hidden role="status" aria-live="polite"><span class="sr-short"></span><div class="sr-full"></div></div>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 <div class="pop" id="pop" hidden role="dialog" aria-modal="false"></div>
+<section class="pbm" id="pb" hidden role="dialog" aria-modal="true" aria-labelledby="pb-title">
+  <header class="pb-header">
+    <h2 id="pb-title">{{tl:page.pb.title}}提案とリマインド{{/tl}}</h2>
+    <p class="dev-note" id="pb-note" role="status"></p>
+    <span class="grow"></span>
+    <p class="dev-note pb-said" id="pb-said" role="status" aria-live="polite"></p>
+    <button type="button" class="wb-btn" id="pb-close">{{tl:page.pb.close}}閉じる（Esc）{{/tl}}</button>
+  </header>
+  <p class="dev-note pb-lead">{{tl:page.pb.lead}}提案は見せるだけで、何も実行しません。渡す・タスクにする・回すは、押した時だけです。{{/tl}}</p>
+  <div class="pb-tabs" role="tablist" aria-label="{{tl:page.pb.tabs}}提案の欄{{/tl}}">
+    <button type="button" role="tab" class="sf-tab" data-pb-tab="open" aria-controls="pb-body" aria-selected="true">{{tl:page.pb.tab.open}}提案{{/tl}} <span class="pb-tab-n">0</span></button>
+    <button type="button" role="tab" class="sf-tab" data-pb-tab="later" aria-controls="pb-body" aria-selected="false" tabindex="-1">{{tl:page.pb.tab.later}}あとで{{/tl}} <span class="pb-tab-n">0</span></button>
+    <button type="button" role="tab" class="sf-tab" data-pb-tab="closed" aria-controls="pb-body" aria-selected="false" tabindex="-1">{{tl:page.pb.tab.closed}}済み・止めた{{/tl}} <span class="pb-tab-n">0</span></button>
+    <button type="button" role="tab" class="sf-tab" data-pb-tab="log" aria-controls="pb-body" aria-selected="false" tabindex="-1">{{tl:page.pb.tab.log}}記録{{/tl}}</button>
+  </div>
+  <div class="pb-body" id="pb-body" role="tabpanel"></div>
+  <div class="sf-modal" id="pb-hand" hidden role="dialog" aria-modal="true" aria-labelledby="pb-hand-h">
+    <div class="sf-modal-box pb-hand-box">
+      <header class="sf-chat-head"><h3 id="pb-hand-h"></h3><button type="button" class="wb-btn" id="pb-hand-close" aria-label="{{tl:page.sf.chat.close}}閉じる（Esc）{{/tl}}">×</button></header>
+      <label class="sf-field" for="pb-hand-to">{{tl:page.pb.hand.to}}渡す先のセッション{{/tl}}</label>
+      <select id="pb-hand-to"></select>
+      <label class="sf-field" for="pb-hand-note">{{tl:page.pb.hand.note}}あなたの言葉（ここは直せる）{{/tl}}</label>
+      <textarea id="pb-hand-note" rows="3"></textarea>
+      <p class="sf-field">{{tl:page.pb.hand.data}}データとして囲んで送る部分（直せない）{{/tl}}</p>
+      <p class="dev-note" id="pb-hand-lead"></p>
+      <pre class="pb-block" id="pb-hand-block"></pre>
+      <label class="pb-field"><input type="checkbox" id="pb-hand-body"> {{tl:page.pb.hand.body}}本文の頭も付ける（2000 字、囲みの中に入る）{{/tl}}</label>
+      <div class="sf-acts"><button type="button" class="wb-btn sf-go" id="pb-hand-send">{{tl:page.pb.hand.send}}送る{{/tl}}</button><span class="dev-note" id="pb-hand-said" role="status"></span></div>
+    </div>
+  </div>
+</section>
 <aside class="dev-pane" id="dev-pane" hidden role="dialog" aria-modal="false" aria-labelledby="dev-title">
   <header class="dev-head"><h2 id="dev-title">{{tl:page.dev.title}}マシンの負荷と機器{{/tl}}</h2><button type="button" class="fn-btn" id="dev-close" aria-label="{{tl:page.close}}閉じる{{/tl}}">×</button></header>
   <div id="dev-body"></div>

@@ -85,6 +85,7 @@ MEMBERS = [
     ("flow-zoom", "データの流れ: 合わせる・実寸", None, "aria-pressed", "#wb-body",
      '<div class="flow-mmd-wrap"><div class="flow-mmd-bar"><button type="button" class="wb-btn" data-flow-zoom>x</button></div></div>'),
     ("sf-tab", "仕分け工場: ロボットへの指示・仕分けの様子", "#sf .sf-tab", "aria-selected", None, None),
+    ("pb-tab", "提案のボード: 欄のタブ", "#pb .sf-tab", "aria-selected", None, None),
     ("sf-note", "仕分け工場: 選んだメモ紙", None, "aria-current", "#sf-wb",
      '<section class="sf-lane"><div class="sf-lane-notes"><article class="sf-note"><p class="sf-note-title">x</p></article></div></section>'),
 ]
@@ -124,6 +125,7 @@ SOURCES = {
     "flow-zoom": ["data-flow-zoom", "String(wb.flowFit)"],
     "sf-tab": ["b.setAttribute('aria-selected'", 'data-sf-tab="talk"', 'data-sf-tab="flow"'],
     "sf-note": ["n.el.setAttribute('aria-current'"],
+    "pb-tab": ['data-pb-tab="open"', 'data-pb-tab="later"', 'data-pb-tab="closed"', 'data-pb-tab="log"'],
 }
 # lines that read a state and set none
 READS = ["popEl.querySelector('[role=\"option\"][aria-selected=\"true\"]')",
