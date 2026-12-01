@@ -2300,6 +2300,7 @@ body.sd-on { overflow: hidden; }
 .sf-socket .sf-socket-line { flex: 1 1 0; min-width: 0; }
 .sf-socket .sf-why { flex-basis: 100%; margin: 0; }
 .sf-sources .sf-src-note { flex-basis: 100%; margin: 0; }
+.sf-nw { white-space: nowrap; }
 .sf-src { display: inline-block; min-width: 1.2em; margin-right: 2px; text-align: center; font-weight: 600; color: var(--ink-soft); }
 .sf-spam { display: inline-block; margin-right: 4px; padding: 0 4px; border-radius: 3px; font: 700 11px/1.5 var(--font-body); background: #b3261e; color: #fff; }
 .sf-msg .sf-to { align-self: start; }

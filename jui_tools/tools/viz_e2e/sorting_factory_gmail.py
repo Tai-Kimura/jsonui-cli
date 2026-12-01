@@ -160,10 +160,13 @@ async def run_sorting_factory_gmail(pw, out, failures):
                    label="the Gmail line and the mail")
         two = res["both"] = await page.evaluate("""() => ({ line: document.getElementById('sf-sources').textContent,
           marks: [...document.querySelectorAll('#sf-flow-body .sf-src')].map((e) => e.dataset.src),
-          subject: (document.querySelector('#sf-flow-body .sf-subject') || {}).textContent })""")
-        check(T("sf.src.gmail.last", at="", inbox=3, spam=1).split("·", 1)[1].strip() in two["line"] and T("srv.slack.gmailNote") in two["line"],
+          subject: (document.querySelector('#sf-flow-body .sf-subject') || {}).textContent,
+          units: [...document.querySelectorAll('#sf-sources .sf-nw')].map((e) => e.getClientRects().length) })""")
+        check(T("sf.src.gmail.unread", n=3) in two["line"] and T("sf.src.gmail.spamN", n=1) in two["line"] and T("srv.slack.gmailNote") in two["line"]
+              and "gmail" not in two["line"].replace(T("srv.slack.gmailNote"), "").lower().replace("gmail", "", 1),
               f"the Gmail line says what it took and that the inbox passes through Claude: {two['line']}")
         check("gmail" in two["marks"] and two["subject"] == "注文確認メールの金額が違う", f"the mail's mark and subject: {two}")
+        check(two["units"] and all(n == 1 for n in two["units"]), f"each item of the Gmail line on one line (a count never parted from its unit): {two['units']}")
         await shot(page, "slack-gmail-2-slack-and-gmail", out, failures)
 
         # 3. Gmail failing: the connector, and no spam key

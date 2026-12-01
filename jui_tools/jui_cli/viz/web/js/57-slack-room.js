@@ -275,15 +275,21 @@ function sfRenderSources(k) {
   const last = g.lastRun && typeof g.lastRun === 'object' ? g.lastRun : null;
   const errs = last && Array.isArray(last.errors) ? last.errors.filter((e) => typeof e === 'string') : [];
   const spam = g.spam && typeof g.spam === 'object' ? g.spam : {};
-  const parts = [last ? tl('sf.src.gmail.last', { at: sfClock(last.at), inbox: Number(last.inbox) || 0, spam: Number(last.spam) || 0 }) : tl('sf.src.gmail.never')];
+  const parts = last ? [tl('sf.src.gmail.lastAt', { at: sfClock(last.at) }), tl('sf.src.gmail.unread', { n: Number(last.inbox) || 0 }),
+    tl('sf.src.gmail.spamN', { n: Number(last.spam) || 0 })] : [tl('sf.src.gmail.never')];
   if (last && Number(last.left) > 0) parts.push(tl('sf.src.left', { n: Number(last.left) }));
   const spamLine = spam.state === 'off' ? tl('sf.src.spam.off') : spam.state === 'noKey' ? tl('sf.src.spam.noKey')
     : spam.state === 'expired' ? tl('sf.src.spam.expired') : spam.state === 'error' ? tl('sf.src.spam.error', { error: String(spam.error || '').replace(SF_KEY_SHAPE, '…') }) : '';
+  // "Gmail" alone, as Slack's line names no workspace; the name only when gmail.name was changed from its default
+  const name = g.name && g.name !== 'gmail' ? tl('sf.src.gmail.name', { name: String(g.name) }) : tl('sf.src.gmail');
+  // each item whole on one line: a count never parted from its unit; a line breaks between items only
+  const sep = tl('sf.intake.sep');
+  const partsHTML = parts.map((p, i) => `${i ? esc(sep) : ''}<span class="sf-nw">${esc(p)}</span>`).join('');
   const bad = errs.length > 0 || spam.state === 'noKey' || spam.state === 'expired' || spam.state === 'error';
   const err = errs.length ? String(errs[0]).replace(SF_KEY_SHAPE, '…') : '';
   const hint = err ? sfGmailHint(err) : '';
   setHTML(box, `<li class="${bad ? 'sf-socket-off' : 'sf-socket-on'}"><span class="sf-lamp" data-state="${bad ? 'idle' : 'typing'}"></span>`
-    + `<span class="sf-socket-line"><span class="sf-src" data-src="gmail">✉</span> ${esc(tl('sf.src.gmail.name', { name: String(g.name || 'gmail') }))} ${esc(parts.join(tl('sf.intake.sep')))}</span>`
+    + `<span class="sf-socket-line"><span class="sf-src" data-src="gmail">✉</span> <span class="sf-nw">${esc(name)}</span> ${partsHTML}</span>`
     + (spamLine ? `<span class="sf-why">${esc(spamLine)}</span>` : '')
     + (err ? `<span class="sf-why">${esc(tl('sf.intake.errors', { n: errs.length, error: err }) + (hint ? tl('sf.intake.sep') + hint : ''))}</span>` : '')
     + `<span class="dev-note sf-src-note">${esc(String(g.modeNote || ''))}</span></li>`);
