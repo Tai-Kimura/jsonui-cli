@@ -864,6 +864,10 @@ function liveGoToFloor(k) {
      so a room that grows or moves to another slot keeps its desks; robots that come and go do not move the others.
    - The page also remembers each desk in this browser (DESK_MEM): after a reload a robot takes its remembered desk
      when it is still clear, so robots that have left since (and drew earlier) do not shift the others.
+     A named session's desk is remembered by its name too (the room's list's keys, 53-roster.js rosterKeyOf: two of
+     one name at once, one leaving and an unnamed one by their own only), so the session made again under the name sits
+     at the desk the last one had (ticket 2026-12-01-viz-roster-own-order-survives-session-restart): the others' desks
+     stay where they are, and the old one's desk is not in its way while it walks out.
    - No clear spot: the robot stands along the front. */
 /* The one-room view's desks keep clear of the room's own corners (requester, 10-19: the smoking booth top left, the
    vending machine beside the water server): SEAT_SOLO.left more on the left, SEAT_SOLO.right more on the right. */
@@ -920,11 +924,24 @@ function takeSeat(def, room) {
   const parent = def.kind === 'sub' && LIVE.seatOf[def.mainLabel];
   const near = parent && parent.room === room.id && !parent.standing ? [parent.dx, parent.dz] : null;
   const key = `${room.id}|${def.realId || def.id}`, area = seatArea(room.baseW, room.baseD);
-  const taken = Object.entries(LIVE.seatOf).filter(([id, s]) => id !== def.id && s.room === room.id && !s.standing).map(([, s]) => [s.dx, s.dz]);
-  const mem = deskMemory().get(key);
-  const kept = Array.isArray(mem) && mem[0] >= area.x0 && mem[0] <= area.x1 && mem[1] >= area.z0 && mem[1] <= area.z1 && taken.every((q) => seatsClear(mem, q)) ? mem : null;
+  const nk = def.kind !== 'sub' && typeof rosterKeyOf === 'function' ? rosterKeyOf(def) : '';
+  const named = nk.startsWith(ROSTER_NAME) ? `${room.id}|${nk}` : null;
+  // a robot leaving under the same name (the session made again): its desk is the one to take, not in the way
+  const same = (id) => !!named && !!LIVE.leaving[id] && !!DEF[id] && DEF[id].kind !== 'sub' && DEF[id].title === def.title;
+  const taken = Object.entries(LIVE.seatOf).filter(([id, s]) => id !== def.id && s.room === room.id && !s.standing && !same(id)).map(([, s]) => [s.dx, s.dz]);
+  const fits = (mem) => Array.isArray(mem) && mem[0] >= area.x0 && mem[0] <= area.x1 && mem[1] >= area.z0 && mem[1] <= area.z1 && taken.every((q) => seatsClear(mem, q));
+  const mine = deskMemory().get(key), byName = named ? deskMemory().get(named) : null;
+  const kept = fits(mine) ? mine : fits(byName) ? byName : null;
   const p = kept || drawSeat(def, room, near);
-  if (p) { LIVE.seatOf[def.id] = { room: room.id, dx: p[0], dz: p[1], standing: false }; if (!kept) rememberDesk(key, p); return; }
+  if (p) {
+    LIVE.seatOf[def.id] = { room: room.id, dx: p[0], dz: p[1], standing: false };
+    // both remembered: a rename keeps it by the session, a session made again by the name
+    for (const k of named ? [key, named] : [key]) {
+      const m = deskMemory().get(k);
+      if (!(Array.isArray(m) && m[0] === p[0] && m[1] === p[1])) rememberDesk(k, p);
+    }
+    return;
+  }
   const used = new Set(Object.values(LIVE.seatOf).filter((s) => s.room === room.id && s.standing).map((s) => s.k));
   let k = 0; while (used.has(k)) k += 1;
   LIVE.seatOf[def.id] = { room: room.id, standing: true, k };

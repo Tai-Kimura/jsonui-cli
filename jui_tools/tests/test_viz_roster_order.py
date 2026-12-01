@@ -195,3 +195,56 @@ process.stdout.write(JSON.stringify({ before, whileLeaving, again, hides11, adop
         "unnamed": "S-50",
         "old": [["20", False], ["11", True], ["31", True], ["50", True]],
     }
+
+
+def test_a_session_made_again_under_its_name_sits_at_its_desk():
+    """The same ticket's desk (30-source-live.js takeSeat, the desk memory): a named session's desk is remembered by its
+    name besides its session, so the session made again under the name sits where the last one sat, even while the old
+    one walks out from it; the others' desks stay; an unnamed one, and two of one name at once, keep their own only; a
+    desk remembered by the session (as before) still wins."""
+    live = web_text("js", "30-source-live.js")
+    got = _node(STAND_IN + _roster() + r"""
+const LIVE = { leaving: {}, seatOf: {} };
+const DESKS = new Map();
+const deskMemory = () => DESKS, rememberDesk = (k, p) => { DESKS.set(k, p); };
+const seatArea = () => ({ x0: 0, x1: 20, z0: 0, z1: 20 });
+const seatsClear = (a, b) => Math.abs(a[0] - b[0]) >= 2 || Math.abs(a[1] - b[1]) >= 2;
+let NEXT = 0;
+const drawSeat = () => { NEXT += 3; return [NEXT, 1]; };
+const room = { id: 'r', baseW: 20, baseD: 20 };
+for (const R of robots) R.def.realId = R.def.sessionId;
+""" + _cut(live, "takeSeat") + r"""
+const seat = (id) => { const s = LIVE.seatOf[id]; return [s.dx, s.dz]; };
+for (const id of ['10', '20', '30']) takeSeat(DEF[id], room);
+const first = { 10: seat('10'), 20: seat('20'), 30: seat('30'), mem: Object.fromEntries(DESKS) };
+// あひる (30) made again: 31 comes in while 30 walks out, still holding its desk
+const R31 = mk('31', 'r', { title: 'あひる', realId: 'S-31' }); robots.push(R31); DEF['31'] = R31.def;
+LIVE.leaving['30'] = true;
+takeSeat(R31.def, room);
+const again = seat('31');
+const adopted = DESKS.get('r|S-31');
+// an unnamed session: its own only
+const R50 = mk('50', 'r', { realId: 'S-50' }); R50.def.title = ''; robots.push(R50); DEF['50'] = R50.def;
+takeSeat(R50.def, room);
+const unnamedKeys = [...DESKS.keys()].filter((k) => k.includes('50'));
+// two of one name at once: their own only (いぬ 20 is in, 21 comes under the same name)
+const R21 = mk('21', 'r', { title: 'いぬ', realId: 'S-21' }); robots.push(R21); DEF['21'] = R21.def;
+takeSeat(R21.def, room);
+const twin = { seat: seat('21'), byName: DESKS.get('r|name:いぬ'), own: DESKS.get('r|S-21') };
+// a desk remembered by its session wins over the name's
+DESKS.set('r|S-11', [15, 15]);
+robots.splice(robots.findIndex((R) => R.def.id === '10'), 1); delete LIVE.seatOf['10'];
+const R11 = mk('11', 'r', { title: 'うし', realId: 'S-11' }); robots.push(R11); DEF['11'] = R11.def;
+takeSeat(R11.def, room);
+const ownWins = seat('11');
+process.stdout.write(JSON.stringify({ first, again, adopted, unnamedKeys, twin, ownWins, others: [seat('20'), seat('30')] }));""")
+    assert got == {
+        "first": {"10": [3, 1], "20": [6, 1], "30": [9, 1],
+                  "mem": {"r|S-10": [3, 1], "r|name:うし": [3, 1], "r|S-20": [6, 1], "r|name:いぬ": [6, 1], "r|S-30": [9, 1], "r|name:あひる": [9, 1]}},
+        "again": [9, 1],          # the old あひる's desk, though it is still walking out from it
+        "adopted": [9, 1],        # and remembered by its own session too
+        "unnamedKeys": ["r|S-50"],
+        "twin": {"seat": [15, 1], "byName": [6, 1], "own": [15, 1]},   # a new desk; the name's left as it was
+        "ownWins": [15, 15],
+        "others": [[6, 1], [9, 1]],   # the others' desks stay
+    }
