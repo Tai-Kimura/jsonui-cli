@@ -392,7 +392,8 @@ async def run_room_roster(pw, out, failures, jt=None):
 
         # 6e. a named session made again under its name takes its place and its check (ticket 2026-12-01-viz-roster-own-
         # order-survives-session-restart, requester 12-01: 「ここの並び替えを前回と同じ状態保存することできない？」): put first and
-        # hidden, it ends and the session made again under the name comes in first and hidden; a reload keeps both
+        # hidden, it ends and the session made again under the name comes in first and hidden, at the desk the last one had
+        # (30-source-live.js takeSeat); a reload keeps all three
         nkey = f"name:{NAMED_TITLE}"
         hook(NAMED[0], hook_event_name="SessionStart", source="startup", session_title=NAMED_TITLE)
         s = await until(page, f"() => {{ const s = window.__dbg.roster(); return s.rows.some((r) => r.key === {json.dumps(nkey)}) ? s : null; }}",
@@ -408,6 +409,9 @@ async def run_room_roster(pw, out, failures, jt=None):
         s = res["namedPut"] = await until(page, f"() => {{ const s = window.__dbg.roster(); return s.rows[0].key === {json.dumps(nkey)} && !s.rows[0].on ? s : null; }}",
                                           "the named session first and hidden", timeout=5000, why=RO)
         before = [r["key"] for r in s["rows"]]
+        desk_of = "(id) => { const s = window.__dbg.seats()[id]; return s && !s.standing ? [s.dx, s.dz] : null; }"
+        old_desk = res["namedDesk"] = await page.evaluate(desk_of, s["rows"][0]["id"])
+        check(failures, old_desk is not None, f"the named session sits at a desk: {old_desk}")
         hook(NAMED[0], hook_event_name="SessionEnd", reason="exit")
         hook(NAMED[1], hook_event_name="SessionStart", source="startup", session_title=NAMED_TITLE)
         made = f"""() => {{ const s = window.__dbg.roster(), b = s.bots.find((x) => x.sid === {json.dumps(NAMED[1])});
@@ -418,6 +422,8 @@ async def run_room_roster(pw, out, failures, jt=None):
               f"made again under its name: its place (first) and its check (hidden) kept: {[(r['id'], r['key'], r['on']) for r in s['rows']]} {nb}")
         check(failures, NAMED[1] in json.loads(s["order"] or "[]") and NAMED[1] in json.loads(s["saved"] or "[]"),
               f"its own session written beside the name (a rename keeps it): {s['order']} {s['saved']}")
+        new_desk = res["namedDeskAgain"] = await page.evaluate(desk_of, nb["id"])
+        check(failures, new_desk == old_desk, f"made again under its name: at the desk the last one had: {new_desk} vs {old_desk}")
         await page.reload()
         await ready(page)
         await until(page, f"() => window.__dbg.robots.length >= {N}", "robots after the reload", timeout=40000)
@@ -425,6 +431,8 @@ async def run_room_roster(pw, out, failures, jt=None):
             await enter()
         s = res["namedReload"] = await until(page, made, "the named row after a reload", timeout=15000, why=RO)
         check(failures, [r["key"] for r in s["rows"]] == before and not s["rows"][0]["on"], f"a reload keeps its place and its check: {[(r['key'], r['on']) for r in s['rows']]}")
+        desk = res["namedDeskReload"] = await page.evaluate(desk_of, s["rows"][0]["id"])
+        check(failures, desk == old_desk, f"a reload keeps its desk: {desk} vs {old_desk}")
         hook(NAMED[1], hook_event_name="SessionEnd", reason="exit")
         await until(page, f"() => !window.__dbg.roster().rows.some((r) => r.key === {json.dumps(nkey)})", "the named session gone", timeout=30000, why=RO)
         await page.click("[data-roster-bulk='all']")
