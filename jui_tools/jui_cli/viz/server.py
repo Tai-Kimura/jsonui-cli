@@ -1173,11 +1173,11 @@ def make_app(ctx: ServerContext) -> web.Application:
         if route == "/api/slack/proposals":
             status, body = await ctx.slack.proposals(_body if isinstance(_body, dict) else {}, ctx.world, ctx.slack_room)
             op = (_body or {}).get("op") if isinstance(_body, dict) else "?"
-            if op != "list":
+            if op not in ("list", "detail"):
                 log(f"slack: proposals {op} from the page ({status})")
             if status == 200 and op in ("task", "route") and ctx.slack_refresh is not None:
                 await ctx.slack_refresh()
-            if status == 200 and op != "list" and ctx.publish:
+            if status == 200 and op not in ("list", "detail") and ctx.publish:
                 ctx.publish()
             return web.json_response(body, status=status, headers={"Cache-Control": "no-store"})
         if route == "/api/slack/quarantine":

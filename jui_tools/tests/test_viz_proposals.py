@@ -579,3 +579,67 @@ def test_a_routes_save_keeps_a_key_another_writer_set_meanwhile(tmp_path):
     early.set("c/d/2.0", {"to": "x"})
     early.save()
     assert set(S.read_json(root / S.STATE / "routes.json")) == {"a/b/1.0", "c/d/2.0"}
+
+
+# ---------------------------------------------------------------- the side panel (design §4.4)
+
+def test_the_detail_gives_the_group_in_time_order_with_whole_bodies_the_reason_and_the_history(tmp_path):
+    cfg = cfg_of(tmp_path)
+    root = root_of(cfg)
+    rlo = "‮"                     # a direction mark the body must not keep
+    put(root, msg("[watch] db-1 ALERT high load", ts=NOW, text="load 9.1 on db-1\nsee https://evil.example/x" + rlo))
+    put(root, msg("[watch] db-1 ALERT high load", ts=NOW + 600, text="load 12.4" + "\n…"))   # cut at the intake
+    put(root, msg("[watch] db-1 RESOLVED", ts=NOW + 900, text="back", spam=True, released=True))
+    P.tick(cfg, root, now=NOW + 1000, call=LLM())
+    [p] = props(root, kind="incident")
+    d = P.detail(cfg, root, p["id"], now=NOW + 1000)
+    assert [m["role"] for m in d["mails"]] == ["first", "again", "candidate"]
+    first, again, cand = d["mails"]
+    assert first["body"] == "load 9.1 on db-1\nsee https://evil.example/x" and not first["cut"]
+    assert again["body"] == "load 12.4" and again["cut"] is True
+    assert cand["by"] == "spam" and cand["body"] == "back"
+    r = d["reason"]
+    assert r["by"] == "rule" and r["rule"] == "watch-a" and r["key"] == "db-1" and r["patterns"]["alert"] == RULE["alert"]
+    assert r["graceMinutes"] == 30 and r["graceLeftMs"] > 0
+    events = [h["event"] for h in d["history"]]
+    assert events[0] == "made" and "bumped" in events and "candidate" in events
+    assert d["proposal"]["id"] == p["id"] and "body" not in json.dumps(d["proposal"])
+    with pytest.raises(P.ProposalError):
+        P.detail(cfg, root, "P-9999")
+
+
+def test_the_detail_keeps_the_llms_verdict_and_the_recovery_that_closed_it(tmp_path):
+    cfg = cfg_of(tmp_path)
+    root = root_of(cfg)
+    llm = LLM({"kind": "alert", "key": "api-gw", "confidence": 0.9}, {"kind": "recovery", "key": "api-gw", "confidence": 0.8})
+    put(root, msg("Monitor: api-gw is failing", ts=NOW, text="5xx rising"))
+    put(root, msg("Monitor: api-gw is fine again", ts=NOW + 10, text="ok"))
+    P.tick(cfg, root, now=NOW + 30, call=llm)
+    [p] = props(root, kind="incident")
+    d = P.detail(cfg, root, p["id"], now=NOW + 30)
+    assert d["reason"]["llm"] == {"kind": "alert", "category": None, "confidence": 0.9}
+    assert d["mails"][-1]["role"] == "candidate" and d["mails"][-1]["by"] == "llm" and d["mails"][-1]["confidence"] == 0.8
+    assert P.listing(cfg, root, now=NOW + 30)["proposals"][0]["llm"]["confidence"] == 0.9
+    # a rule's recovery closes another: its mail is kept for the panel
+    put(root, msg("[watch] db-2 ALERT", ts=NOW + 100, text="a"))
+    put(root, msg("[watch] db-2 RESOLVED", ts=NOW + 200, text="fixed"))
+    P.tick(cfg, root, now=NOW + 300, call=LLM())
+    [q] = props(root, kind="incident", key="db-2")
+    d = P.detail(cfg, root, q["id"], now=NOW + 300)
+    assert [m["role"] for m in d["mails"]] == ["first", "recovery"] and d["mails"][1]["body"] == "fixed"
+    assert "file" not in P.public(q, int(NOW * 1000))["closedBy"]
+
+
+def test_the_api_detail_is_a_read(tmp_path, monkeypatch):
+    cfg = cfg_of(tmp_path)
+    root = root_of(cfg)
+    put(root, msg("Your security alert", user="Accounts <…@accounts.example.org>", ts=NOW, text="new sign-in"))
+    P.tick(cfg, root, now=NOW + 1, call=LLM())
+    [p] = props(root, kind="remind")
+    svc = I.Service.__new__(I.Service)
+    monkeypatch.setattr(svc, "_config", lambda: (cfg, None), raising=False)
+    status, body = asyncio.run(svc.proposals({"op": "detail", "id": p["id"]}))
+    assert status == 200 and body["mails"][0]["body"] == "new sign-in"
+    assert body["reason"]["category"] == "security" and body["reason"]["patterns"]["subject"] == SEC["subject"]
+    status, _ = asyncio.run(svc.proposals({"op": "detail", "id": "P-0404"}))
+    assert status == 404

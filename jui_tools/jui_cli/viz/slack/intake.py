@@ -702,6 +702,9 @@ class Service:
                 got["targets"] = room.targets() if room is not None else []
                 got["projects"] = [{"id": k} for k in sorted((((cfg.get("router") or {}).get("prompt") or {}).get("projects") or {}))]
                 return 200, _from_tilde(got)
+            if op == "detail":
+                got = await loop.run_in_executor(None, lambda: proposals.detail(cfg, root, body.get("id")))
+                return 200, _from_tilde(got)
             if op == "preview":
                 got = await loop.run_in_executor(None, lambda: proposals.handoff_prepare(cfg, root, body.get("id"), body.get("withBody") is True))
                 got["lead"] = i18n.tl("srv.proposals.lead")
