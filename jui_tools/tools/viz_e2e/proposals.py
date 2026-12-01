@@ -23,6 +23,7 @@ import json
 import os
 import shutil
 import pathlib
+import re
 import subprocess
 import sys
 import time
@@ -63,6 +64,21 @@ def mail(folder, t, mid, subject, text, user, spam=False, released=False, thread
     data.update(extra or {})
     write(folder / f"{t}-gmail-gmail-{mid}.json", data)
 
+
+
+def _words_re(key: str, params: dict) -> "re.Pattern":
+    """common.T_pattern with the slots given as a dict: the sentences have a {key} slot, which T's own first argument
+    would take. The slots given are filled (a compiled pattern goes in as it is), every other slot is any words."""
+    import common
+    from jui_cli.viz import i18n
+    marker = "\x00"
+    T(key)   # loads the run's table
+    template = common._template(key)
+    raw = {k: v.pattern for k, v in params.items() if isinstance(v, re.Pattern)}
+    filled = {k: v for k, v in params.items() if k not in raw}
+    slots = {s_: marker + s_ + marker for s_ in re.findall(r"\{(\w+)\}", template) if s_ not in filled}
+    parts = i18n.lookup(common._STRINGS, key, {**slots, **filled}).split(marker)
+    return re.compile("".join(re.escape(p) if i % 2 == 0 else raw.get(p, ".+?") for i, p in enumerate(parts)))
 
 async def run_proposals(pw, out, failures):
     from run import free_port
@@ -174,7 +190,12 @@ async def run_proposals(pw, out, failures):
         say = res["say"] = await page.evaluate("""() => [...document.querySelectorAll('#pb-body .pb-card')].map((c) =>
           ({ kind: c.dataset.pbKind, say: (c.querySelector('.pb-say') || {}).textContent || '' }))""")
         inc_say = next((x["say"] for x in say if x["kind"] == "incident"), "")
-        check("監視A" in inc_say and "db-1" in inc_say and "RESOLVED" in inc_say and "迷惑メール" in inc_say, f"the incident says what and why: {inc_say}")
+        # the open incident with a spam recovery: what happened, then the candidate, as the run's language joins sentences
+        inc_words = _words_re("pb.say.join", {"a": _words_re("pb.say.incident.plain", {"rule": "監視A", "key": "db-1"}),
+                                               "b": _words_re("pb.say.incident.cand", {"subject": re.compile(r"\S*\[watch\] db-1 RESOLVED\S*")})})
+        check(inc_words.fullmatch(inc_say) is not None, f"the incident says what and why: {inc_say}")
+        # a sentence's end is followed by the next one's start as the language writes it (no "load”).What" in English)
+        check(not any(re.search(r"[.!?][”\")]?[A-Z]", x["say"]) for x in say), f"sentences are set apart: {say}")
         check(any(x["kind"] == "route" and "booking" in x["say"] and "41%" in x["say"] for x in say), f"a route card says its guess: {say}")
         check(all(x["say"] and "{" not in x["say"] for x in say), f"every card has its sentence, filled: {say}")
         await page.click('#pb-body .pb-card[data-pb-kind="incident"] .pb-title')
