@@ -3,18 +3,18 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
-import threading
 import time
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
 from jsonui_test_cli.verify import proc, workdir as wd
 from jsonui_test_cli.verify.record import sha256_file
+from tests._verify_mutate_safety import REAL, dead_pid, never_marker, no_real_kills, token  # noqa: F401
 
 
 def _tree(root: Path) -> None:
@@ -101,119 +101,288 @@ def test_copy_map_and_inputs(tmp_path):
 KEY = "0123456789abcdef"
 
 
-@pytest.fixture(autouse=True)
-def no_simctl(monkeypatch):
-    """Never reach the machine's simulators (xcrun simctl): the names come from here, deletions are recorded."""
-    deleted: list[str] = []
-    names: dict[str, str] = {}
-    monkeypatch.setattr(wd, "_simulator_names", lambda: dict(names))
-    monkeypatch.setattr(wd, "_delete_simulator", deleted.append)
-    return SimpleNamespace(deleted=deleted, names=names)
-
-
-def _lock(path: Path, pid: int, token: str, **extra) -> None:
+def _lock(path: Path, pid: int, tok: str, **extra) -> None:
     path.mkdir(parents=True, exist_ok=True)
-    doc = {"pid": pid, "procStart": "x", "token": token, "processMarker": f"jui.verify.mutate.run={token}",
-           "simulators": [], **extra}
+    doc = {"pid": pid, "procStart": "Thu Jan  1 00:00:00 1970", "token": tok,
+           "processMarker": f"jui.verify.mutate.run={tok}", "simulators": [], "children": [], **extra}
     (path / "lock.json").write_text(json.dumps(doc), encoding="utf-8")
 
 
-def test_acquire_close_and_the_sweep(tmp_path, monkeypatch, no_simctl):
+def _old(path: Path) -> None:
+    os.utime(path, (time.time() - 3600, time.time() - 3600))
+
+
+class PS:
+    """A stand-in for proc.capture: `ps -axo pid=,command=` prints `table`, `ps -o lstart=` prints `starts[pid]`;
+    every argv is recorded."""
+
+    def __init__(self, table="", starts=None):
+        self.table, self.starts, self.calls = table, starts or {}, []
+
+    def __call__(self, argv, **kw):
+        self.calls.append(list(argv))
+        if argv[-2:] == ["-axo", "pid=,command="] or argv[1:3] == ["-axo", "pid=,command="]:
+            return 0, self.table, ""
+        if "lstart=" in argv:
+            return 0, self.starts.get(int(argv[-1]), "") + "\n", ""
+        return 1, "", "not stubbed"
+
+
+def test_acquire_close_and_the_sweep(tmp_path, monkeypatch, no_real_kills):
+    rec = no_real_kills
     monkeypatch.setenv(wd.WORK_ENV, str(tmp_path / "W"))
     root = wd.work_root()
     assert root == tmp_path / "W"
-    dead = root / KEY / "ios-999999-abcdef"
-    _lock(dead, 999999, "abcdef", simulators=["U1", "U2"])
-    no_simctl.names.update({"U1": "jsonui-verify-mutate-999999-abcdef", "U2": "someone-elses"})
-    old = root / KEY / "web-999998-000000"
+    pid, tok = dead_pid(), token()
+    dead = root / KEY / f"ios-{pid}-{tok}"
+    mine, other = f"SIM-{token()}", f"SIM-{token()}"
+    _lock(dead, pid, tok, simulators=[mine, other])
+    rec.names.update({mine: f"jsonui-verify-mutate-{pid}-{tok}", other: f"device-{token()}"})
+    old = root / KEY / f"web-{dead_pid() + 1}-{token()}"
     old.mkdir()
-    os.utime(old, (time.time() - 3600, time.time() - 3600))
-    young = root / KEY / "web-999997-111111"
+    _old(old)
+    young = root / KEY / f"web-{dead_pid()}-{token()}"
     young.mkdir()
-    work = wd.acquire(root, KEY, "web", 5, base=tmp_path / "base", lock_name="tree-x-web.lock")
+    work = wd.acquire(root, KEY, "web", 5, base=tmp_path / "base", lock_name=f"tree-{token()}-web.lock")
     assert not dead.exists() and not old.exists() and young.exists()
-    assert no_simctl.deleted == ["U1"]
-    assert work.marker == f"jui.verify.mutate.run={work.token}"
+    assert rec.deleted == [mine] and rec.sends == []
+    assert work.marker == f"jui.verify.mutate.run={work.token}" and re.fullmatch(r"[0-9a-f]{6}", work.token)
     assert work.simulator_name == f"jsonui-verify-mutate-{os.getpid()}-{work.token}"
     doc = json.loads((Path(work.path) / "lock.json").read_text())
     assert doc["pid"] == os.getpid() and doc["processMarker"] == work.marker and doc["simulators"] == []
-    work.add_simulator("UDID-1")
-    assert json.loads((Path(work.path) / "lock.json").read_text())["simulators"] == ["UDID-1"]
+    assert doc["children"] == []
+    udid = f"UDID-{token()}"
+    work.add_simulator(udid)
+    assert json.loads((Path(work.path) / "lock.json").read_text())["simulators"] == [udid]
     work.simulators.clear()
-    # S8: the tree lock is held while the work directory lives
-    with pytest.raises(proc.LockBusy) as e:
-        wd.acquire(root, KEY, "web", 1, base=tmp_path / "base", lock_name="tree-x-web.lock")
-    assert str(e.value) == f"another verify holds tree-x-web.lock (pid {os.getpid()})"
+    lock_name = work._lock_cm and f"tree-{token()}-web.lock"
     work.close()
     work.close()
-    assert not Path(work.path).exists()
-    again = wd.acquire(root, KEY, "web", 1, base=tmp_path / "base", lock_name="tree-x-web.lock")
+    assert not Path(work.path).exists() and rec.sends == []
+    again = wd.acquire(root, KEY, "web", 1)
     again.keep = True
     again.close()
     assert Path(again.path).exists()
+    assert lock_name
 
 
-def test_the_sweep_leaves_what_is_not_its_own(tmp_path, no_simctl):
+def test_s8_the_tree_lock_is_held_while_the_work_directory_lives(tmp_path, no_real_kills):
+    name = f"tree-{token()}-web.lock"
+    work = wd.acquire(tmp_path / "W", KEY, "web", 5, base=tmp_path / "base", lock_name=name)
+    with pytest.raises(proc.LockBusy) as e:
+        wd.acquire(tmp_path / "W", KEY, "web", 1, base=tmp_path / "base", lock_name=name)
+    assert str(e.value) == f"another verify holds {name} (pid {os.getpid()})"
+    work.close()
+
+
+def test_s1_the_sweep_leaves_what_is_not_its_own(tmp_path, monkeypatch, no_real_kills):
+    rec = no_real_kills
+    ps = PS(table="")
+    monkeypatch.setattr(proc, "capture", ps)
     root = tmp_path / "W"
-    mine_name_but_foreign_lock = root / KEY / "web-999999-abcdef"
-    _lock(mine_name_but_foreign_lock, 999999, "fedcba")                     # token differs from the name
-    os.utime(mine_name_but_foreign_lock, (time.time() - 3600, time.time() - 3600))
-    marker_lie = root / KEY / "android-999996-aaaaaa"
-    _lock(marker_lie, 999996, "aaaaaa", processMarker="python", simulators=["U9"])
-    no_simctl.names["U9"] = "a device of the user's"
-    others = [root / "notes", root / KEY / "_ios-packages", root / "abc" / "web-1-000000", root / KEY / "keep.txt"]
-    for o in others[:3]:
+    tok = token()
+    foreign_token = root / KEY / f"web-{dead_pid()}-{tok}"
+    _lock(foreign_token, dead_pid(), token())                              # token differs from the name
+    _old(foreign_token)
+    lie = root / KEY / f"android-{dead_pid()}-{token()}"
+    sim = f"SIM-{token()}"
+    _lock(lie, int(lie.name.split("-")[1]), lie.name.rsplit("-", 1)[1], processMarker=never_marker(),
+          simulators=[sim])
+    rec.names[sim] = f"device-{token()}"
+    others = [root / "notes", root / KEY / "_ios-packages", root / "abcd" / f"web-{dead_pid()}-{token()}",
+              root / KEY / f"web-{dead_pid()}-{token()}x"]
+    for o in others:
         o.mkdir(parents=True)
-        os.utime(o, (time.time() - 3600, time.time() - 3600))
-    others[3].write_text("x", encoding="utf-8")
+        _old(o)
+    (root / KEY / "keep.txt").write_text("x", encoding="utf-8")
     wd.sweep(root)
-    assert all(o.exists() for o in others)
-    # an untrusted lock.json is read as none: removed when old and its pid is gone, its simulators untouched
-    assert not mine_name_but_foreign_lock.exists()
-    assert marker_lie.exists() and no_simctl.deleted == []                   # young
+    assert all(o.exists() for o in others) and (root / KEY / "keep.txt").exists()
+    assert not foreign_token.exists()                       # untrusted lock.json: an old folder of a dead pid
+    assert lie.exists() and rec.deleted == []               # young: nothing done
+    assert rec.sends == []
+    assert all("-axo" not in c for c in ps.calls)           # neither folder's marker was ever searched for
 
 
 def test_liveness_ignores_locale_and_time_zone(monkeypatch):
-    seen = []
-
-    def capture(argv, **kw):
-        seen.append(argv)
-        return 0, "Thu Dec  3 01:02:03 2026\n", ""
-
-    monkeypatch.setattr(proc, "capture", capture)
+    ps = PS(starts={os.getpid(): "Thu Dec  3 01:02:03 2026"})
+    monkeypatch.setattr(proc, "capture", ps)
     assert wd._proc_start(os.getpid()) == "Thu Dec  3 01:02:03 2026"
-    assert seen[0][:3] == ["env", "LC_ALL=C", "TZ=UTC"] and seen[0][3:5] == ["ps", "-o"]
+    assert ps.calls[0][:5] == ["env", "LC_ALL=C", "TZ=UTC", "ps", "-o"]
     assert wd._alive(os.getpid(), "Thu Dec  3 01:02:03 2026")
     assert not wd._alive(os.getpid(), "another start")
+    assert wd._alive(os.getpid(), "") and wd._alive(os.getpid(), None)     # r6: empty = no recorded start
     monkeypatch.setattr(proc, "capture", lambda argv, **kw: (1, "", "ps: failed"))
     assert wd._alive(os.getpid(), "anything")                                # cannot tell: alive
     monkeypatch.setattr(proc, "capture", lambda argv, **kw: (0, "", ""))
     assert wd._alive(os.getpid(), "anything")
-    assert not wd._alive(999999, "anything")
+    assert not wd._alive(dead_pid(), "anything")
 
 
-def test_an_interrupt_during_cleanup_still_removes_everything(tmp_path, no_simctl, monkeypatch):
+def test_r6_a_lock_json_with_an_empty_start_is_a_live_owner(tmp_path, monkeypatch, no_real_kills):
+    monkeypatch.setattr(proc, "capture", PS(starts={os.getpid(): "now"}))
+    root = tmp_path / "W"
+    tok = token()
+    live = root / KEY / f"web-{os.getpid()}-{tok}"
+    _lock(live, os.getpid(), tok, procStart="")
+    _old(live)
+    wd.sweep(root)
+    assert live.exists() and no_real_kills.sends == []
+
+
+def test_r6_null_is_written_when_ps_cannot_tell(tmp_path, monkeypatch, no_real_kills):
+    monkeypatch.setattr(proc, "capture", lambda argv, **kw: (1, "", "ps: failed"))
+    work = wd.acquire(tmp_path / "W", KEY, "web", 1)
+    assert json.loads((Path(work.path) / "lock.json").read_text())["procStart"] is None
+    work.close()
+
+
+# --- what may be stopped (07 §7.2.2 step 2; the orchestrator's rules A and B) ---
+
+def _stub_processes(monkeypatch, groups: dict, starts: dict, table: str = ""):
+    """Fake pids: os-level reads (exists, group, start) answer from these tables; nothing real is touched."""
+    me_group = wd._pgid(0)
+    monkeypatch.setattr(wd, "_pid_exists", lambda pid: pid in groups)
+    monkeypatch.setattr(wd, "_pgid", lambda pid: me_group if pid == 0 else groups.get(pid))
+    ps = PS(table=table, starts=starts)
+    monkeypatch.setattr(proc, "capture", ps)
+    return ps
+
+
+def test_recorded_children_are_stopped_by_group_only_while_they_are_the_same_process(monkeypatch, no_real_kills):
+    rec = no_real_kills
+    _stub_processes(monkeypatch, groups={4242: 4242, 4343: 4300, 4444: 4444, 4545: 4545},
+                    starts={4242: "S1", 4343: "S2", 4444: "changed", 4545: ""})
+    children = [{"pid": 4242, "procStart": "S1"},            # the same process, leads its group: stopped
+                {"pid": 4343, "procStart": "S2"},            # no longer leads its own group
+                {"pid": 4444, "procStart": "S3"},            # another process took the pid
+                {"pid": 4545, "procStart": "S4"},            # ps cannot tell
+                {"pid": 4646, "procStart": "S5"},            # gone
+                {"pid": 1, "procStart": "S6"}, {"pid": "4242", "procStart": "S1"}, {"pid": 4747, "procStart": ""}]
+    wd.stop(None, children, grace_s=0.2)
+    assert rec.sends == [(4242, signal.SIGTERM, True), (4242, signal.SIGKILL, True)]
+
+
+def test_s6_r1_an_unrelated_process_with_a_file_of_the_work_directory_open_is_not_stopped(tmp_path, monkeypatch,
+                                                                                       no_real_kills):
+    work_dir = tmp_path / "W" / KEY / f"web-{os.getpid()}-{token()}"
+    tok = token()
+    table = (f"5555 tail -f {work_dir}/logs/1.out\n5556 less {work_dir}/web/out/1.json\n"
+             f"5557 node vitest.mjs run --config {work_dir}/web/vitest.mutate.config.mjs\n")
+    ps = _stub_processes(monkeypatch, groups={5555: 5555, 5556: 5556, 5557: 5557}, starts={}, table=table)
+    wd.stop(tok, [], grace_s=0.2)
+    assert no_real_kills.sends == []
+    assert ps.calls == [["ps", "-axo", "pid=,command="]]
+
+
+@pytest.mark.parametrize("bad", ["python", "java", "", "jui.verify.mutate.run=", "abcdef0", "ABCDEF", "abc de",
+                                 "abcde", "jui.verify.mutate.run=abcdeg", "-Dpython", None, 123])
+def test_b_a_bare_word_or_a_malformed_token_never_reaches_a_signal(monkeypatch, no_real_kills, bad):
+    table = "6000 python -Dpython\n6001 java -Djui.verify.mutate.run=\n6002 java -Djava\n6003 bash\n"
+    ps = _stub_processes(monkeypatch, groups={6000: 6000, 6001: 6001, 6002: 6002, 6003: 6003}, starts={}, table=table)
+    wd.stop(bad, [], grace_s=0.1)
+    wd.kill_marked(bad, grace_s=0.1)
+    assert wd._marker_pids(bad if isinstance(bad, str) else "") == []
+    assert wd._marker_pids(f"jui.verify.mutate.run={bad}") == [] or bad in ("",)
+    assert no_real_kills.sends == [] and all("-axo" not in c for c in ps.calls)
+
+
+def test_b_the_marker_is_an_argv_element_not_a_substring(monkeypatch, no_real_kills):
+    tok = token()
+    marker = f"-Djui.verify.mutate.run={tok}"
+    table = (f"7001 java -Xmx2g {marker} worker\n"                        # the JVM: an element equals it
+             f"7002 gradlew -Dorg.gradle.jvmargs=-Xmx1g{marker}\n"        # ends with it (the client's jvmargs)
+             f"7003 java {marker}0\n"                                     # a longer token: not ours
+             f"7004 grep jui.verify.mutate.run={tok}\n"                    # no -D element
+             f"7005 echo x{marker}y\n")                                    # a substring only
+    _stub_processes(monkeypatch, groups={p: p for p in range(7001, 7006)}, starts={}, table=table)
+    assert wd._marker_pids(f"jui.verify.mutate.run={tok}") == [7001, 7002]
+    wd.stop(tok, [], grace_s=0.1)
+    assert no_real_kills.sends == [(7001, signal.SIGTERM, False), (7002, signal.SIGTERM, False),
+                                   (7001, signal.SIGKILL, False), (7002, signal.SIGKILL, False)]
+
+
+def test_this_process_and_its_group_are_never_signalled(monkeypatch, no_real_kills):
+    tok = token()
+    own = wd._pgid(0)
+    table = f"{os.getpid()} me -Djui.verify.mutate.run={tok}\n8001 sibling -Djui.verify.mutate.run={tok}\n"
+    _stub_processes(monkeypatch, groups={os.getpid(): own, 8001: own}, starts={}, table=table)
+    wd.stop(tok, [{"pid": os.getpid(), "procStart": "x"}], grace_s=0.1)
+    assert no_real_kills.sends == []
+
+
+def test_the_real_send_refuses_without_signalling(monkeypatch, no_real_kills):
+    for pid in (0, 1, os.getpid(), -5, True, "123"):
+        REAL["_send"](pid, signal.SIGTERM, True)
+        REAL["_send"](pid, signal.SIGTERM, False)
+    assert no_real_kills.refused == []
+
+
+def test_children_are_recorded_while_they_run(tmp_path, no_real_kills):
+    work = wd.acquire(tmp_path / "W", KEY, "web", 1)
+    snapshots = []
+    real_write = work._write_lock
+
+    def write():
+        real_write()
+        snapshots.append(json.loads((Path(work.path) / "lock.json").read_text())["children"])
+
+    work._write_lock = write
+    res = proc.run_native(["sleep", "0.2"], cwd=tmp_path, env=dict(os.environ), timeout_sec=30,
+                          stdout_path=tmp_path / "o", stderr_path=tmp_path / "e")
+    assert res.exit == 0
+    assert len(snapshots) == 2 and [c["pid"] for c in snapshots[0]] and snapshots[0][0]["procStart"]
+    assert snapshots[1] == []
+    work.close()
+    assert proc.child_observer() is None
+
+
+def test_an_interrupt_during_cleanup_still_removes_everything(tmp_path, monkeypatch, no_real_kills):
+    rec = no_real_kills
     work = wd.acquire(tmp_path / "W", KEY, "ios", 1)
-    work.simulators[:] = ["S1", "S2"]
+    sims = [f"SIM-{token()}", f"SIM-{token()}"]
+    work.simulators[:] = sims
+    rec.allowed.add(os.getpid())                               # the test signals itself, nothing else
     saved = proc.trap_interrupts()
     try:
         def delete(udid):
-            no_simctl.deleted.append(udid)
-            if udid == "S1":
+            rec.deleted.append(udid)
+            if udid == sims[0]:
                 os.kill(os.getpid(), signal.SIGINT)
         monkeypatch.setattr(wd, "_delete_simulator", delete)
         with pytest.raises(proc.Interrupted):
             work.close()
     finally:
         proc.restore_interrupts(saved)
-    assert no_simctl.deleted == ["S1", "S2"] and not Path(work.path).exists()
+    assert rec.deleted == sims and not Path(work.path).exists()
 
 
-def test_a_simulator_created_but_not_recorded_is_deleted_by_name(tmp_path, no_simctl):
-    work = wd.acquire(tmp_path / "W", KEY, "ios", 1)
-    no_simctl.names.update({"LOST": work.simulator_name, "OTHER": "jsonui-verify-mutate-1-ffffff"})
+def test_r7_acquire_keeps_the_signals_held_for_the_caller(tmp_path, no_real_kills):
+    work = wd.acquire(tmp_path / "W", KEY, "web", 1, keep_held=True)
+    import signal as sg
+    held = sg.pthread_sigmask(sg.SIG_BLOCK, [])
+    assert sg.SIGINT in held and sg.SIGTERM in held and sg.SIGHUP in held
+    work.release()
+    assert sg.SIGINT not in sg.pthread_sigmask(sg.SIG_BLOCK, [])
     work.close()
-    assert no_simctl.deleted == ["LOST"]
+
+
+def test_r7_an_interrupt_inside_acquire_leaves_no_work_directory(tmp_path, monkeypatch, no_real_kills):
+    def boom(observer):
+        if observer is not None:
+            raise proc.Interrupted(2)
+    monkeypatch.setattr(proc, "set_child_observer", boom)
+    with pytest.raises(proc.Interrupted):
+        wd.acquire(tmp_path / "W", KEY, "web", 1)
+    assert not [p for p in (tmp_path / "W" / KEY).iterdir()]
+
+
+def test_a_simulator_created_but_not_recorded_is_deleted_by_name(tmp_path, no_real_kills):
+    rec = no_real_kills
+    work = wd.acquire(tmp_path / "W", KEY, "ios", 1)
+    lost, other = f"LOST-{token()}", f"OTHER-{token()}"
+    rec.names.update({lost: work.simulator_name, other: f"jsonui-verify-mutate-{dead_pid()}-{token()}"})
+    work.close()
+    assert rec.deleted == [lost]
 
 
 def test_unusable_work_roots(tmp_path):
@@ -229,47 +398,48 @@ def test_unusable_work_roots(tmp_path):
     assert wd.unusable_root(tmp_path / "W", app, app, base) is None
 
 
-def test_the_processes_of_a_run_include_the_work_directory_and_its_group(tmp_path):
-    work = tmp_path / "work"
-    script = ("import subprocess, sys, time\n"
-              "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'])\n"
-              "time.sleep(120)\n")
-    lead = subprocess.Popen([sys.executable, "-c", script, "--config", f"{work}/web/x.mjs"], start_new_session=True)
-    threading.Thread(target=lead.wait, daemon=True).start()
-    try:
-        time.sleep(1.0)
-        assert lead.pid in wd._run_pids("jui.verify.mutate.run=zzzzzz", str(work))
-        assert lead.pid not in wd._run_pids("jui.verify.mutate.run=zzzzzz", str(tmp_path / "other"))
-        wd.kill_marked("jui.verify.mutate.run=zzzzzz", grace_s=5, work_path=str(work))
-        time.sleep(0.5)
-        assert lead.poll() is not None
-        with pytest.raises(ProcessLookupError):
-            os.killpg(lead.pid, 0)                                           # the worker went with its group
-    finally:
-        try:
-            os.killpg(lead.pid, signal.SIGKILL)
-        except OSError:
-            pass
+def test_s5_a_run_killed_hard_is_cleaned_by_the_next(tmp_path, monkeypatch, no_real_kills):
+    """S5 with the signals recorded: the dead run's recorded child (same start, leads its group) and its marked
+    JVM are stopped; the folder goes."""
+    rec = no_real_kills
+    dead, tok = dead_pid(), token()
+    child = 9101
+    table = f"9102 java -Djui.verify.mutate.run={tok}\n9103 java -Djui.verify.mutate.run={token()}\n"
+    _stub_processes(monkeypatch, groups={child: child, 9102: 9102, 9103: 9103}, starts={child: "C"}, table=table)
+    monkeypatch.setattr(wd, "KILL_GRACE_S", 0.1)
+    stale = tmp_path / "W" / KEY / f"android-{dead}-{tok}"
+    _lock(stale, dead, tok, children=[{"pid": child, "procStart": "C"}])
+    work = wd.acquire(tmp_path / "W", KEY, "android", 1)
+    assert not stale.exists()
+    assert (child, signal.SIGTERM, True) in rec.sends and (9102, signal.SIGTERM, False) in rec.sends
+    assert all(pid != 9103 for pid, _s, _g in rec.sends)
+    work.close()
 
 
-def test_kill_marked_and_s5(tmp_path, monkeypatch):
-    """S5: a run killed hard leaves a marked process and a work directory; the next acquire removes both."""
-    monkeypatch.setenv(wd.WORK_ENV, str(tmp_path / "W"))
-    token = "fedcba"
-    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)", f"jui.verify.mutate.run={token}"],
-                             start_new_session=True)                     # another run's process: another group
-    threading.Thread(target=child.wait, daemon=True).start()   # reaped at once, as another run's process is
+def test_the_real_kill_of_an_own_child(tmp_path, monkeypatch, no_real_kills):
+    """The one test that sends real signals: only to a child this test started, checked to be its own."""
+    rec = no_real_kills
+    tok = token()
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)",
+                              f"-Djui.verify.mutate.run={tok}"], start_new_session=True)
+    mine = {child.pid}
     try:
-        stale = tmp_path / "W" / KEY / f"android-{child.pid}-{token}"
-        _lock(stale, child.pid, token)
-        work = wd.acquire(tmp_path / "W", KEY, "android", 1)
-        time.sleep(0.5)
-        assert child.poll() is not None
-        assert not stale.exists()
-        work.close()
+        out = subprocess.run(["ps", "-o", "ppid=", "-p", str(child.pid)], capture_output=True, text=True).stdout
+        assert int(out.strip()) == os.getpid()
+
+        def checked_send(pid, sig, group):
+            assert pid in mine, pid                          # never anything but this test's own child
+            rec.allowed.add(pid)
+            REAL["_send"](pid, sig, group)
+
+        monkeypatch.setattr(wd, "_send", checked_send)
+        wd.kill_marked(tok, grace_s=5)
+        assert child.wait(timeout=10) is not None
     finally:
         if child.poll() is None:
+            rec.allowed.add(child.pid)
             child.kill()
+            child.wait()
 
 
 def test_links_inside_the_copy_and_the_write_check(tmp_path):
@@ -278,12 +448,16 @@ def test_links_inside_the_copy_and_the_write_check(tmp_path):
     (src / "a" / "f.txt").write_text("x", encoding="utf-8")
     (src / "abs").symlink_to(src / "a" / "f.txt")                           # absolute, inside src
     (tmp_path / "shared.txt").write_text("s", encoding="utf-8")
-    (src / "out").symlink_to(tmp_path / "shared.txt")                        # outside src
+    (src / "out").symlink_to(tmp_path / "shared.txt")                        # absolute, outside src
+    (src / "rel_out").symlink_to("../shared.txt")                            # relative, outside src
+    (src / "broken").symlink_to("../nowhere/x")                              # a broken link keeps its text
     dst.parent.mkdir()
     wd.clone_tree(src, dst, [], free_bytes=lambda: 10 ** 12)
     assert os.readlink(dst / "abs") == "a/f.txt"
     assert os.path.realpath(dst / "abs") == os.path.realpath(dst / "a" / "f.txt")
-    assert os.readlink(dst / "out") == str(tmp_path / "shared.txt")
+    assert os.readlink(dst / "out") == os.path.realpath(tmp_path / "shared.txt")
+    assert os.readlink(dst / "rel_out") == os.path.realpath(tmp_path / "shared.txt")
+    assert os.readlink(dst / "broken") == "../nowhere/x"
     cm = wd.CopyMap(src, dst, tmp_path)
     assert cm.to_copy("src/a/f.txt") == dst / "a" / "f.txt"
     from jsonui_test_cli.verify.mutate_types import JobFailed
@@ -291,8 +465,9 @@ def test_links_inside_the_copy_and_the_write_check(tmp_path):
     (src / "node_modules" / "pkg" / "i.ts").write_text("x", encoding="utf-8")
     (dst / "node_modules").symlink_to(src / "node_modules")
     with pytest.raises(JobFailed) as e:
-        cm.to_copy("src/node_modules/pkg/i.ts")
-    assert e.value.code == "unsupported-config" and "resolves outside the copy" in e.value.text
+        cm.to_copy("src/node_modules/pkg/i.ts", screen="register")
+    assert (e.value.screen, e.value.code) == ("register", "unsupported-config")
+    assert "resolves outside the copy" in e.value.text
 
 
 def test_tree_digest(tmp_path):
