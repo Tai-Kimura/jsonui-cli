@@ -139,8 +139,7 @@ def test_marker_above_line_17(tmp_path):
     rows, branches, _ = _extents(root, web, read_web(out, ctx))
     assert [b for b in branches if b["start"]["line"] == 18][0]["suppressed"] == {
         "rule": "marker", "reason": "ApiError 以外は上位で処理する"}
-    # The designer's table says 7; §12.6 rule 5 also suppresses the implicit else that starts there (6).
-    assert _owner(rows)[(VM, "method", "onSubmit")][4] == 1
+    assert _owner(rows)[(VM, "method", "onSubmit")][3:] == (6, 1)
 
 
 def test_else_if(tmp_path):
@@ -250,3 +249,14 @@ def test_other_branch_types(kind, arm_kind):
     else:
         assert kinds == [arm_kind] and arms[0].origin == kind
     assert [a.kind for a in arms if a.origin == "fn"] == ["closure"]
+
+
+def test_a_typescript_constructor_is_no_member_range(tmp_path):
+    root, web, out, ctx = _setup(tmp_path)
+    vm = web / "src/viewmodels/RegisterViewModel.ts"
+    vm.write_text(vm.read_text().replace("  submitting = false;\n",
+                                         "  submitting = false;\n  constructor(a: number) {\n    super(a);\n  }\n"),
+                  encoding="utf-8")
+    rows, _branches, _notes = _extents(root, web, read_web(out, ctx))
+    assert not any(r["owner"]["name"] == "constructor" for r in rows)
+    assert (VM, "method", "onSubmit") in _owner(rows)

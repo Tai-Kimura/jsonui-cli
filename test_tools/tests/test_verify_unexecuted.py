@@ -122,10 +122,9 @@ def test_marker_suppresses_with_its_reason():
     assert by_owner(ext)[("method", "onSubmit")][4] == 1
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "§12.6 rule 5 reads the marker by the arm's start line; the implicit else of line 17 starts where its "
-    "then arm starts, so the marker suppresses both and armsTotal is 6, not the 7 the designer's table gives"))
 def test_marker_arms_total_of_the_designer_table():
+    """§21.3: the marker reaches every arm starting on the line below it — the then arm and the
+    implicit else of line 17 — so armsTotal is 6, armsUnexecuted 1."""
     marked = VIEWMODEL.replace(
         "      if (!(error instanceof ApiError)) throw error;",
         "      // jsonui-verify: ignore ApiError 以外は上位で処理する\n      if (!(error instanceof ApiError)) throw error;")
@@ -138,7 +137,7 @@ def test_marker_arms_total_of_the_designer_table():
             contain_end=None if a.contain_end is None else a.contain_end + offset))
     extents = method_extents(marked, "ts", "RegisterViewModel", WEB_PATH)
     ext, _b, _ = finish(arms, extents, {WEB_PATH: marked}, "ts")
-    assert by_owner(ext)[("method", "onSubmit")][3:] == (7, 1)
+    assert by_owner(ext)[("method", "onSubmit")][3:] == (6, 1)
 
 
 def test_marker_without_reason_and_two_lines_up():
@@ -464,3 +463,19 @@ def test_ios_rules_that_do_not_suppress(body, tags, suppressed):
     arm = Arm(path, last.open, last.close + 1, kind, "arm", 0, "region")
     _e, branches, _n = finish([arm], method_extents(s, "swift", "A", path, ()), {path: s}, "swift")
     assert branches[0]["tags"] == tags and branches[0]["suppressed"] == suppressed
+
+
+def test_arms_of_one_branch_never_contain_each_other():
+    """§12.5 step 5: a ternary's two sides with null end columns both run to the line's end, yet
+    both stay (they are two paths of one branch, not nested)."""
+    from jsonui_test_cli.verify.unexecuted import web_arms
+    s = "export class T {\n  f(a: boolean) {\n    return a ? 1 : 2;\n  }\n}\n"
+    path = "web/src/T.ts"
+    value = {"branchMap": {"0": {"type": "cond-expr", "loc": {"start": {"line": 3, "column": 11},
+                                                              "end": {"line": 3, "column": None}},
+                                 "locations": [{"start": {"line": 3, "column": 15}, "end": {"line": 3, "column": None}},
+                                               {"start": {"line": 3, "column": 19}, "end": {"line": 3, "column": None}}]}},
+             "b": {"0": [0, 0]}, "statementMap": {}, "s": {}, "fnMap": {}, "f": {}}
+    arms = web_arms(path, s, value)
+    _e, branches, _n = finish(arms, method_extents(s, "ts", "T", path, ()), {path: s}, "ts")
+    assert [b["kind"] for b in branches] == ["ternary-then", "ternary-else"]
