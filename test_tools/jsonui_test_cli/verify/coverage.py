@@ -222,17 +222,23 @@ def read_ios(derived_data: Path, out: Path, ctx: CoverageContext, *, timeout_sec
     if not profiles:
         return unmeasured("xcodebuild wrote no Coverage.profdata")
     prof, arch = str(profiles[-1]), _platform.machine()
-    kept = [b for b in ios_binaries(derived_data)
-            if proc.capture(["xcrun", "llvm-cov", "export", "-summary-only", "-format=text", "-instr-profile", prof,
-                             "-arch", arch, str(b)])[0] == 0]
+    try:
+        kept = [b for b in ios_binaries(derived_data)
+                if proc.capture(["xcrun", "llvm-cov", "export", "-summary-only", "-format=text", "-instr-profile", prof,
+                                 "-arch", arch, str(b)], timeout_sec=timeout_sec)[0] == 0]
+    except OSError as e:
+        return unmeasured(f"cannot start xcrun: {e.strerror or e}")
     if not kept:
         return unmeasured("no built binary carries coverage data for the profile")
     argv = ["xcrun", "llvm-cov", "export", "-format=text", "-instr-profile", prof, "-arch", arch, str(kept[0])]
     for b in kept[1:]:
         argv += ["-object", str(b), "-arch", arch]
     out = Path(out)
-    res = proc.run_native(argv, cwd=out, env=proc.child_env(), timeout_sec=timeout_sec,
-                          stdout_path=out / "coverage.json", stderr_path=out / "coverage.stderr")
+    try:
+        res = proc.run_native(argv, cwd=out, env=proc.child_env(), timeout_sec=timeout_sec,
+                              stdout_path=out / "coverage.json", stderr_path=out / "coverage.stderr")
+    except OSError as e:
+        return unmeasured(f"cannot start xcrun: {e.strerror or e}")
     err = (out / "coverage.stderr").read_text(encoding="utf-8", errors="replace") if (out / "coverage.stderr").exists() else ""
     bad = next((line for line in err.splitlines() if "mismatched data" in line), None)
     if res.exit != 0 or bad:

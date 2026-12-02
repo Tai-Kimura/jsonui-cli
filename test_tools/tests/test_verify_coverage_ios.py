@@ -166,6 +166,7 @@ def _session(monkeypatch, tmp_path, listed, destination):
             return 0, listed, ""
         return 0, "", ""
     monkeypatch.setattr(proc, "capture", capture)
+    monkeypatch.setattr(runners, "which", lambda name: "/usr/bin/" + name)
     monkeypatch.delenv(runners.UDID_ENV, raising=False)
     runner = runners.IosRunner()
     cfg = SimpleNamespace(raw={"destination": destination})
@@ -209,9 +210,66 @@ def test_the_packages_are_kept_in_one_place(tmp_path, monkeypatch):
     i = argv.index("-derivedDataPath")
     assert argv[i:i + 4] == ["-derivedDataPath", "/d", "-clonedSourcePackagesDirPath", "/p"]
     assert "-clonedSourcePackagesDirPath" not in runners.ios_argv(cfg, "U1", [], Path("/d"), Path("/o"), False)
-    cfg.raw["clonedPackagesDir"] = "../pkgs"
-    assert runners.ios_packages_dir(SimpleNamespace(cfg=cfg, app_dir=tmp_path)) == tmp_path / "ios" / "../pkgs"
+    cfg.raw["clonedPackagesDir"] = "~/Library/Caches/pkgs"
+    assert runners.ios_packages_dir(SimpleNamespace(cfg=cfg, app_dir=tmp_path)) == Path.home() / "Library/Caches/pkgs"
+    cfg.raw["clonedPackagesDir"] = str(tmp_path / "abs")
+    assert runners.ios_packages_dir(SimpleNamespace(cfg=cfg, app_dir=tmp_path)) == tmp_path / "abs"
     del cfg.raw["clonedPackagesDir"]
     from jsonui_test_cli.verify import record
     monkeypatch.setattr(record, "locate_store", lambda app: SimpleNamespace(dir=tmp_path / "base" / "k1"))
     assert runners.ios_packages_dir(SimpleNamespace(cfg=cfg, app_dir=tmp_path)) == tmp_path / "base" / "k1" / "_ios-packages"
+
+
+# --- the review's N2-N4: nothing left booted, no exception for a missing tool ---
+
+import signal  # noqa: E402
+
+
+def test_no_xcode_is_cannot_start_before_any_xcrun(monkeypatch, tmp_path):
+    runner, cfg, calls = _session(monkeypatch, tmp_path, _devices(("U1", "fixture", "Shutdown")), {"name": "fixture"})
+    monkeypatch.setattr(runners, "which", lambda name: None)
+    with pytest.raises(runners.PlatformCannotStart, match="xcodebuild is not on PATH"):
+        with runner.session(tmp_path, cfg, tmp_path / "run", 1):
+            pass
+    assert calls == []
+
+
+def test_a_tool_that_cannot_start_is_cannot_start(monkeypatch, tmp_path):
+    runner, cfg, _calls = _session(monkeypatch, tmp_path, "", {"name": "fixture"})
+    monkeypatch.setattr(runners, "which", lambda name: "/usr/bin/" + name)
+
+    def broken(argv, **kw):
+        raise FileNotFoundError(2, "No such file or directory")
+    monkeypatch.setattr(proc, "capture", broken)
+    with pytest.raises(runners.PlatformCannotStart, match="cannot start xcrun: No such file or directory"):
+        with runner.session(tmp_path, cfg, tmp_path / "run", 1):
+            pass
+
+
+@pytest.mark.parametrize("boot", ["fails", "interrupted"])
+def test_a_boot_that_fails_or_is_interrupted_is_shut_down(monkeypatch, tmp_path, boot):
+    calls, handlers = [], []
+
+    def capture(argv, **kw):
+        calls.append(argv)
+        if argv[:4] == ["xcrun", "simctl", "list", "devices"]:
+            return 0, _devices(("U1", "fixture", "Shutdown")), ""
+        if argv[:3] == ["xcrun", "simctl", "bootstatus"]:
+            if boot == "interrupted":
+                raise KeyboardInterrupt
+            return 1, "", "Unable to boot device\n"
+        if argv[:3] == ["xcrun", "simctl", "shutdown"]:
+            handlers.append(signal.getsignal(signal.SIGINT))
+        return 0, "", ""
+    monkeypatch.setattr(proc, "capture", capture)
+    monkeypatch.setattr(runners, "which", lambda name: "/usr/bin/" + name)
+    monkeypatch.delenv(runners.UDID_ENV, raising=False)
+    runner = runners.IosRunner()
+    cfg = SimpleNamespace(raw={"destination": {"name": "fixture"}})
+    before = signal.getsignal(signal.SIGINT)
+    with pytest.raises(runners.PlatformCannotStart if boot == "fails" else KeyboardInterrupt):
+        with runner.session(tmp_path, cfg, tmp_path / "run", 1):
+            pass
+    assert ["xcrun", "simctl", "shutdown", "U1"] in calls
+    assert handlers == [signal.SIG_IGN]                 # a second Ctrl-C cannot skip the shutdown
+    assert signal.getsignal(signal.SIGINT) == before   # and the handler is back afterwards

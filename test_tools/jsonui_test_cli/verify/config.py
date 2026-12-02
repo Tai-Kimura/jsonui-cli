@@ -304,6 +304,10 @@ def load(app_dir: Path, platform: str) -> PlatformConfig:
     if p == "ios":
         if "project" in entry and "workspace" in entry:
             raise VerifyConfigError("test.verify.ios.project: give project or workspace, not both")
+        cloned = entry.get("clonedPackagesDir")
+        if cloned is not None and not (cloned.startswith("/") or cloned == "~" or cloned.startswith("~/")):
+            # a relative value would put xcodebuild's package copies inside the project (06 §3.1)
+            raise VerifyConfigError("test.verify.ios.clonedPackagesDir: expected an absolute path or a path starting with ~")
         dest = entry["destination"]
         keys = [k for k in dest if not k.startswith("_")]
         if len(keys) != 1 or keys[0] not in ("udid", "name") or not _type_ok("str", dest[keys[0]]):
