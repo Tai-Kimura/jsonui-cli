@@ -9,7 +9,9 @@ check_inputs, Workdir.kill_marked). The real Gradle run is the chapter's trial A
 from __future__ import annotations
 
 import io
+import json
 import os
+import re
 import secrets
 import shutil
 import sys
@@ -25,6 +27,9 @@ from jsonui_test_cli.verify.mutate_types import CompileError, Job, JobFailed, Te
 
 # --- pure parts ---
 
+TOKEN = secrets.token_hex(3)   # random per run (07 15.4)
+
+
 @pytest.mark.parametrize("props,expected", [
     ("", "-Xmx2g -Djui.verify.mutate.run=a1b2c3"),
     ("org.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8\n",
@@ -34,7 +39,7 @@ from jsonui_test_cli.verify.mutate_types import CompileError, Job, JobFailed, Te
      "-XX:+UseParallelGC -Xmx1g -Djui.verify.mutate.run=a1b2c3"),
 ])
 def test_the_jvm_arguments(props, expected):
-    assert ea.jvm_args(props, "a1b2c3") == expected
+    assert ea.jvm_args(props, TOKEN) == expected.replace("a1b2c3", TOKEN)
 
 
 def test_the_common_gradle_arguments():
@@ -182,6 +187,21 @@ class FakeWorkdir:
 
     def kill_marked(self):
         self.killed += 1
+
+    def delete_simulator(self, udid):
+        """workdir.Workdir.delete_simulator's stand-in: only ever the stand-in xcrun (the test's PATH), by the checked
+        UDID or, without one, by this run's name."""
+        from jsonui_test_cli.verify import proc
+        if udid is None:
+            code, out, _ = proc.capture(["xcrun", "simctl", "list", "devices", "-j"])
+            listed = json.loads(out or "{}") if code == 0 else {}
+            udid = next((d["udid"] for g in (listed.get("devices") or {}).values() for d in g
+                         if d.get("name") == self.simulator_name), None)
+        if udid is None or not re.fullmatch(r"[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}", udid):
+            return False
+        proc.capture(["xcrun", "simctl", "shutdown", udid])
+        proc.capture(["xcrun", "simctl", "delete", udid])
+        return True
 
 
 class FakeCopyMap:
@@ -488,3 +508,18 @@ def test_an_absolute_value_through_a_system_link_is_accepted(tmp_path):
     e = engine(w, lambda job, dropped: {SRC: "class A\n"})
     e.prepare([w.job])
     assert e.results == w.work.path / "clone" / "android" / "app" / "build" / "test-results"
+
+
+def test_a_shared_file_out_of_the_copy_fails_every_pair_that_rendered_it(tmp_path):
+    """The review's small item: two pairs render the same switched file; both are named in one failure."""
+    w = make_world(tmp_path)
+    outside = tmp_path / "shared" / "A.kt"
+    outside.parent.mkdir()
+    outside.write_text("class A\n", encoding="utf-8")
+    src = w.app / SRC
+    src.unlink()
+    src.symlink_to(outside)
+    other = Job("login", "android", w.job.cfg, {}, {"inputs": {"files": []}}, rows=[])
+    with pytest.raises(JobFailed) as e:
+        engine(w, lambda job, dropped: {SRC: "class A\n"}).prepare([w.job, other])
+    assert e.value.code == "unsupported-config" and e.value.screens == ("register", "login")

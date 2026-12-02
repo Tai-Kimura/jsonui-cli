@@ -310,6 +310,9 @@ class AndroidEngine:
             raise JobFailed(None, getattr(e, "code", "clone-failed"), str(e)) from e
         self.copy_map = self.wd.CopyMap(clone_root, clone, Path(self.store.repo_root))
         self.cwd = clone / cwd_rel
+        if not _under(real_existing(str(self.cwd)), os.path.realpath(clone)):   # a directory on the way links out
+            raise JobFailed(None, "unsupported-config", f"{cfg.cwd} resolves outside the copy "
+                                                        f"({real_existing(str(self.cwd))}) — it is reached through a link")
         gradlew = self.cwd / "gradlew"
         if not (gradlew.is_file() and os.access(gradlew, os.X_OK)):
             raise JobFailed(None, "tool-missing", f"gradlew not found in {cfg.cwd}")
@@ -366,9 +369,10 @@ class AndroidEngine:
                                                       f"3 passes: {e.path}:{e.line}: {e.msg}")
             self.dropped = nxt
 
-    def _in_copy(self, rec: str, screen: str) -> Path:
+    def _in_copy(self, rec: str, screen: str | tuple[str, ...]) -> Path:
         """The copy's file of record path rec, checked to stay inside the copy (07 §7.2.3, §7.2.4). A path that
-        leaves it fails that pair only (screen), not every pair of the platform."""
+        leaves it fails the pairs it belongs to only (screen, or every screen that rendered it), not every pair."""
+        screens = (screen,) if isinstance(screen, str) else tuple(screen)
         try:
             target = self.copy_map.to_copy(rec)
             if target is None:
@@ -377,20 +381,21 @@ class AndroidEngine:
             return checked_target(Path(target), self.copy_map.clone, rec)
         except JobFailed as e:
             if e.screen is None:
-                raise JobFailed(screen, e.code, e.text) from None
+                raise JobFailed(screens[0], e.code, e.text, screens=screens) from None
             raise
 
     def _write_switched(self) -> None:
         texts: dict[str, str] = {}
-        owner: dict[str, str] = {}
+        owner: dict[str, list[str]] = {}
         for job in self.jobs:
             for path, text in (self.render(job, self.dropped) or {}).items():
                 if path in texts and texts[path] != text:
                     raise JobFailed(None, "build-failed", f"{path} was rendered twice with different text")
                 texts[path] = text
-                owner.setdefault(path, job.screen)
+                if job.screen not in owner.setdefault(path, []):
+                    owner[path].append(job.screen)
         for path, text in texts.items():
-            self._in_copy(path, owner[path]).write_text(text, encoding="utf-8")
+            self._in_copy(path, tuple(owner[path])).write_text(text, encoding="utf-8")
         self.switched = texts
 
     def _mark_tests(self) -> None:
@@ -404,7 +409,7 @@ class AndroidEngine:
                     continue
                 target = self._in_copy(t.file, job.screen)
                 text = target.read_text(encoding="utf-8")
-                marked, got = ms.mark_generated_tests(text, "kotlin")
+                marked, got = ms.mark_generated_tests(text, "kotlin", t.file)
                 target.write_text(marked, encoding="utf-8")
                 self.marked |= got
                 done.add(t.file)
@@ -424,7 +429,7 @@ class AndroidEngine:
                         continue
                     target = self._in_copy(rec, job.screen)
                     text = target.read_text(encoding="utf-8")
-                    marked, got = ms.mark_unit_tests(text, "kotlin")
+                    marked, got = ms.mark_unit_tests(text, "kotlin", rec)
                     target.write_text(marked, encoding="utf-8")
                     self.marked |= got
                     done.add(rec)
