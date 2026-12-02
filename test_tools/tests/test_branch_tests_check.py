@@ -1029,3 +1029,47 @@ def test_the_generate_path_folds_at_more_than_one_screen(project, monkeypatch,
     assert len(named) == 2, named
     assert any("checkout.ts" in l for l in named)
     assert any("cart.ts" in l for l in named)
+
+
+# --------------------------------------------------------------------- #
+# test.verify.<platform> stands in for the flags (06 §3.4)
+# --------------------------------------------------------------------- #
+
+def _with_verify(root: Path, verify: dict) -> None:
+    config = json.loads((root / "jui.config.json").read_text())
+    config["test"] = {"verify": verify}
+    _write(root / "jui.config.json", config)
+
+
+def test_the_config_replaces_the_flags(project, monkeypatch, capsys):
+    _with_verify(project, {"android": {"generatedDir": "gen/kt", "harnessDir": "gen/kt",
+                                       "package": "com.example.bt", "task": ":app:testDebugUnitTest"}})
+    assert _cli(project, "--platform", "android", monkeypatch=monkeypatch) == 0
+    assert (project / "gen/kt/com/example/bt/CheckoutBranchesTest.kt").is_file()
+    assert _cli(project, "--platform", "android", "--check", monkeypatch=monkeypatch) == 0
+    _with_verify(project, {"ios": {"generatedDir": "gen/swift", "module": "App"}})
+    assert _cli(project, "--platform", "ios", monkeypatch=monkeypatch) == 0
+    assert (project / "gen/swift/CheckoutBranchesTest.swift").is_file()
+    assert _cli(project, "--platform", "ios", "--check", monkeypatch=monkeypatch) == 0
+    capsys.readouterr()
+
+
+def test_the_flags_win_over_the_config(project, monkeypatch, capsys):
+    _with_verify(project, {"web": {"generatedDir": "elsewhere"}})
+    assert _cli(project, "--out-dir", "tests/unit/generated", monkeypatch=monkeypatch) == 0
+    assert (project / "tests/unit/generated/checkout.branches.test.ts").is_file()
+    assert not (project / "elsewhere").exists()
+    assert _cli(project, monkeypatch=monkeypatch) == 0
+    assert (project / "elsewhere/checkout.branches.test.ts").is_file()
+    capsys.readouterr()
+
+
+def test_without_test_verify_nothing_changes(project, monkeypatch, capsys):
+    assert _cli(project, "--platform", "android", "--package", "com.example.bt", monkeypatch=monkeypatch) == 0
+    assert (project / "app/src/test/java/com/example/bt/CheckoutBranchesTest.kt").is_file()
+    assert _cli(project, "--platform", "ios", "--module", "App", monkeypatch=monkeypatch) == 0
+    assert (project / "Tests/Generated/CheckoutBranchesTest.swift").is_file()
+    # The former default spelled out still means "not given" off web.
+    assert _cli(project, "--platform", "ios", "--module", "App", "--out-dir", "tests/unit/generated",
+                "--check", monkeypatch=monkeypatch) == 0
+    capsys.readouterr()

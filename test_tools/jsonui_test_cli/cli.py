@@ -1853,6 +1853,33 @@ def cmd_contracts_coverage(args):
     return report.exit
 
 
+def cmd_verify_run(args):
+    """Handle 'verify run' — run the generated tests natively and record them."""
+    from .verify.run import run_verify, format_text, to_json
+    summary = run_verify(Path.cwd(), screens=args.screens, platforms=args.platform,
+                         coverage=not args.no_coverage, timeout=args.timeout,
+                         lock_wait=args.lock_wait, keep_temp=args.keep_temp,
+                         progress=None if args.as_json else print)
+    if args.as_json:
+        print(json.dumps(to_json(summary), indent=2, ensure_ascii=False))
+    else:
+        for line in format_text(summary):
+            print(line)
+    return summary.exit
+
+
+def cmd_verify_status(args):
+    """Handle 'verify status' — the records against the current tree."""
+    from .verify.status import read_status, format_text, to_json
+    status = read_status(Path.cwd(), screens=args.screens, platforms=args.platform)
+    if args.as_json:
+        print(json.dumps(to_json(status), indent=2, ensure_ascii=False))
+    else:
+        for line in format_text(status):
+            print(line)
+    return status.exit
+
+
 def cmd_generate_unit_stubs(args):
     """Handle 'generate unit-stubs' — declared-vs-implemented case sets."""
     from pathlib import Path as _Path
@@ -2133,9 +2160,11 @@ def _live_branch_screens():
 
 def _orphans(args, live, *, only=None, retire=False):
     from .branch_tests import orphaned_screen_tests
+    from .verify.config import branch_layout
     out_dir, harness_dir = _branch_dirs(args)
+    package = args.package or branch_layout(Path.cwd(), args.platform).package
     return orphaned_screen_tests(
-        Path.cwd(), out_dir, harness_dir, args.platform, args.package, live,
+        Path.cwd(), out_dir, harness_dir, args.platform, package, live,
         only=only, retire=retire)
 
 
@@ -2228,30 +2257,24 @@ def _print_branch_toolchain(count: int, skipped: int = 0) -> None:
 
 
 def _branch_dirs(args):
-    """`(out_dir, harness_dir)` for this run, defaults remapped per platform.
+    """`(out_dir, harness_dir)` for this run: the flag, then
+    `test.verify.<platform>` in jui.config.json, then the per-platform default.
 
     One definition, because the check summary needs the same answer to find
     the leftovers of the old layout — and a second copy of a per-platform
     default is a second copy that goes stale on the platform nobody is
-    looking at.
+    looking at. The defaults live in verify/config.py (`branch_layout`).
     """
-    out_dir = args.out_dir
-    harness_dir = args.harness_dir
-    if args.platform == "android":
-        # Kotlin sources live under the JVM test source root by default.
+    from .verify.config import branch_layout
+    layout = branch_layout(Path.cwd(), args.platform)
+    out_dir, harness_dir = args.out_dir, args.harness_dir
+    if args.platform != "web":
+        # The former default spelled out is "not given", as it always was.
         if out_dir == "tests/unit/generated":
-            out_dir = "app/src/test/java"
+            out_dir = None
         if harness_dir == "tests/unit/branch-harness":
-            harness_dir = "app/src/test/java"
-    elif args.platform == "ios":
-        # Swift sources default to a Tests/ folder; with Xcode's
-        # file-system-synchronized groups, point --out-dir at the unit
-        # test target's folder instead.
-        if out_dir == "tests/unit/generated":
-            out_dir = "Tests/Generated"
-        if harness_dir == "tests/unit/branch-harness":
-            harness_dir = "Tests/Generated"
-    return out_dir, harness_dir
+            harness_dir = None
+    return out_dir or layout.generated_dir, harness_dir or layout.harness_dir
 
 
 def _generate_one_branch_test(args, screen: str, app_rules=None):
@@ -2267,6 +2290,8 @@ def _generate_one_branch_test(args, screen: str, app_rules=None):
         # scenario rather than the directory that was searched.
         mock_config, _ = _load_mock_config(None)
         mocks_dir = args.mocks_dir or mock_config.get("mockDir") or "tests/mocks"
+        from .verify.config import branch_layout
+        layout = branch_layout(Path.cwd(), args.platform)
         report = generate_branch_tests(
             screen,
             project_root=Path.cwd(),
@@ -2275,14 +2300,14 @@ def _generate_one_branch_test(args, screen: str, app_rules=None):
             harness_dir=harness_dir,
             mocks_dir=mocks_dir,
             platform=args.platform,
-            package=args.package,
-            module=args.module,
+            package=args.package or layout.package,
+            module=args.module or layout.module,
             check=getattr(args, "check", False),
             # The same `platforms` the rest of this tool reads, from the
             # config the run was pointed at: a platform outside
             # config ∩ metadata.platforms generates nothing for the screen.
             config_platforms=_project_platforms(None),
-            condition_controls=getattr(args, "condition_controls", False),
+            condition_controls=getattr(args, "condition_controls", False) or layout.condition_controls,
             app_rules=app_rules,
         )
     except BranchTestGenerationError as e:
@@ -3500,11 +3525,11 @@ def main():
         help="Explicit spec file path (overrides spec_directory resolution)"
     )
     gen_branch_parser.add_argument(
-        "--out-dir", default="tests/unit/generated",
+        "--out-dir", default=None,
         help="Output directory for @generated test + runtime files"
     )
     gen_branch_parser.add_argument(
-        "--harness-dir", default="tests/unit/branch-harness",
+        "--harness-dir", default=None,
         help="Consumer-owned harness directory (skeleton emitted only if absent)"
     )
     gen_branch_parser.add_argument(
@@ -3753,6 +3778,43 @@ def main():
     coverage_parser.add_argument("--json", dest="as_json", action="store_true",
                                  help="Machine-readable output")
 
+    verify_parser = subparsers.add_parser(
+        "verify",
+        help="Run the generated branch tests and unit-contract tests natively and "
+             "record what ran against which inputs; report the records")
+    verify_subparsers = verify_parser.add_subparsers(dest="verify_action", help="Verify action")
+
+    verify_run_parser = verify_subparsers.add_parser(
+        "run",
+        help="Run one screen's tests per platform with coverage and write "
+             "<screen>.<platform>.run.json. Exit 0 pass / 1 failed / 2 cannot start / "
+             "3 unmeasured, per screen and platform, composed 2 > 1 > 3 > 0")
+    verify_run_parser.add_argument("screens", nargs="*", metavar="SCREEN",
+                                   help="Screen ids, or _app (default: every screen that declares "
+                                        "branchContracts or unitContracts, and _app)")
+    verify_run_parser.add_argument("--platform", action="append", choices=["web", "android", "ios"],
+                                   help="Platform(s) to run (default: jui.config.json platforms)")
+    verify_run_parser.add_argument("--no-coverage", action="store_true",
+                                   help="Run without coverage; scope and unexecuted are unmeasured")
+    verify_run_parser.add_argument("--timeout", type=int, default=None,
+                                   help="Seconds one native command may take "
+                                        "(default: test.verify.<platform>.timeoutSec)")
+    verify_run_parser.add_argument("--lock-wait", type=int, default=600,
+                                   help="Seconds to wait for another verify on the same tree or simulator")
+    verify_run_parser.add_argument("--keep-temp", action="store_true",
+                                   help="Keep the per-run temporary directory and print its path")
+    verify_run_parser.add_argument("--json", dest="as_json", action="store_true",
+                                   help="Machine-readable output")
+
+    verify_status_parser = verify_subparsers.add_parser(
+        "status",
+        help="Summarise the verify records against the current tree. Exit 0 pass / "
+             "1 not verified / 2 cannot start / 3 unmeasured, composed 2 > 1 > 3 > 0")
+    verify_status_parser.add_argument("screens", nargs="*", metavar="SCREEN")
+    verify_status_parser.add_argument("--platform", action="append", choices=["web", "android", "ios"])
+    verify_status_parser.add_argument("--json", dest="as_json", action="store_true",
+                                      help="Machine-readable output")
+
     pregrant_parser = subparsers.add_parser(
         "pregrant",
         help="Establish per-run permission baselines before the test process "
@@ -3822,6 +3884,13 @@ def main():
         if getattr(args, "contracts_action", None) == "baseline":
             return cmd_contracts_baseline(args)
         contracts_parser.print_help()
+        return 0
+    elif args.command == "verify":
+        if getattr(args, "verify_action", None) == "run":
+            return cmd_verify_run(args)
+        if getattr(args, "verify_action", None) == "status":
+            return cmd_verify_status(args)
+        verify_parser.print_help()
         return 0
     elif args.command in ["generate", "g"]:
         # Check for subcommand

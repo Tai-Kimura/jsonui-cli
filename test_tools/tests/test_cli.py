@@ -272,3 +272,20 @@ class TestCLIValidateFlowTests:
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+
+class TestCLIVerify:
+    """`jsonui-test verify` (06 §2.4)."""
+
+    def test_verify_without_an_action_prints_help(self, capsys):
+        with patch.object(sys, 'argv', ['jsonui-test', 'verify']):
+            assert main() == 0
+        assert "run" in capsys.readouterr().out
+
+    @pytest.mark.parametrize("action", ["run", "status"])
+    def test_verify_action_help(self, action, capsys):
+        with patch.object(sys, 'argv', ['jsonui-test', 'verify', action, '--help']):
+            with pytest.raises(SystemExit) as e:
+                main()
+        assert e.value.code == 0
+        assert "--platform" in capsys.readouterr().out
