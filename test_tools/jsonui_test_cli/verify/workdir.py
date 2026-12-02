@@ -50,52 +50,98 @@ def work_root() -> Path:
     return Path.home() / ".local" / "state" / "jsonui-test" / "verify-work"
 
 
+def _inside(child: str, parent: str) -> bool:
+    return child == parent or child.startswith(os.path.join(parent, ""))
+
+
+def unusable_root(root: Path, app_dir: Path, clone_root: Path, base: Path) -> str | None:
+    """Why W cannot be the work directory (07 §7.2.2), or None."""
+    w = os.path.realpath(root)
+    if w == os.path.realpath(os.sep):
+        return "the filesystem root"
+    if w == os.path.realpath(Path.home()):
+        return "the home directory"
+    for d in (app_dir, clone_root):
+        d = os.path.realpath(d)
+        if _inside(w, d) or _inside(d, w):
+            return "inside the app or cloneRoot"
+    b = os.path.realpath(base)
+    if _inside(b, w):
+        return "the verify store"
+    return None
+
+
 def _utc() -> str:
     return proc.utc_now()
 
 
+#: ps's lstart text depends on the locale and the time zone: written and checked under these (07 §7.2.2 step 1).
+PS_ENV = ["env", "LC_ALL=C", "TZ=UTC"]
+
+
 def _proc_start(pid: int) -> str:
-    code, out, _err = proc.capture(["ps", "-o", "lstart=", "-p", str(pid)])
+    code, out, _err = proc.capture([*PS_ENV, "ps", "-o", "lstart=", "-p", str(pid)])
     return out.strip() if code == 0 else ""
 
 
 def _alive(pid: int, started: str | None) -> bool:
-    """A lock's owner is alive: the pid answers and (when recorded) started at the same time."""
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
+    """A lock's owner is alive: the pid answers and (when recorded) started at the same time. A pid that answers
+    but whose start ps cannot tell (ps failed or printed nothing) counts as alive."""
+    if not _pid_exists(pid):
         return False
-    except PermissionError:
-        pass
-    except (OverflowError, ValueError):
-        return False
-    return started is None or _proc_start(pid) == started
+    if started is None:
+        return True
+    now = _proc_start(pid)
+    return now == "" or now == started
 
 
-def _marked_pids(marker: str) -> list[int]:
+def _run_pids(marker: str, work_path: str | None = None) -> list[int]:
+    """The processes of a run (07 §7.2.2 step 2): the command line holds the marker, or the work directory's
+    absolute path followed by "/". This process and its own group are left out."""
     code, out, _err = proc.capture(["ps", "-axo", "pid=,command="])
     if code != 0:
         return []
     me = os.getpid()
+    try:
+        my_group = os.getpgid(0)
+    except OSError:
+        my_group = None
+    needles = [marker] + ([os.path.join(str(work_path), "")] if work_path else [])
     pids = []
     for line in out.splitlines():
-        line = line.strip()
-        pid_text, _sp, command = line.partition(" ")
-        if marker in command and pid_text.isdigit() and int(pid_text) != me:
-            pids.append(int(pid_text))
+        pid_text, _sp, command = line.strip().partition(" ")
+        if not pid_text.isdigit() or int(pid_text) == me:
+            continue
+        pid = int(pid_text)
+        try:
+            if my_group is not None and os.getpgid(pid) == my_group:
+                continue
+        except OSError:
+            continue
+        if any(n in command for n in needles):
+            pids.append(pid)
     return pids
 
 
-def kill_marked(marker: str, grace_s: float = KILL_GRACE_S) -> None:
-    """SIGTERM every process whose command line holds `marker`, SIGKILL what is left after `grace_s` (7.4.3)."""
-    pids = _marked_pids(marker)
+def _signal(pid: int, sig: int) -> None:
+    """The process, or its whole group when it leads one (vitest's workers carry no mark, 07 §7.2.2 step 2)."""
+    try:
+        if os.getpgid(pid) == pid:
+            os.killpg(pid, sig)
+        else:
+            os.kill(pid, sig)
+    except (ProcessLookupError, PermissionError, OSError):
+        pass
+
+
+def kill_marked(marker: str, grace_s: float = KILL_GRACE_S, work_path: str | None = None) -> None:
+    """SIGTERM a run's processes (the marker, or the work directory in the command line), SIGKILL what is left
+    after `grace_s` (7.2.2 step 2, 7.4.3)."""
+    pids = _run_pids(marker, work_path)
     if not pids:
         return
     for pid in pids:
-        try:
-            os.kill(pid, signal.SIGTERM)
-        except (ProcessLookupError, PermissionError):
-            pass
+        _signal(pid, signal.SIGTERM)
     deadline = time.monotonic() + grace_s
     left = pids
     while time.monotonic() < deadline:
@@ -103,11 +149,8 @@ def kill_marked(marker: str, grace_s: float = KILL_GRACE_S) -> None:
         if not left:
             return
         time.sleep(0.2)
-    for pid in _marked_pids(marker):
-        try:
-            os.kill(pid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
-            pass
+    for pid in _run_pids(marker, work_path):
+        _signal(pid, signal.SIGKILL)
 
 
 def _pid_exists(pid: int) -> bool:
@@ -118,6 +161,8 @@ def _pid_exists(pid: int) -> bool:
         return False
     except PermissionError:
         return True
+    except (OverflowError, ValueError):
+        return False
 
 
 def _delete_simulator(udid: str) -> None:
@@ -149,11 +194,21 @@ def _remove(path: Path) -> bool:
     return not os.path.lexists(path)
 
 
+_STORE_KEY = re.compile(r"^[0-9a-f]{16}$")
+
+
+def _trusted(doc, pid: int, token: str) -> bool:
+    """A lock.json this run can act on: its pid and token are the directory's, its marker exactly the token's."""
+    return isinstance(doc, dict) and doc.get("pid") == pid and doc.get("token") == token \
+        and doc.get("processMarker") == f"{MARKER_KEY}={token}"
+
+
 def sweep(root: Path) -> None:
-    """Steps 1-4 of 07 §7.2.2: what dead runs left under W (their marked processes, simulators, directories)."""
+    """Steps 1-4 of 07 §7.2.2: what dead runs of this command left under W (their processes, simulators,
+    directories). Only W/<16 hex>/<platform>-<pid>-<token> directories are read or removed."""
     root = Path(root)
     try:
-        keys = [e for e in os.scandir(root) if e.is_dir(follow_symlinks=False)]
+        keys = [e for e in os.scandir(root) if e.is_dir(follow_symlinks=False) and _STORE_KEY.match(e.name)]
     except OSError:
         keys = []
     names = None
@@ -163,27 +218,26 @@ def sweep(root: Path) -> None:
         except OSError:
             continue
         for w in works:
+            m = _WORK_NAME.match(w.name)
+            if m is None:
+                continue
             path = Path(w.path)
-            lock = path / "lock.json"
+            pid, token = int(m.group(2)), m.group(3)
             try:
-                doc = json.loads(lock.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
+                doc = json.loads((path / "lock.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError, UnicodeDecodeError):
                 doc = None
-            if not isinstance(doc, dict):
+            if not _trusted(doc, pid, token):
                 try:
                     age = time.time() - path.stat().st_mtime
                 except OSError:
                     continue
-                if age >= ORPHAN_AGE_S:
+                if age >= ORPHAN_AGE_S and not _pid_exists(pid):
                     _remove(path)
                 continue
-            pid = doc.get("pid")
-            if isinstance(pid, int) and _alive(pid, doc.get("procStart") if isinstance(doc.get("procStart"), str)
-                                                else None):
+            if _alive(pid, doc.get("procStart") if isinstance(doc.get("procStart"), str) else None):
                 continue
-            marker = doc.get("processMarker")
-            if isinstance(marker, str) and marker:
-                kill_marked(marker)
+            kill_marked(doc["processMarker"], work_path=str(path))
             sims = [u for u in (doc.get("simulators") or []) if isinstance(u, str)]
             if sims:
                 if names is None:
@@ -192,6 +246,7 @@ def sweep(root: Path) -> None:
                 for udid in sims:
                     if names.get(udid) == expected:
                         _delete_simulator(udid)
+                        names.pop(udid, None)
             _remove(path)
     if names is None:
         names = _simulator_names()
@@ -236,28 +291,38 @@ class Workdir:
             self._write_lock()
 
     def kill_marked(self) -> None:
-        """SIGTERM the processes whose command line holds this run's marker, SIGKILL after 10 s (7.4.3)."""
-        kill_marked(self.marker)
+        """SIGTERM this run's processes (the marker, or the work directory in the command line), SIGKILL after
+        10 s (7.2.2 step 2, 7.4.3)."""
+        kill_marked(self.marker, work_path=str(self.path))
 
     def close(self, out=None) -> None:
-        """07 §15.2, in order; may be called more than once."""
+        """07 §15.2, in order, with the three signals held (7.2.2); may be called more than once."""
         if self._closed:
             return
         self._closed = True
         out = out if out is not None else sys.stderr
+        held = proc.hold_interrupts()
         try:
-            proc.kill_live()
-            self.kill_marked()
-            for udid in list(self.simulators):
-                _delete_simulator(udid)
+            try:
+                proc.kill_live()
+                self.kill_marked()
+                for udid in list(self.simulators):
+                    _delete_simulator(udid)
+                if self.platform == "ios":
+                    # a `simctl create` that ended before its UDID was recorded leaves a device by our name
+                    for udid, name in _simulator_names().items():
+                        if name == self.simulator_name and udid not in self.simulators:
+                            _delete_simulator(udid)
+            finally:
+                cm, self._lock_cm = self._lock_cm, None
+                if cm is not None:
+                    cm.__exit__(None, None, None)
+                if self.keep:
+                    print(f"verify mutate: kept {self.path}", file=out)
+                elif not _remove(self.path):
+                    print(f"verify mutate: could not remove {self.path} — the next run removes it", file=out)
         finally:
-            cm, self._lock_cm = self._lock_cm, None
-            if cm is not None:
-                cm.__exit__(None, None, None)
-            if self.keep:
-                print(f"verify mutate: kept {self.path}", file=out)
-            elif not _remove(self.path):
-                print(f"verify mutate: could not remove {self.path} — the next run removes it", file=out)
+            proc.release_interrupts(held)
 
 
 def acquire(root: Path, store_key: str, platform: str, lock_wait: int, *, base: Path | None = None,
@@ -273,16 +338,20 @@ def acquire(root: Path, store_key: str, platform: str, lock_wait: int, *, base: 
     try:
         parent = root / store_key
         os.makedirs(parent, mode=0o700, exist_ok=True)
-        while True:
-            token = secrets.token_hex(3)
-            path = parent / f"{platform}-{os.getpid()}-{token}"
-            try:
-                os.mkdir(path, 0o700)
-                break
-            except FileExistsError:
-                continue
-        work = Workdir(path, token, os.getpid(), platform, _lock_cm=cm)
-        work._write_lock()
+        held = proc.hold_interrupts()   # from mkdir until lock.json is written (07 §7.2.2)
+        try:
+            while True:
+                token = secrets.token_hex(3)
+                path = parent / f"{platform}-{os.getpid()}-{token}"
+                try:
+                    os.mkdir(path, 0o700)
+                    break
+                except FileExistsError:
+                    continue
+            work = Workdir(path, token, os.getpid(), platform, _lock_cm=cm)
+            work._write_lock()
+        finally:
+            proc.release_interrupts(held)
         for d in ("logs", "tmp", "reach", "switch"):
             (path / d).mkdir(mode=0o700, exist_ok=True)
         return work
@@ -320,6 +389,18 @@ def _excluded(entry: os.DirEntry, rel: str, siblings: set[str], extra: list[str]
     if name == "build" and any(g in siblings for g in GRADLE_FILES):
         return True
     return any(x == name or x.strip("/") == rel for x in extra)
+
+
+def _link_text(link: str, src: Path, dst: Path, target: str) -> str:
+    """A link whose destination's real path is inside src points, relatively, at the same place in the copy;
+    any other keeps its text (07 §7.2.3 step 2)."""
+    text = os.readlink(link)
+    real = os.path.realpath(link)
+    src_real = os.path.realpath(src)
+    if _inside(real, src_real):
+        mapped = os.path.join(str(dst), os.path.relpath(real, src_real))
+        return os.path.relpath(mapped, os.path.dirname(target))
+    return text
 
 
 def clone_tree(src: Path, dst: Path, exclude: list[str], *, free_bytes=None) -> CloneStats:
@@ -361,7 +442,7 @@ def clone_tree(src: Path, dst: Path, exclude: list[str], *, free_bytes=None) -> 
                 os.symlink(os.path.abspath(e.path), target)
                 continue
             if e.is_symlink():
-                os.symlink(os.readlink(e.path), target)
+                os.symlink(_link_text(e.path, src, dst, target), target)
             elif e.is_dir(follow_symlinks=False):
                 os.mkdir(target)
                 stack.append((Path(e.path), Path(target), r))
@@ -393,13 +474,25 @@ class CopyMap:
         """A(p) = normpath(repo_root / p)."""
         return Path(os.path.normpath(os.path.join(self.repo_root, record_path)))
 
-    def to_copy(self, record_path: str) -> Path | None:
-        """The file of the copy that stands for `record_path`; None when it is outside the copy."""
+    def _copy_path(self, record_path: str) -> Path | None:
         a = os.path.realpath(self.original(record_path))
         src = os.path.realpath(self.src)
         if not (a == src or a.startswith(src + os.sep)):
             return None
         return self.clone / os.path.relpath(a, src)
+
+    def to_copy(self, record_path: str) -> Path | None:
+        """The file of the copy that stands for `record_path` (to write into); None when it is outside the copy.
+        A file of the copy whose real path leaves the copy (through a link) raises JobFailed unsupported-config
+        (07 §7.2.3, the check before writing)."""
+        target = self._copy_path(record_path)
+        if target is not None:
+            real = os.path.realpath(target)
+            if not _inside(real, os.path.realpath(self.clone)):
+                from .mutate_types import JobFailed
+                raise JobFailed(None, "unsupported-config",
+                                f"{record_path} resolves outside the copy ({real}) — it is reached through a link")
+        return target
 
     def map_dir(self, path: Path) -> Path | None:
         """A directory of the tree (cfg.cwd) in the copy; None outside it."""
@@ -425,7 +518,7 @@ def check_inputs(run: dict, copy_map: CopyMap | None, repo_root: Path | None = N
     changed = []
     for f in ((run or {}).get("inputs") or {}).get("files") or []:
         p = f.get("path")
-        target = copy_map.to_copy(p) if copy_map is not None else None
+        target = copy_map._copy_path(p) if copy_map is not None else None
         if target is None:
             target = Path(os.path.normpath(os.path.join(root, p)))
         if _sha(target) != f.get("sha256"):
