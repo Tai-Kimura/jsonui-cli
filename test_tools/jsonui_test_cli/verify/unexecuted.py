@@ -329,10 +329,11 @@ def ios_arms(path: str, source: str, regions: list) -> list[Arm]:
         elif r.first_in_record and tag == "fU":
             kind, origin = "closure", "fU"
         elif r.first_in_record and tag == "fu":
-            if before.endswith(("&&", "||", "??")):
-                kind = "logical-rhs"
-            else:
-                kind, origin = "closure", "fu"
+            # an @autoclosure argument: an arm only as the right side of && / || / ?? (a fatalError, precondition or
+            # assert message is not a branch anyone wrote; 06 §12.4, the I2 trial)
+            if not before.endswith(("&&", "||", "??")):
+                continue
+            kind = "logical-rhs"
         elif r.start < len(code) and code[r.start] == "{":
             b = by_open.get(r.start)
             if b is None or b.kind not in _IOS_BLOCK_ARMS:
