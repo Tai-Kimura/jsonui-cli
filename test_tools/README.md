@@ -893,6 +893,30 @@ are skipped.
 | 3 | Unmeasured: a pair skipped (no or stale run record, nothing passed in it, not configured, budget, inputs changed during the run), a row or unit case `unknown`, or the closing run with every mutant off failed |
 | 0 | Otherwise. A row with no applicable mutation (`not_applicable`) does not make it 3 |
 
+**Why a pair was not written** (`reason` in `--json`; the line is `verify mutate: <screen> [<platform>] <state> — <text>`):
+
+| Code | State | Exit | Text |
+|---|---|---|---|
+| `not-declared` | not applicable | — | `the screen is not declared for <platform>` |
+| `no-run-record` | skipped | 3 | ``no run record (run `jsonui-test verify run <screen> --platform <platform>` first)`` |
+| `bad-run-record` | skipped | 3 | `run record cannot be read (<reason>)` |
+| `stale-run-record` | skipped | 3 | `run record is stale (<n> file(s) changed: <paths>)` |
+| `baseline-red` | skipped | 3 | `no test passed in the run record` |
+| `not-configured` | skipped (failed when the platform was named) | 3 (2) | `test.verify.<platform> is not set in jui.config.json` |
+| `budget` | skipped | 3 | `not started — the overall budget (<B> min) was used up` |
+| `inputs-changed` | skipped | 3 | `inputs changed during the run (<n> file(s): <paths>) — nothing written` |
+| `locked` | failed | 2 | `another verify holds <lock file> (pid <pid>)` |
+| `tool-missing` | failed | 2 | the missing tool, as `verify run` names it; iOS: `could not create a simulator: …` |
+| `clone-failed` | failed | 2 | the copy's reason (too many files, too little free space) |
+| `build-failed` | failed | 2 | the build of the copy failed, or the changed sources could not be made to build |
+| `baseline-diverged` | failed | 2 | the tests did not pass, or did not finish, with every mutant off |
+| `unsupported-config` | failed | 2 | a configured path outside `cloneRoot`, a file reached through a link out of the copy, a vitest config with `test.projects` |
+| `record-rejected` | failed | 2 | `the record was not written (<reason>)` — a tool error |
+
+**Limit.** Android and iOS run in a copy whose `node_modules` is a link back to the project: a build that
+compiles modules inside `node_modules` and writes its outputs there (a Gradle module under
+`node_modules/<package>/android`) is not supported, because the run would write into the project.
+
 `--dry-run` exits 0 or 2. An interrupted run (SIGINT, SIGTERM, SIGHUP) cleans
 up and exits with 128 + the signal number; the pair that was running writes
 nothing.
