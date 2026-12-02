@@ -17,7 +17,6 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from jsonui_test_cli.cli import main
-from tests._verify_mutate_safety import no_real_kills  # noqa: F401,E402 (autouse: no real kill, 07 §15.4)
 
 
 class TestCLIValidate:
@@ -371,3 +370,14 @@ class TestCLIVerifyMutate:
         assert (f"verify mutate: cannot start — JSONUI_TEST_VERIFY_WORK_DIR {app / 'work'} cannot be used as the "
                 "work directory (inside the app or cloneRoot)") in out.err
         assert not (app / "work").exists()
+
+
+def test_the_no_real_kill_net_covers_cli_tests(no_real_kills):
+    """07 §15.4: conftest.py's net is on in a cli module too (main() reaches run_mutate)."""
+    import os
+    import signal as sg
+    from tests._verify_mutate_safety import dead_pid
+    with pytest.raises(AssertionError):
+        os.kill(dead_pid(), sg.SIGTERM)
+    assert len(no_real_kills.refused) == 1
+    no_real_kills.refused.clear()

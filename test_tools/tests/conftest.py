@@ -96,3 +96,29 @@ def _fresh_mock_source():
     _mock_mod._MOCK_INDEX_CACHE.clear()
     _step_mod.set_project_platforms()
     _paths_mod.set_path_roots(None)
+
+
+# --- 07 §15.4: no test of verify / mutate / the CLI reaches a real kill or simctl delete ---
+
+_NET_WORDS = ("verify", "mutate", "cli")
+
+
+def pytest_configure(config):
+    config.addinivalue_line(
+        "markers", "real_processes: an end-to-end test that runs the real tools and the real clean-up (left out of "
+                   "the no-real-kill net of 07 §15.4)")
+
+
+@pytest.fixture(autouse=True)
+def no_real_kills(request, monkeypatch):
+    """Every test of a module whose file name holds verify, mutate or cli: the signal sender, the simulator
+    deletion and the device list of verify mutate are recorders, and os.kill / os.killpg refuse real signals
+    (tests/_verify_mutate_safety.py). A test opts out only with @pytest.mark.real_processes."""
+    name = Path(str(request.node.fspath)).name
+    if not any(w in name for w in _NET_WORDS) or request.node.get_closest_marker("real_processes"):
+        yield None
+        return
+    from tests._verify_mutate_safety import install
+    rec = install(monkeypatch)
+    yield rec
+    assert rec.refused == [], rec.refused

@@ -55,31 +55,16 @@ def test_i8_a_signal_ends_with_128_plus_its_number(monkeypatch, tmp_path, signum
 
 # --- 07 §15.4: the safety net is on wherever the clean-up can be reached ---
 
-from tests._verify_mutate_safety import REAL, dead_pid, no_real_kills  # noqa: E402,F401 (autouse here too)
-
-TESTS = Path(__file__).resolve().parent
-#: Modules of the engines' author: they reach the clean-up through their own stand-ins (FakeWorkdir) or run the
-#: real native end to end; listed in the L2 report for them to add the safety net.
-OTHERS = {"test_verify_mutate_e2e_android.py", "test_verify_mutate_e2e_ios.py", "test_verify_mutate_engine_android.py",
-          "test_verify_mutate_engine_ios.py"}
-REACH = re.compile(r"\b(?:acquire|sweep|run_mutate|kill_marked|stop)\(|\.close\(\)")
-
-
-def test_every_module_that_can_reach_the_clean_up_uses_the_safety_net():
-    missing = []
-    for path in sorted(TESTS.glob("test_*.py")):
-        if path.name in OTHERS:
-            continue
-        text = path.read_text(encoding="utf-8")
-        if "verify" not in path.name and "test_cli.py" != path.name:
-            continue
-        if ("workdir" in text or "run_mutate" in text) and REACH.search(text) and "no_real_kills" not in text:
-            missing.append(path.name)
-    assert missing == []
-
+from tests._verify_mutate_safety import REAL, dead_pid  # noqa: E402
 
 def test_the_safety_net_is_on(no_real_kills):
+    """conftest.py's net is on in this module without any import: the real effect is checked."""
     from jsonui_test_cli.verify import workdir as wd
+    assert no_real_kills is not None
+    wd._send(dead_pid(), signal.SIGTERM, True)
+    wd._delete_simulator("00000000-0000-0000-0000-000000000000")
+    assert no_real_kills.sends == [(no_real_kills.sends[0][0], signal.SIGTERM, True)]
+    assert no_real_kills.deleted == ["00000000-0000-0000-0000-000000000000"]
     assert wd._send is not REAL["_send"]
     assert wd._delete_simulator is not REAL["_delete_simulator"]
     assert wd._simulator_names is not REAL["_simulator_names"]
