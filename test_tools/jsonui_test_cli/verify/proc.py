@@ -5,19 +5,29 @@ inside `run_native`; every other module (record.py included) calls
 `run_native` or `capture`. No shell is involved: argv goes through as a list,
 so spaces and quotes inside an argument arrive unchanged.
 
-The per-run temporary directory, the locks and the per-platform environment
-are added to this module by `verify run` (the names and shapes below stay).
+This module also holds the per-run temporary directory (`new_run_dir`,
+`sweep_stale`), the file locks (`lock`), the child environment (`child_env`)
+and the interruption handling of `verify run` / `verify status` (06 §6, §15,
+§16).
 """
 from __future__ import annotations
 
+import fcntl
+import json
 import os
+import re
+import secrets
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
+from typing import Iterator
 
 
 @dataclass
@@ -96,11 +106,18 @@ def run_native(argv: list[str], *, cwd: Path, env: dict[str, str], timeout_sec: 
                         stdout_path=Path(stdout_path), stderr_path=Path(stderr_path))
 
 
-def _capture_env() -> dict[str, str]:
+def child_env(extra: dict[str, str] | None = None) -> dict[str, str]:
+    """A copy of os.environ with NO_COLOR=1, without FORCE_COLOR, and `extra` on top."""
     env = dict(os.environ)
     env["NO_COLOR"] = "1"
     env.pop("FORCE_COLOR", None)
+    if extra:
+        env.update(extra)
     return env
+
+
+def _capture_env() -> dict[str, str]:
+    return child_env()
 
 
 def _read_back(path: Path) -> str:
@@ -137,3 +154,175 @@ def capture(argv: list[str], *, cwd: Path | None = None, timeout_sec: int = 120)
     result = run_native(list(argv), cwd=run_cwd, env=_capture_env(), timeout_sec=timeout_sec,
                         stdout_path=out, stderr_path=err)
     return result.exit, _read_back(out), _read_back(err)
+
+
+# --- the per-run temporary directory (06 §6.1, §16.2) ---
+
+_RUN_DIR_NAME = re.compile(r"^(run|status)-(\d+)-[0-9a-f]{6}$")
+
+
+def utc_now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def make_dirs(*paths: Path) -> None:
+    """Create each path in turn with mode 0o700, parents first; existing ones keep their mode.
+
+    os.makedirs applies `mode` to the last component only, so the chain is
+    walked one level at a time by the caller naming every level.
+    """
+    for path in paths:
+        os.makedirs(path, mode=0o700, exist_ok=True)
+
+
+def new_run_dir(base: Path, prefix: str) -> Path:
+    """<base>/_tmp/<prefix>-<pid>-<6 hex>/ (0o700) with owner.json; prefix is "run" or "status"."""
+    if prefix not in ("run", "status"):
+        raise ValueError(f"not a run directory prefix: {prefix!r}")
+    base = Path(base)
+    make_dirs(base, base / "_tmp")
+    while True:
+        path = base / "_tmp" / f"{prefix}-{os.getpid()}-{secrets.token_hex(3)}"
+        try:
+            os.mkdir(path, mode=0o700)
+            break
+        except FileExistsError:
+            continue
+    argv = [os.path.basename(sys.argv[0]) if sys.argv else "jsonui-test", *sys.argv[1:]]
+    (path / "owner.json").write_text(
+        json.dumps({"pid": os.getpid(), "startedAt": utc_now(), "argv": argv}) + "\n",
+        encoding="utf-8")
+    return path
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OverflowError:
+        return False
+    return True
+
+
+def sweep_stale(base: Path, command: str) -> None:
+    """Remove <base>/_tmp/{run,status}-<pid>-<hex> folders whose process is gone."""
+    tmp = Path(base) / "_tmp"
+    try:
+        entries = sorted(os.scandir(tmp), key=lambda e: e.name)
+    except OSError:
+        return
+    for entry in entries:
+        m = _RUN_DIR_NAME.match(entry.name)
+        if m is None or not entry.is_dir(follow_symlinks=False):
+            continue
+        if _alive(int(m.group(2))):
+            continue
+        try:
+            shutil.rmtree(entry.path)
+            print(f"{command}: removed a stale temporary directory ({entry.name})", file=sys.stderr)
+        except OSError as e:
+            print(f"{command}: could not remove {entry.path}: {e.strerror or e}", file=sys.stderr)
+
+
+def clear_run_dir() -> None:
+    """Point `capture` back at a temporary folder per call (the run directory is gone)."""
+    global CAPTURE_DIR
+    CAPTURE_DIR = None
+
+
+# --- locks (06 §15.2) ---
+
+
+class LockBusy(Exception):
+    """Another verify holds the lock. args = (file name, pid or "unknown")."""
+
+    def __init__(self, name: str, pid: str):
+        super().__init__(name, pid)
+        self.name = name
+        self.pid = pid
+
+    def __str__(self) -> str:
+        return f"another verify holds {self.name} (pid {self.pid})"
+
+
+@contextmanager
+def lock(base: Path, name: str, wait_sec: int) -> Iterator[None]:
+    """An exclusive flock on <base>/_locks/<name>, tried once a second for wait_sec seconds."""
+    base = Path(base)
+    make_dirs(base, base / "_locks")
+    path = base / "_locks" / name
+    f = open(path, "a+", encoding="utf-8")
+    try:
+        deadline = time.monotonic() + max(0, wait_sec)
+        while True:
+            try:
+                fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise LockBusy(name, _lock_holder(path)) from None
+                time.sleep(min(1.0, max(0.0, deadline - time.monotonic())) or 0.01)
+        f.seek(0)
+        f.truncate()
+        f.write(json.dumps({"pid": os.getpid(), "startedAt": utc_now()}) + "\n")
+        f.flush()
+        yield
+    finally:
+        f.close()   # closing the descriptor releases the flock; the file stays
+
+
+def _lock_holder(path: Path) -> str:
+    try:
+        pid = json.loads(path.read_text(encoding="utf-8")).get("pid")
+    except (OSError, ValueError, AttributeError):
+        return "unknown"
+    return str(pid) if isinstance(pid, int) and not isinstance(pid, bool) else "unknown"
+
+
+# --- interruption (06 §16.1) ---
+
+
+class Interrupted(BaseException):
+    """SIGINT / SIGTERM / SIGHUP arrived. args[0] is the signal number."""
+
+
+_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+
+
+def _raise_interrupted(signum, _frame):
+    raise Interrupted(signum)
+
+
+def trap_interrupts() -> dict | None:
+    """Raise Interrupted on the three signals. Returns the handlers to restore,
+    or None off the main thread (where signal handlers cannot be set)."""
+    try:
+        return {sig: signal.signal(sig, _raise_interrupted) for sig in _SIGNALS}
+    except ValueError:
+        return None
+
+
+def ignore_interrupts(saved: dict | None) -> None:
+    """During cleanup: a second signal must not leave half-removed folders."""
+    if saved is None:
+        return
+    for sig in _SIGNALS:
+        signal.signal(sig, signal.SIG_IGN)
+
+
+def restore_interrupts(saved: dict | None) -> None:
+    if saved is None:
+        return
+    for sig, handler in saved.items():
+        signal.signal(sig, handler if handler is not None else signal.SIG_DFL)
+
+
+def kill_live() -> None:
+    """Stop every child still running (06 §16.1 step 1)."""
+    for proc in list(_LIVE):
+        if proc.poll() is None:
+            _kill_group(proc)
+        _LIVE.discard(proc)
