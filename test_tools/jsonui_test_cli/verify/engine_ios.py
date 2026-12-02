@@ -316,19 +316,31 @@ class IosEngine:
             raise JobFailed(None, "tool-missing",
                             f"could not create a simulator: {(err.strip().splitlines() or [''])[0]}")
 
+    def _in_copy(self, rec: str, screen: str) -> Path:
+        """The copy's file of record path rec, checked to stay inside the copy (07 §7.2.3, §7.2.4). A path that
+        leaves it fails that pair only (screen), not every pair of the platform."""
+        try:
+            target = self.copy_map.to_copy(rec)
+            if target is None:
+                raise JobFailed(None, "unsupported-config",
+                                f"{rec} is outside test.verify.mutate.cloneRoot ({self.copy_map.src}) — widen cloneRoot")
+            return checked_target(Path(target), self.copy_map.clone, rec)
+        except JobFailed as e:
+            if e.screen is None:
+                raise JobFailed(screen, e.code, e.text) from None
+            raise
+
     def _write_switched(self) -> None:
         texts: dict[str, str] = {}
+        owner: dict[str, str] = {}
         for job in self.jobs:
             for path, text in (self.render(job, self.dropped) or {}).items():
                 if path in texts and texts[path] != text:
                     raise JobFailed(None, "build-failed", f"{path} was rendered twice with different text")
                 texts[path] = text
+                owner.setdefault(path, job.screen)
         for path, text in texts.items():
-            target = self.copy_map.to_copy(path)
-            if target is None:
-                raise JobFailed(None, "unsupported-config",
-                                f"{path} is outside test.verify.mutate.cloneRoot ({self.copy_map.src}) — widen cloneRoot")
-            checked_target(Path(target), self.copy_map.clone, path).write_text(text, encoding="utf-8")
+            self._in_copy(path, owner[path]).write_text(text, encoding="utf-8")
         self.switched = texts
 
     def _mark_tests(self) -> None:
@@ -338,10 +350,7 @@ class IosEngine:
             for t in job.rows:
                 if t.file in done:
                     continue
-                target = self.copy_map.to_copy(t.file)
-                if target is None:
-                    continue
-                target = checked_target(Path(target), self.copy_map.clone, t.file)
+                target = self._in_copy(t.file, job.screen)
                 marked, got = ms.mark_generated_tests(target.read_text(encoding="utf-8"), "swift")
                 target.write_text(marked, encoding="utf-8")
                 self.marked |= got
@@ -356,10 +365,7 @@ class IosEngine:
                     rec = os.path.relpath(os.path.realpath(file), repo).replace(os.sep, "/")
                     if rec in done:
                         continue
-                    target = self.copy_map.to_copy(rec)
-                    if target is None:
-                        continue
-                    target = checked_target(Path(target), self.copy_map.clone, rec)
+                    target = self._in_copy(rec, job.screen)
                     marked, got = ms.mark_unit_tests(target.read_text(encoding="utf-8"), "swift")
                     target.write_text(marked, encoding="utf-8")
                     self.marked |= got

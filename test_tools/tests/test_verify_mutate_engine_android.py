@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import io
 import os
+import secrets
 import shutil
 import sys
 from dataclasses import dataclass, field
@@ -162,11 +163,20 @@ class ABranchesTest {
 
 @dataclass
 class FakeWorkdir:
+    """workdir.Workdir's stand-in: a token random per test (07 15.4), and kill_marked only counts — no test here
+    signals anything by name or marker."""
     path: Path
-    token: str = "a1b2c3"
+    token: str = field(default_factory=lambda: secrets.token_hex(3))
     pid: int = 1
-    marker: str = "jui.verify.mutate.run=a1b2c3"
     killed: int = 0
+
+    @property
+    def marker(self) -> str:
+        return f"jui.verify.mutate.run={self.token}"
+
+    @property
+    def simulator_name(self) -> str:
+        return f"jsonui-verify-mutate-test-{self.token}"
 
     def kill_marked(self):
         self.killed += 1
@@ -242,7 +252,7 @@ def test_prepare_writes_the_copy_only_and_runs_with_the_control_file(tmp_path):
     assert 'System.setProperty("jui.mutant.row", "ABranchesTest#onSubmit branch 1");' in marked
     calls = (w.work.path / "gradlew-calls.txt").read_text().splitlines()
     assert calls[0].split("\t")[-1] == ":app:compileDebugUnitTestKotlin"
-    assert "-Dorg.gradle.jvmargs=-Xmx1g -Djui.verify.mutate.run=a1b2c3" in calls[0].split("\t")
+    assert f"-Dorg.gradle.jvmargs=-Xmx1g -Djui.verify.mutate.run={w.work.token}" in calls[0].split("\t")
 
     base = e.run(w.job, w.rows, 0, True, 60)
     assert base.process == "ok" and {v.status for v in base.verdicts.values()} == {"passed"}
@@ -437,4 +447,5 @@ def test_a_source_reached_through_a_link_is_not_written(tmp_path):
     with pytest.raises(JobFailed) as e:
         engine(w, lambda job, dropped: {SRC: "class A\n"}).prepare([w.job])
     assert e.value.code == "unsupported-config" and "resolves outside the copy" in e.value.text
+    assert e.value.screen == "register"          # that pair only, not every pair of the platform (07 §7.2.3)
     assert outside.read_text(encoding="utf-8") == "class A { fun f() = 1 }\n"
