@@ -384,3 +384,90 @@ def _unit_test_dirs(doc: dict, app_dir: Path, platform: str) -> tuple[Path, ...]
     if not isinstance(dirs, list):
         return ()
     return tuple((app_dir / root / d).resolve() for d in dirs if isinstance(d, str) and d)
+
+
+# --- test.verify.mutate (07 §1.3, L2) ---
+
+_SCREEN_BUDGET_DEFAULTS = {"web": 10, "android": 20, "ios": 30}
+
+
+@dataclass(frozen=True)
+class MutateConfig:
+    budget_minutes: float                 # 0 = no limit
+    screen_budget_minutes: dict           # platform -> minutes (0 = no limit)
+    clone_root: Path                      # the real path of (app directory / cloneRoot)
+    clone_exclude: tuple[str, ...]
+
+
+def _number(value) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def load_mutate(app_dir: Path, *, repo_root: str | None = None) -> MutateConfig:
+    """test.verify.mutate, checked (07 §1.3); every key defaults when absent. Raises VerifyConfigError(message).
+
+    repo_root: the store's repository root when the caller has located it already (so git runs once per command);
+    otherwise it is located here."""
+    app_dir = Path(app_dir)
+    doc = read_app_config(app_dir)
+    test = doc.get("test")
+    verify = test.get("verify") if isinstance(test, dict) else None
+    entry = verify.get("mutate") if isinstance(verify, dict) else None
+    if entry is None:
+        entry = {}
+    if not isinstance(entry, dict):
+        raise VerifyConfigError("test.verify.mutate must be an object")
+    known = ("budgetMinutes", "screenBudgetMinutes", "cloneRoot", "cloneExclude")
+    for key in entry:
+        if not key.startswith("_") and key not in known:
+            raise VerifyConfigError(f"test.verify.mutate.{key}: unknown key")
+    if "screenBudgetMinutes" in entry and isinstance(entry["screenBudgetMinutes"], dict):
+        for key in entry["screenBudgetMinutes"]:
+            if not key.startswith("_") and key not in PLATFORMS:
+                raise VerifyConfigError(
+                    f"test.verify.mutate.screenBudgetMinutes.{key}: no such platform (web, android, ios)")
+    words = {"budgetMinutes": "a number", "screenBudgetMinutes": "an object", "cloneRoot": "a string",
+             "cloneExclude": "an array of strings"}
+    checks = {"budgetMinutes": _number, "screenBudgetMinutes": lambda v: isinstance(v, dict),
+              "cloneRoot": lambda v: isinstance(v, str),
+              "cloneExclude": lambda v: isinstance(v, list) and all(isinstance(x, str) for x in v)}
+    for key, ok in checks.items():
+        if key in entry and not ok(entry[key]):
+            raise VerifyConfigError(f"test.verify.mutate.{key}: expected {words[key]}")
+    per = entry.get("screenBudgetMinutes") or {}
+    for key, value in per.items():
+        if key.startswith("_"):
+            continue
+        if not _number(value):
+            raise VerifyConfigError(f"test.verify.mutate.screenBudgetMinutes.{key}: expected a number")
+    budget = entry.get("budgetMinutes", 60)
+    if budget < 0:
+        raise VerifyConfigError("test.verify.mutate.budgetMinutes: must be 0 or more")
+    for key, value in per.items():
+        if not key.startswith("_") and value < 0:
+            raise VerifyConfigError(f"test.verify.mutate.screenBudgetMinutes.{key}: must be 0 or more")
+    screen_budget = dict(_SCREEN_BUDGET_DEFAULTS)
+    screen_budget.update({k: v for k, v in per.items() if not k.startswith("_")})
+
+    clone_root_value = entry.get("cloneRoot", ".")
+    if clone_root_value == "" or os.path.isabs(clone_root_value):
+        raise VerifyConfigError(
+            f"test.verify.mutate.cloneRoot: {clone_root_value} must be a relative path inside the repository")
+    clone_root = Path(os.path.realpath(app_dir / clone_root_value))
+    if repo_root is None:
+        from .record import VerifyStoreError, locate_store
+        try:
+            repo_root = locate_store(app_dir).repo_root
+        except VerifyStoreError:
+            repo_root = None   # the caller reports the store error itself (07 §2.1)
+    if repo_root is not None and not _inside(Path(os.path.realpath(repo_root)), clone_root):
+        raise VerifyConfigError(
+            f"test.verify.mutate.cloneRoot: {clone_root_value} must be a relative path inside the repository")
+    if not clone_root.is_dir():
+        raise VerifyConfigError(f"test.verify.mutate.cloneRoot: {clone_root} does not exist")
+    excludes = entry.get("cloneExclude", [])
+    for i, item in enumerate(excludes):
+        if item == "" or os.path.isabs(item):
+            raise VerifyConfigError(f"test.verify.mutate.cloneExclude[{i}]: expected a relative path or a name")
+    return MutateConfig(float(budget), {k: float(v) for k, v in screen_budget.items()}, clone_root,
+                        tuple(excludes))
