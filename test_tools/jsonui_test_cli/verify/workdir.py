@@ -245,15 +245,19 @@ def stop(token: str | None, children: list, grace_s: float = KILL_GRACE_S) -> No
         sent.append((kind, pid))
 
     def remaining(kind, pid):
-        # a child's group, verified above, while it exists (its id cannot be reused meanwhile); a JVM by its pid
+        # a child's group, verified above, while it exists; a JVM by its pid
         return _group_exists(pid) if kind == "child" else _pid_exists(pid)
 
+    # A group seen gone even once while waiting leaves the SIGKILL set for good: its number could be reused by
+    # an unrelated group before the deadline, and the last existence check alone would not tell them apart.
+    live = list(sent)
     deadline = time.monotonic() + grace_s
     while time.monotonic() < deadline:
-        if not any(remaining(kind, pid) for kind, pid in sent):
+        live = [(kind, pid) for kind, pid in live if remaining(kind, pid)]
+        if not live:
             return
         time.sleep(0.2)
-    verified = frozenset(pid for kind, pid in sent if kind == "child")
+    verified = frozenset(pid for kind, pid in live if kind == "child")
     for pid in sorted(verified):
         _send(pid, signal.SIGKILL, group=True, verified=verified)
     for pid in _marker_pids(marker):
