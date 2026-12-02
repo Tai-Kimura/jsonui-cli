@@ -17,13 +17,12 @@ from pathlib import Path
 import pytest
 
 from jsonui_test_cli.verify import record, run
+from tests._verify_native import copy_app
 from tests._verify_project import git_env, isolate
 
 FIXTURES = Path(__file__).parent / "fixtures"
 PIN = FIXTURES / "vitest-pin"
 PINNED = "4.1.11"
-GIT = ["git", "-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid",
-       "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"]
 
 
 def _missing(why: str):
@@ -45,16 +44,6 @@ def _pin() -> Path:
     return PIN / "node_modules"
 
 
-def _copy_app(dst: Path) -> Path:
-    """The shared app as a one-commit git repository (00 §7.1: no user git config, fixed dates)."""
-    shutil.copytree(FIXTURES / "verify-app", dst)
-    env = git_env()
-    subprocess.run(["git", "init", "-q", str(dst)], check=True, env=env)
-    subprocess.run([*GIT, "-C", str(dst), "add", "-A"], check=True, env=env)
-    subprocess.run([*GIT, "-C", str(dst), "commit", "-q", "-m", "verify-app"], check=True, env=env)
-    return dst
-
-
 def _status(app: Path) -> list[str]:
     out = subprocess.run(["git", "-C", str(app), "status", "--porcelain"], check=True, env=git_env(),
                          capture_output=True, text=True).stdout
@@ -65,7 +54,7 @@ def _status(app: Path) -> list[str]:
 def app(tmp_path, monkeypatch):
     node_modules = _pin()
     isolate(monkeypatch, tmp_path / "base")
-    root = _copy_app(tmp_path / "app")
+    root = copy_app(tmp_path / "app")
     (root / "web" / "node_modules").symlink_to(node_modules, target_is_directory=True)
     return root
 
