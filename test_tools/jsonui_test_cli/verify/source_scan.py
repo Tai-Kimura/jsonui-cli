@@ -620,3 +620,177 @@ def find_method(members, source, code, blocks, class_name, language, name, param
         return replace(target, name=name, via="callback-one-hop")
     return Extent(name, "method", _line_no(source, w.head_start), _line_no(source, w.close),
                   w.head_start, w.close + 1, "callback-closure")
+
+
+# --- additions for `verify mutate` (07 §1.2, L2). The functions above are unchanged. ---
+
+
+@dataclass(frozen=True)
+class FunctionExtent:
+    name: str             # Block.name
+    decl_start: int       # Block.head_start (the first character of the declaration)
+    body_open: int        # Block.open (the body's "{")
+    body_close: int       # Block.close (the matching "}")
+    start_line: int       # the line of decl_start (1-based)
+    end_line: int         # the line of body_close
+    modifiers: str        # source[decl_start : the name's first character] (annotations, modifiers, "fun", "func")
+    container: str | None  # the name of the nearest enclosing block of kind "type", else None
+
+
+def masked_flags(source: str, language: str) -> list[bool]:
+    """One bool per character of source: True where `mask` blanks it (07 §1.2). Kotlin / Swift: class_scope._mask's
+    own answer (the quotes included). TypeScript: `_mask_ts_flags`, the same walk as `_mask_ts` answering the
+    positions it blanks (a newline inside a blanked span is True as well; mask keeps the newline itself)."""
+    if language == "ts":
+        return _mask_ts_flags(source)
+    if language not in ("kotlin", "swift"):
+        raise ValueError(f"not a language: {language!r}")
+    from ..branch_tests import _prefer_sibling_jui_cli
+    _prefer_sibling_jui_cli()
+    from jui_cli.core import class_scope
+    return list(class_scope._mask(source, language))
+
+
+def _mask_ts_flags(source: str, tsx: bool = False) -> list[bool]:
+    """`_mask_ts` answering flags. Kept step for step the same as `_mask_ts` (a test checks that blanking these
+    flags gives `mask`'s text); `_mask_ts` itself is left as it is."""
+    flags = [False] * len(source)
+    out = list(source)   # the masked text so far (the regex rule looks back at it)
+    n = len(source)
+
+    def blank(a: int, b: int) -> None:
+        for k in range(a, min(b, n)):
+            flags[k] = True
+            if out[k] != "\n":
+                out[k] = " "
+
+    stack: list[tuple] = [("code", None)]
+    i = 0
+    while i < n:
+        frame = stack[-1]
+        c = source[i]
+        if frame[0] == "tpl":
+            if c == "\\":
+                blank(i, i + 2)
+                i += 2
+            elif source.startswith("${", i):
+                blank(i, i + 2)
+                stack.append(("code", 1))
+                i += 2
+            elif c == "`":
+                blank(i, i + 1)
+                stack.pop()
+                i += 1
+            else:
+                blank(i, i + 1)
+                i += 1
+            continue
+        depth = frame[1]
+        if source.startswith("//", i):
+            j = source.find("\n", i)
+            j = n if j < 0 else j
+            blank(i, j)
+            i = j
+            continue
+        if source.startswith("/*", i):
+            j = source.find("*/", i + 2)
+            j = n if j < 0 else j + 2
+            blank(i, j)
+            i = j
+            continue
+        if c in "'\"":
+            j = i + 1
+            while j < n and source[j] != "\n":
+                if source[j] == "\\":
+                    j += 2
+                    continue
+                if source[j] == c:
+                    j += 1
+                    break
+                j += 1
+            blank(i, j)
+            i = j
+            continue
+        if c == "`":
+            blank(i, i + 1)
+            stack.append(("tpl",))
+            i += 1
+            continue
+        if c == "/" and _regex_may_start(out, i, tsx):
+            j = _regex_end(source, i)
+            if j is not None:
+                blank(i, j)
+                i = j
+                continue
+        if depth is not None:
+            if c == "{":
+                stack[-1] = ("code", depth + 1)
+            elif c == "}":
+                if depth == 1:
+                    blank(i, i + 1)
+                    stack.pop()
+                    i += 1
+                    continue
+                stack[-1] = ("code", depth - 1)
+        i += 1
+    return flags
+
+
+def _enclosing_type(blocks: list[Block], b: Block) -> str | None:
+    p = b.parent
+    while p is not None:
+        if blocks[p].kind == "type":
+            return blocks[p].name
+        p = blocks[p].parent
+    return None
+
+
+def function_extents(source: str, code: str, blocks: list[Block], language: str) -> list[FunctionExtent]:
+    """Every block of kind "func" as a FunctionExtent, in the order of "{" (an expression body has no block)."""
+    out: list[FunctionExtent] = []
+    for b in blocks:
+        if b.kind != "func" or not b.name:
+            continue
+        head = code[b.head_start:b.open]
+        bare = b.name.lstrip("#")
+        m = re.search(r"(?<![\w$])#?" + re.escape(bare) + r"(?![\w$])", head)
+        name_at = b.head_start + (m.start() if m else 0)
+        out.append(FunctionExtent(b.name, b.head_start, b.open, b.close, _line_no(source, b.head_start),
+                                  _line_no(source, b.close), source[b.head_start:name_at],
+                                  _enclosing_type(blocks, b)))
+    out.sort(key=lambda f: f.body_open)
+    return out
+
+
+def class_extent(blocks: list[Block], class_name: str, language: str) -> list[tuple[int, int]]:
+    """(open, close) of every body of class_name (a Swift extension adds one)."""
+    return [(b.open, b.close) for b in class_bodies(blocks, class_name, language)]
+
+
+_SAME_FILE_CALL = re.compile(r"(?<![\w.$#])(?:(?:self|this)\??\.)?([A-Za-z_]\w*)\s*\(")
+
+
+def same_file_callees(source: str, code: str, blocks: list[Block], language: str,
+                      roots: list[FunctionExtent]) -> list[tuple[FunctionExtent, int]]:
+    """The functions of the same file the roots call, breadth first, with their depth (07 §1.2): the roots are depth
+    0 and are not returned; a function is visited once (recursion stops); order (depth, body_open)."""
+    by_name: dict[str, list[FunctionExtent]] = {}
+    for f in function_extents(source, code, blocks, language):
+        by_name.setdefault(f.name, []).append(f)
+    seen = {(f.decl_start, f.body_open) for f in roots}
+    queue: list[tuple[FunctionExtent, int]] = [(f, 0) for f in roots]
+    found: list[tuple[FunctionExtent, int]] = []
+    head = 0
+    while head < len(queue):
+        f, depth = queue[head]
+        head += 1
+        for m in _SAME_FILE_CALL.finditer(code, f.body_open + 1, f.body_close):
+            for g in by_name.get(m.group(1), ()):
+                key = (g.decl_start, g.body_open)
+                if key in seen:
+                    continue
+                seen.add(key)
+                queue.append((g, depth + 1))
+                found.append((g, depth + 1))
+    found.sort(key=lambda item: (item[1], item[0].body_open))
+    return found
