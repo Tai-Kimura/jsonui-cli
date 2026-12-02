@@ -84,86 +84,9 @@ def mask(source: str, language: str, *, tsx: bool = False) -> str:
 
 
 def _mask_ts(source: str, tsx: bool = False) -> str:
-    out = list(source)
-    n = len(source)
-
-    def blank(a: int, b: int) -> None:
-        for k in range(a, min(b, n)):
-            if out[k] != "\n":
-                out[k] = " "
-
-    # Frames: ("code", depth) where depth counts braces inside a template
-    # expression (None at the top), ("tpl",).
-    stack: list[tuple] = [("code", None)]
-    i = 0
-    while i < n:
-        frame = stack[-1]
-        c = source[i]
-        if frame[0] == "tpl":
-            if c == "\\":
-                blank(i, i + 2)
-                i += 2
-            elif source.startswith("${", i):
-                blank(i, i + 2)
-                stack.append(("code", 1))
-                i += 2
-            elif c == "`":
-                blank(i, i + 1)
-                stack.pop()
-                i += 1
-            else:
-                blank(i, i + 1)
-                i += 1
-            continue
-        depth = frame[1]
-        if source.startswith("//", i):
-            j = source.find("\n", i)
-            j = n if j < 0 else j
-            blank(i, j)
-            i = j
-            continue
-        if source.startswith("/*", i):
-            j = source.find("*/", i + 2)
-            j = n if j < 0 else j + 2
-            blank(i, j)
-            i = j
-            continue
-        if c in "'\"":
-            j = i + 1
-            while j < n and source[j] != "\n":
-                if source[j] == "\\":
-                    j += 2
-                    continue
-                if source[j] == c:
-                    j += 1
-                    break
-                j += 1
-            blank(i, j)
-            i = j
-            continue
-        if c == "`":
-            blank(i, i + 1)
-            stack.append(("tpl",))
-            i += 1
-            continue
-        if c == "/" and _regex_may_start(out, i, tsx):
-            j = _regex_end(source, i)
-            if j is not None:
-                blank(i, j)
-                i = j
-                continue
-        if depth is not None:
-            if c == "{":
-                stack[-1] = ("code", depth + 1)
-            elif c == "}":
-                if depth == 1:
-                    blank(i, i + 1)
-                    stack.pop()
-                    i += 1
-                    continue
-                stack[-1] = ("code", depth - 1)
-        i += 1
-    return "".join(out)
+    """The TypeScript mask: the positions `_mask_ts_flags` marks, blanked (newlines kept; 07 §1.2)."""
+    flags = _mask_ts_flags(source, tsx)
+    return "".join(" " if f and ch != "\n" else ch for ch, f in zip(source, flags))
 
 
 def _regex_may_start(code: list[str], i: int, tsx: bool = False) -> bool:
@@ -652,8 +575,7 @@ def masked_flags(source: str, language: str) -> list[bool]:
 
 
 def _mask_ts_flags(source: str, tsx: bool = False) -> list[bool]:
-    """`_mask_ts` answering flags. Kept step for step the same as `_mask_ts` (a test checks that blanking these
-    flags gives `mask`'s text); `_mask_ts` itself is left as it is."""
+    """One bool per character: True where the TypeScript mask blanks it (06 §11.1); `_mask_ts` blanks these."""
     flags = [False] * len(source)
     out = list(source)   # the masked text so far (the regex rule looks back at it)
     n = len(source)
@@ -664,6 +586,8 @@ def _mask_ts_flags(source: str, tsx: bool = False) -> list[bool]:
             if out[k] != "\n":
                 out[k] = " "
 
+    # Frames: ("code", depth) where depth counts braces inside a template
+    # expression (None at the top), ("tpl",).
     stack: list[tuple] = [("code", None)]
     i = 0
     while i < n:
