@@ -1,0 +1,1417 @@
+"""`jsonui-test verify mutate` (07): mutation testing of the generated branch tests and unit-contract tests.
+
+The flow (07 §3): the pairs and their preconditions (§2.2, §4), per platform a work directory and the tree lock
+(workdir.py), the scopes / sites / numbers of every ready pair (mutator.Board), one engine prepare, then per pair
+the first baseline (§8), the carried results (§12), the strategy A and B (§10), the closing baseline, the second
+input check, the state file and mutation.json (§14). Nothing is written into the user's tree; every process starts
+through proc.run_native. `run_mutate` never raises: what cannot start is `report.error` and exit 2.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import secrets
+import sys
+import time
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+
+from .. import __version__
+from ..contracts_coverage import EXIT_CANNOT_START, EXIT_PASS, EXIT_UNCOVERED, EXIT_UNMEASURED, compose_exit
+from . import config as vconfig
+from . import mutator as mx
+from . import proc, record
+from .mutate_types import Job, JobFailed, RunResult, TestRef, Verdict
+
+ORDER = ("web", "android", "ios")
+MAX_TOGETHER = 8
+B_CHUNK = 8
+STATE_FORMAT = "jsonui-verify-mutate-state"
+STATE_VERSION = 1
+#: 07 §10.2 order(t): the operator rank of the strategy (not §5.6's).
+STRATEGY_RANK = {"guard_off": 0, "field_drop": 1, "call_drop": 2, "cond_negate": 3, "literal": 4, "rel_swap": 5,
+                 "logic_swap": 6}
+
+
+def _say_err(line: str) -> None:
+    print(line, file=sys.stderr)
+
+
+# --- options and the report ---
+
+
+@dataclass
+class MutateOptions:
+    screens: list = field(default_factory=list)
+    platforms: list | None = None
+    methods: list = field(default_factory=list)
+    targets: list = field(default_factory=list)
+    budget: float | None = None
+    screen_budget: float | None = None
+    lock_wait: int = 600
+    rows_only: bool = False
+    force: bool = False
+    dry_run: bool = False
+    keep_work: bool = False
+    as_json: bool = False
+
+    @classmethod
+    def from_args(cls, args) -> "MutateOptions":
+        return cls(screens=list(args.screens or []), platforms=list(args.platform) if args.platform else None,
+                   methods=list(args.method or []), targets=list(args.target or []), budget=args.budget,
+                   screen_budget=args.screen_budget, lock_wait=args.lock_wait, rows_only=args.rows_only,
+                   force=args.force, dry_run=args.dry_run, keep_work=args.keep_work, as_json=args.as_json)
+
+
+@dataclass
+class PairReport:
+    screen: str
+    platform: str
+    state: str = "planned"            # written | cached | skipped | failed | not_applicable | planned
+    reason: str | None = None
+    text: str = ""
+    incomplete: list = field(default_factory=list)
+    record: str | None = None
+    inputs_hash: str | None = None
+    complete: bool | None = None
+    baseline_unstable: bool = False
+    rows: dict | None = None
+    unit: dict | None = None
+    mutants: dict | None = None
+    carried_units: list = field(default_factory=list)
+    runs: int = 0
+    duration_ms: int = 0
+    exit: int = 0
+    plan: list | None = None
+
+
+@dataclass
+class MutateReport:
+    exit: int = 0
+    error: str | None = None
+    dry_run: bool = False
+    pairs: list = field(default_factory=list)
+
+
+def to_json(report: MutateReport) -> dict:
+    pairs = []
+    for p in report.pairs:
+        d = {"screen": p.screen, "platform": p.platform, "state": p.state, "reason": p.reason,
+             "incomplete": list(p.incomplete), "record": p.record, "inputsHash": p.inputs_hash,
+             "complete": p.complete if p.state in ("written", "cached") else None,
+             "baselineUnstable": p.baseline_unstable, "rows": p.rows, "unit": p.unit, "mutants": p.mutants,
+             "carriedUnits": list(p.carried_units), "runs": p.runs, "durationMs": p.duration_ms, "exit": p.exit}
+        if p.plan is not None:
+            d["plan"] = p.plan
+        pairs.append(d)
+    return {"command": "verify mutate", "tool": __version__, "exit": report.exit, "dryRun": report.dry_run,
+            "error": report.error, "pairs": pairs}
+
+
+class _CannotStart(Exception):
+    pass
+
+
+# --- labels and counts ---
+
+
+def row_label(method: str, branch: int, also: str | None) -> str:
+    return f"{method}#{branch}" + (f"+{also}" if also else "")
+
+
+def unit_label(target: str, case: str) -> str:
+    return f"{target}.{case}"
+
+
+def key_label(key: tuple) -> str:
+    return row_label(*key[1:]) if key[0] == "row" else unit_label(*key[1:])
+
+
+def _counts(entries: list[dict]) -> dict:
+    c = {"total": len(entries), "yes": 0, "no": 0, "unknown": 0, "notApplicable": 0}
+    for e in entries:
+        c["notApplicable" if e["detected"] == "not_applicable" else e["detected"]] += 1
+    return c
+
+
+def _mutant_counts(mutants: list[dict], pending: int = 0) -> dict:
+    c = {s: 0 for s in ("killed", "survived", "no_coverage", "timeout", "build_error", "skipped_equivalent")}
+    for m in mutants:
+        c[m["status"]] += 1
+    c["pending"] = pending
+    return {"total": sum(c.values()), **c}
+
+
+def pair_exit_of(rows: list[dict], unit: list[dict], baseline_unstable: bool) -> int:
+    """07 §2.4 for a written or cached pair."""
+    if baseline_unstable:
+        return EXIT_UNMEASURED
+    detected = [e["detected"] for e in rows + unit]
+    if "no" in detected:
+        return EXIT_UNCOVERED
+    if "unknown" in detected:
+        return EXIT_UNMEASURED
+    return EXIT_PASS
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+# --- 07 §9 time limits and the classification ---
+
+
+def run_timeout(S: float, b: dict, tests) -> float:
+    """3 × S + Σ (3 × b[t] + 70) + 30 (07 §9.1)."""
+    return 3 * S + sum(3 * b.get(t, 0.05) + 70 for t in tests) + 30
+
+
+def classify(verdict: Verdict | None) -> str | None:
+    """K[m][t] from one verdict (07 §9.2): killed / noverdict / alive, None = no result (rerun alone)."""
+    if verdict is None or verdict.status == "none":
+        return None
+    if verdict.status == "passed":
+        return "alive"
+    if verdict.status == "timeout":
+        return "noverdict"
+    return "killed"
+
+
+# --- 07 §10 the strategy ---
+
+
+@dataclass
+class Item:
+    """A row or a unit case (one key; a unit case may run as several tests)."""
+    key: tuple
+    unit: str
+    refs: list
+    label: str
+    eligible: bool = True
+    reach: object = None              # mutant_switch.Reach or None (unknown)
+
+
+@dataclass
+class Cand:
+    """A mutant as the strategy sees it."""
+    id: str
+    k: int
+    units: dict                       # unit -> depth
+    operator: str
+    path: str
+    start: int
+    status: str | None = None         # skipped_equivalent / build_error / no_coverage / killed / survived / timeout
+    order: int = 0                    # position in §5.6 order
+
+
+class Budget:
+    """07 §13. Minutes, 0 = no limit. `clock` is time.monotonic in use."""
+
+    def __init__(self, total_min: float, pair_min: float, started: float, clock=time.monotonic):
+        self.total_s = total_min * 60
+        self.pair_s = pair_min * 60
+        self.started = started
+        self.pair_started = None
+        self.clock = clock
+
+    def total_left(self) -> bool:
+        return self.total_s <= 0 or self.clock() - self.started < self.total_s
+
+    def allows(self, limit_s: float, closing_s: float) -> bool:
+        now = self.clock()
+        extra = limit_s / 3 + closing_s
+        if self.total_s > 0 and now - self.started + extra > self.total_s:
+            return False
+        if self.pair_s > 0 and self.pair_started is not None and now - self.pair_started + extra > self.pair_s:
+            return False
+        return True
+
+
+class Strategy:
+    """07 §10 over one pair. `engine.run(job, tests, k, reach=False, timeout_s)` is the only side effect."""
+
+    def __init__(self, engine, job, items: list[Item], cands: list[Cand], b: dict, S: float, budget: Budget,
+                 closing_s: float, selected: set | None = None, out=None):
+        self.engine, self.job = engine, job
+        self.items = items
+        self.cands = cands
+        self.b, self.S = b, S
+        self.budget, self.closing_s = budget, closing_s
+        self.selected = selected          # units the run may work on (None = all)
+        self.K: dict[tuple, dict] = {}    # (cand id, item key) -> "alive" | "killed" | "noverdict"
+        self.tried: dict[tuple, set] = {it.key: set() for it in items}
+        self.killer: dict[tuple, str] = {}
+        self.runs = 0
+        self.cut = False                  # stopped by the budget
+        self.by_id = {c.id: c for c in cands}
+
+    # -- §10.2 --
+    def reaches(self, c: Cand) -> list[Item]:
+        out = []
+        for it in self.items:
+            if not it.eligible or it.unit not in c.units:
+                continue
+            if it.reach is None or c.k in it.reach.mutants:
+                out.append(it)
+        return out
+
+    def cand(self, it: Item) -> list[Cand]:
+        return [c for c in self.cands if c.status not in ("skipped_equivalent", "build_error", "no_coverage")
+                and it in self.reaches(c)]
+
+    def applicable(self, it: Item) -> list[Cand]:
+        return [c for c in self.cands if it.unit in c.units]
+
+    def families(self, c: Cand) -> int:
+        kinds = set()
+        for it in self.reaches(c):
+            kinds.add((it.unit, it.key[2]))   # rows: the branch (also copies fold in); units: the case
+        return len(kinds)
+
+    def order(self, it: Item) -> list[Cand]:
+        return sorted(self.cand(it), key=lambda c: (c.units[it.unit], self.families(c), STRATEGY_RANK[c.operator],
+                                                    c.path.encode("utf-8"), c.start))
+
+    def _first_untried(self, it: Item) -> Cand | None:
+        return next((c for c in self.order(it) if c.id not in self.tried[it.key]), None)
+
+    # -- running --
+    def _run(self, c: Cand, items: list[Item], in_a: bool = True) -> dict:
+        """K for each item: one run, then each item without a result alone once (07 §9.2). A run of B sets K but
+        not `tried` (a row's mutantsTried counts its own tries, 07 §17.5's table)."""
+        refs = [r for it in items for r in it.refs]
+        res: RunResult = self.engine.run(self.job, refs, c.k, False, run_timeout(self.S, self.b, refs))
+        self.runs += 1
+        got = {}
+        for it in items:
+            got[it.key] = self._item_k(it, res)
+        for it in items:
+            if got[it.key] is None:
+                again = self.engine.run(self.job, list(it.refs), c.k, False, run_timeout(self.S, self.b, it.refs))
+                self.runs += 1
+                got[it.key] = self._item_k(it, again) or "noverdict"
+        for it in items:
+            self.K[(c.id, it.key)] = got[it.key]
+            if in_a:
+                self.tried[it.key].add(c.id)
+        return got
+
+    @staticmethod
+    def _item_k(it: Item, res: RunResult) -> str | None:
+        ks = [classify(res.verdicts.get(r)) for r in it.refs]
+        if "killed" in ks:
+            return "killed"
+        if None in ks:
+            return None
+        if "noverdict" in ks:
+            return "noverdict"
+        return "alive"
+
+    # -- §10.3 A --
+    def run_a(self) -> None:
+        U = [it for it in self.items if it.eligible and (self.selected is None or it.unit in self.selected)
+             and it.key not in self.killer and not any(self.K.get((cid, it.key)) == "killed"
+                                                       for cid in self.tried[it.key])]
+        while True:
+            U = [it for it in U if self._first_untried(it) is not None]
+            if not U:
+                return
+            r = U[0]
+            m = self._first_untried(r)
+            together = [it for it in U[1:] if self._first_untried(it) is m][:MAX_TOGETHER - 1]
+            T = [r] + together
+            refs = [x for it in T for x in it.refs]
+            if not self.budget.allows(run_timeout(self.S, self.b, refs), self.closing_s):
+                self.cut = True
+                return
+            got = self._run(m, T)
+            for it in T:
+                if got[it.key] == "killed":
+                    self.killer.setdefault(it.key, m.id)
+            U = [it for it in U if got.get(it.key) != "killed"]
+
+    # -- §10.4 B --
+    def run_b(self, detected_no: set) -> None:
+        pending = [c for c in self.cands if self.status_of(c) is None]
+        first = [c for c in pending if any(c in self.cand(it) for it in self.items if it.key in detected_no)]
+        rest = [c for c in pending if c not in first]
+        for c in sorted(first, key=lambda c: c.order) + sorted(rest, key=lambda c: c.order):
+            R = [it for it in self.reaches(c) if (c.id, it.key) not in self.K
+                 and (self.selected is None or it.unit in self.selected)]
+            killed = False
+            for i in range(0, len(R), B_CHUNK):
+                chunk = R[i:i + B_CHUNK]
+                refs = [x for it in chunk for x in it.refs]
+                if not self.budget.allows(run_timeout(self.S, self.b, refs), self.closing_s):
+                    self.cut = True
+                    return
+                got = self._run(c, chunk, in_a=False)
+                if "killed" in got.values():
+                    killed = True
+                    break
+            if killed:
+                continue
+
+    # -- §9.2 --
+    def status_of(self, c: Cand) -> str | None:
+        if c.status in ("skipped_equivalent", "build_error", "no_coverage"):
+            return c.status
+        reach = self.reaches(c)
+        ks = [self.K.get((c.id, it.key)) for it in reach]
+        if "killed" in ks:
+            return "killed"
+        if not reach:
+            return "no_coverage"
+        if None in ks:
+            return None
+        if "noverdict" in ks:
+            return "timeout"
+        return "survived"
+
+    def killed_by(self, c: Cand) -> list[tuple]:
+        return [it.key for it in self.items if self.K.get((c.id, it.key)) == "killed"]
+
+    # -- §11.2 --
+    def detected(self, it: Item, closing_failed: bool) -> tuple[str, str | None, int]:
+        tried = sum(1 for c in self.cands if c.id in self.tried[it.key]
+                    and self.K.get((c.id, it.key)) in ("alive", "killed"))
+        if not it.eligible:
+            return "unknown", None, tried if it.eligible else 0
+        if closing_failed:
+            return "unknown", None, tried
+        killers = [c for c in self.cands if self.K.get((c.id, it.key)) == "killed"]
+        if killers:
+            first = self.killer.get(it.key) or killers[0].id
+            return "yes", first, tried
+        if not self.applicable(it):
+            return "not_applicable", None, 0
+        cand = self.cand(it)
+        untried = [c for c in cand if c.id not in self.tried[it.key]]
+        alive = any(self.K.get((c.id, it.key)) == "alive" for c in cand)
+        if cand and not untried and alive:
+            return "no", None, tried
+        return "unknown", None, tried
+
+    def done(self, it: Item) -> bool:
+        """The item has its verdict: killed by some mutant, or every candidate tried."""
+        return any(self.K.get((c.id, it.key)) == "killed" for c in self.cands) or \
+            all(c.id in self.tried[it.key] for c in self.cand(it))
+
+    def untried_left(self) -> bool:
+        return any(it.eligible and not self.done(it) for it in self.items
+                   if (self.selected is None or it.unit in self.selected))
+
+
+# --- 07 §12 the unit hash and the state file ---
+
+
+def _sha_text(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _blocks_of(text: str, platform: str, screen: str, method: str) -> tuple[int, int] | None:
+    """(start, end) line indexes (end exclusive) of a method's block in a generated test file (07 §12.2 step 3)."""
+    lines = text.split("\n")
+    if platform == "web":
+        head = f'describe("{screen}.{method}", () => {{'
+        for i, line in enumerate(lines):
+            if line.strip() == head:
+                indent = line[:len(line) - len(line.lstrip())]
+                for j in range(i + 1, len(lines)):
+                    if lines[j] == indent + "});":
+                        return i, j + 1
+                return None
+        return None
+    head = f"  // ===== {method} ====="
+    for i, line in enumerate(lines):
+        if line.rstrip() == head:
+            for j in range(i + 1, len(lines)):
+                if lines[j].startswith("  // ===== "):
+                    return i, j
+            last = max((j for j in range(i + 1, len(lines)) if lines[j].strip() == "}"), default=len(lines))
+            return i, last
+    return None
+
+
+def unit_hash(job: Job, unit: str, items: list[Item], board, repo_root: Path, dropped=frozenset()) -> str:
+    """07 §12.2."""
+    inputs = (job.run.get("inputs") or {}).get("files") or []
+    by_path = sorted(inputs, key=lambda f: f["path"].encode("utf-8"))
+    parts = [("tool", _sha_text(__version__ + "\n" + str(mx.OPERATOR_SET_VERSION)))]
+    for f in by_path:
+        if f["role"] in ("runtime", "harness", "mock"):
+            parts.append((f"{f['role']}:{f['path']}", f["sha256"]))
+    kind, name = unit.split(":", 1)
+    if kind == "method":
+        generated = [f for f in by_path if f["role"] == "generated-test"]
+        for f in generated:
+            try:
+                text = (Path(repo_root) / f["path"]).read_text(encoding="utf-8")
+            except OSError:
+                parts.append(("test-preamble", f["sha256"]))
+                continue
+            lines = text.split("\n")
+            methods = list(((job.spec or {}).get("branchContracts") or {}).get("methods") or {})
+            spans = {m: _blocks_of(text, job.platform, job.screen, m) for m in methods}
+            keep = [True] * len(lines)
+            for span in spans.values():
+                if span:
+                    for i in range(*span):
+                        keep[i] = False
+            parts.append(("test-preamble", _sha_text("\n".join(x for x, k in zip(lines, keep) if k))))
+            span = spans.get(name)
+            parts.append(("test-block", _sha_text("\n".join(lines[span[0]:span[1]]) if span else "")))
+    else:
+        repo = os.path.realpath(repo_root)
+        files = set()
+        for u in job.unit_sites:
+            if u.target == name:
+                for site, _c in u.sites:
+                    files.add(os.path.relpath(os.path.realpath(site), repo).replace(os.sep, "/"))
+        for f in by_path:
+            if f["role"] == "unit-test" and f["path"] in files:
+                parts.append((f"test-file:{f['path']}", f["sha256"]))
+    mine = [it for it in items if it.unit == unit and it.eligible]
+    unknown = any(it.reach is None for it in mine)
+    reached = set()
+    for it in mine:
+        if it.reach is not None:
+            reached |= it.reach.entries
+    for f in by_path:
+        if f["role"] != "implementation":
+            continue
+        path = f["path"]
+        if board is not None and path in board.switched and not unknown and path not in dropped:
+            sf = board.files[path]
+            cuts = []
+            for fn in sf.functions:
+                n = board.n_of.get((path, fn.decl_start))
+                if n and -n not in dropped and n not in reached:
+                    cuts.append((fn.body_open + 1, fn.body_close))
+            text = sf.source
+            for a, b in sorted(_outermost(cuts), reverse=True):
+                text = text[:a] + text[b:]
+            parts.append((f"impl:{path}", _sha_text(text)))
+        else:
+            parts.append((f"impl:{path}", f["sha256"]))
+    return _sha_text("".join(f"{label}\t{sha}\n" for label, sha in parts))
+
+
+def _outermost(spans: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    out: list[tuple[int, int]] = []
+    for a, b in sorted(spans):
+        if out and a >= out[-1][0] and b <= out[-1][1]:
+            continue
+        out.append((a, b))
+    return out
+
+
+def state_path(store_dir: Path, screen: str, platform: str) -> Path:
+    return Path(store_dir) / ".mutate" / f"{screen}.{platform}.state.json"
+
+
+def read_state(path: Path) -> dict | None:
+    try:
+        doc = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError, UnicodeDecodeError):
+        return None
+    if not isinstance(doc, dict) or doc.get("format") != STATE_FORMAT or doc.get("version") != STATE_VERSION \
+            or doc.get("tool") != __version__:
+        return None
+    return doc
+
+
+def _write_state(path: Path, doc: dict) -> None:
+    """01 §2.2 steps 4-8 (07 §12.3): 0o700 folder, an O_EXCL 0o600 temporary file, fsync, os.replace."""
+    path = Path(path)
+    os.makedirs(path.parent, mode=0o700, exist_ok=True)
+    tmp = path.parent / f".{path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(json.dumps(doc, ensure_ascii=False, indent=1) + "\n")
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _key_json(key: tuple) -> list:
+    return list(key)
+
+
+def _key_from(value) -> tuple | None:
+    if isinstance(value, list) and value and value[0] in ("row", "unit"):
+        return tuple(value)
+    return None
+
+
+# --- the pairs (07 §2.2, §4) ---
+
+
+@dataclass
+class Pair:
+    screen: str
+    platform: str
+    report: PairReport
+    cfg: object = None
+    run: dict | None = None
+    named: bool = False
+    exit: int = 0
+
+
+def _load_run(store, screen, platform) -> tuple[dict | None, str | None]:
+    path = Path(store.dir) / record.record_name(screen, platform, "run")
+    if not path.exists():
+        return None, None
+    return record.read_record(path)
+
+
+def check_preconditions(pair: Pair, store, options: MutateOptions, app_dir: Path) -> None:
+    """07 §4. Sets pair.report.state / reason / text and pair.run."""
+    rep = pair.report
+    screen, platform = pair.screen, pair.platform
+    path = Path(store.dir) / record.record_name(screen, platform, "run")
+    if not path.exists():
+        rep.state, rep.reason = "skipped", "no-run-record"
+        rep.text = f"no run record (run `jsonui-test verify run {screen} --platform {platform}` first)"
+        return
+    doc, why = record.read_record(path)
+    if doc is None:
+        rep.state, rep.reason, rep.text = "skipped", "bad-run-record", f"run record cannot be read ({why})"
+        return
+    pair.run = doc
+    rep.inputs_hash = (doc.get("inputs") or {}).get("hash")
+    changed = []
+    for f in (doc.get("inputs") or {}).get("files") or []:
+        try:
+            sha = record.sha256_file(os.path.normpath(os.path.join(store.repo_root, f["path"])))
+        except OSError:
+            sha = None
+        if sha != f["sha256"]:
+            changed.append(f["path"])
+    if changed:
+        changed.sort(key=lambda s: s.encode("utf-8"))
+        rep.state, rep.reason = "skipped", "stale-run-record"
+        rep.text = f"run record is stale ({len(changed)} file(s) changed: {', '.join(changed[:5])})"
+        return
+    passed_rows = {(t["method"], t["branch"], t["also"]) for t in doc.get("tests") or [] if t["status"] == "passed"}
+    ok_rows = [e for e in doc.get("expected") or [] if (e["method"], e["branch"], e["also"]) in passed_rows]
+    ok_units = [u for u in doc.get("unit") or [] if u["status"] == "passed"]
+    if not ok_rows and not ok_units:
+        rep.state, rep.reason, rep.text = "skipped", "baseline-red", "no test passed in the run record"
+        return
+    mpath = Path(store.dir) / record.record_name(screen, platform, "mutation")
+    if not options.force and mpath.exists():
+        mdoc, _why = record.read_record(mpath)
+        state = read_state(state_path(store.dir, screen, platform))
+        unstable = bool(state and state.get("baselineUnstable"))
+        if mdoc is not None and (mdoc.get("inputs") or {}).get("hash") == rep.inputs_hash \
+                and (mdoc.get("tool") or {}).get("version") == __version__ and not unstable:
+            rows_done = options.rows_only and state is not None and state.get("inputsHash") == rep.inputs_hash \
+                and state.get("rowsDone") is True
+            if mdoc.get("complete") is True or rows_done:
+                rep.state, rep.record = "cached", str(mpath)
+                rep.complete = mdoc.get("complete")
+                rep.rows, rep.unit = _counts(mdoc["rows"]), _counts(mdoc["unit"])
+                rep.mutants = _mutant_counts(mdoc["mutants"])
+                rep.exit = pair_exit_of(mdoc["rows"], mdoc["unit"], False)
+                rep.text = f"inputs {rep.inputs_hash[:7]}, {len(mdoc['rows'])} rows, {len(mdoc['unit'])} unit cases"
+                return
+    rep.state = "ready"
+
+
+# --- the run ---
+
+
+class _Run:
+    def __init__(self, app_dir: Path, options: MutateOptions, say, err):
+        self.app_dir = Path(app_dir)
+        self.o = options
+        self.say = say
+        self.err = err
+        self.started = time.monotonic()
+        self.report = MutateReport(dry_run=options.dry_run)
+        self.store = None
+        self.mcfg = None
+        self.plan = None
+        self.app_rules = None
+        self.mocks_dir = None
+
+    def line(self, pair: Pair | PairReport, text: str) -> None:
+        p = pair.report if isinstance(pair, Pair) else pair
+        self.say(f"verify mutate: {p.screen} [{p.platform}] {text}")
+
+    # -- 07 §2.1, §3 step 1 --
+    def start(self):
+        from . import run as vrun
+        o = self.o
+        screens = list(dict.fromkeys(o.screens))
+        if o.methods and (len(screens) != 1 or screens[0] == "_app"):
+            raise _CannotStart("--method needs exactly one screen (not _app)")
+        if o.targets and len(screens) != 1:
+            raise _CannotStart("--target needs exactly one screen or _app")
+        record.verify_base()
+        try:
+            self.store = record.locate_store(self.app_dir)
+        except record.VerifyStoreError as e:
+            raise _CannotStart(str(e)) from None
+        try:
+            self.mcfg = vconfig.load_mutate(self.app_dir, repo_root=self.store.repo_root)
+        except vconfig.VerifyConfigError as e:
+            raise _CannotStart(str(e.args[0])) from None
+        project = vconfig.project_platforms(self.app_dir)
+        for p in o.platforms or []:
+            if project is not None and p not in project:
+                raise _CannotStart(f"{p} is not in jui.config.json platforms")
+        try:
+            plan = vrun._plan(self.app_dir, screens, o.platforms, "verify mutate")
+        except vconfig.VerifyConfigError as e:
+            raise _CannotStart(str(e.args[0])) from None
+        except vrun._CannotStart as e:
+            raise _CannotStart(str(e.args[0])) from None
+        for name in screens:
+            if name in plan.unknown:
+                raise _CannotStart(plan.unknown[name])
+        self.plan = plan
+        self.mocks_dir = vconfig.mocks_dir(self.app_dir)
+        if screens and (o.methods or o.targets):
+            self._check_selection(screens[0])
+        return plan
+
+    def _spec(self, screen: str) -> dict:
+        from ..branch_tests import _load_spec, resolve_spec_path
+        from . import run as vrun
+        if screen == "_app":
+            return {"unitContracts": [{"target": t} for t in vrun._app_targets(self.plan)]}
+        return _load_spec(resolve_spec_path(screen, self.app_dir, None))
+
+    def _check_selection(self, screen: str) -> None:
+        try:
+            spec = self._spec(screen)
+        except Exception as e:   # an unreadable spec: the same as the plan's cannot-start
+            raise _CannotStart(str(e)) from None
+        methods = ((spec.get("branchContracts") or {}).get("methods") or {})
+        for m in self.o.methods:
+            if m not in methods:
+                raise _CannotStart(f"{screen} declares no branch contract '{m}'")
+        targets = {u.get("target") for u in spec.get("unitContracts") or [] if isinstance(u, dict)}
+        if screen == "_app":
+            targets = {c.target for c in self.plan.report.cases if c.app}
+        for t in self.o.targets:
+            if t not in targets:
+                raise _CannotStart(f"{screen} declares no unit contract target '{t}'")
+
+    # -- 07 §2.2 --
+    def pairs(self) -> list[Pair]:
+        plan = self.plan
+        out = []
+        for platform in plan.platforms:
+            rows = plan.pairs[platform]
+            order = sorted([r for r in rows if r[0] != "_app"], key=lambda r: r[0]) + [r for r in rows if r[0] == "_app"]
+            for screen, kind, reason in order:
+                rep = PairReport(screen, platform)
+                pair = Pair(screen, platform, rep, named=platform in (self.o.platforms or []))
+                if kind == "na":
+                    rep.state, rep.reason, rep.text = "not_applicable", "not-declared", \
+                        f"the screen is not declared for {platform}"
+                elif kind == "cannot":
+                    raise _CannotStart(reason)
+                out.append(pair)
+        return out
+
+    def main(self) -> MutateReport:
+        report = self.report
+        self.start()
+        pairs = self.pairs()
+        cfgs: dict[str, object] = {}
+        for pair in pairs:
+            if pair.report.state == "not_applicable":
+                continue
+            p = pair.platform
+            if p not in cfgs:
+                try:
+                    cfgs[p] = vconfig.load(self.app_dir, p)
+                except vconfig.VerifyNotConfigured:
+                    cfgs[p] = None
+                except vconfig.VerifyConfigError as e:
+                    raise _CannotStart(str(e.args[0])) from None
+            if cfgs[p] is None:
+                pair.report.state = "failed" if pair.named else "skipped"
+                pair.report.reason = "not-configured"
+                pair.report.text = f"test.verify.{p} is not set in jui.config.json"
+                continue
+            pair.cfg = cfgs[p]
+            check_preconditions(pair, self.store, self.o, self.app_dir)
+        shown = [p for p in pairs if self.o.screens or p.report.state != "cached"]
+        report.pairs = [p.report for p in shown]
+        for platform in ORDER:
+            mine = [p for p in shown if p.platform == platform]
+            for p in mine:
+                if p.report.state != "ready":
+                    self._print_state(p)
+            ready = [p for p in mine if p.report.state == "ready"]
+            if not ready:
+                continue
+            if self.o.dry_run:
+                self._dry_run(ready)
+                continue
+            self._platform(platform, ready)
+        return self._finish()
+
+    def _print_state(self, pair: Pair) -> None:
+        rep = pair.report
+        if rep.state == "not_applicable":
+            self.line(pair, f"not applicable — {rep.text}")
+        elif rep.state in ("skipped", "failed"):
+            self.line(pair, f"{rep.state} — {rep.text}")
+        elif rep.state == "cached":
+            self.line(pair, f"cached — {rep.text}")
+        rep.exit = self._state_exit(rep)
+
+    @staticmethod
+    def _state_exit(rep: PairReport) -> int:
+        if rep.state == "failed":
+            return EXIT_CANNOT_START
+        if rep.state == "skipped":
+            return EXIT_UNMEASURED
+        return rep.exit
+
+    def _finish(self) -> MutateReport:
+        report = self.report
+        composed = [p.exit for p in report.pairs if p.state != "not_applicable"]
+        report.exit = compose_exit(composed) if composed else EXIT_PASS
+        if self.o.dry_run and report.exit != EXIT_CANNOT_START:
+            report.exit = EXIT_PASS
+        n = len(composed)
+        count = {s: sum(1 for p in report.pairs if p.state == s) for s in ("written", "cached", "skipped", "failed")}
+        self.say(f"verify mutate: {n} pair(s) — {count['written']} written, {count['cached']} cached, "
+                 f"{count['skipped']} skipped, {count['failed']} failed — exit {report.exit}")
+        return report
+
+    # -- jobs --
+    def _job(self, pair: Pair) -> Job:
+        from ..branch_tests import _load_spec, resolve_spec_path
+        from .expected import bind_screen, expected_tests, expected_units
+        from . import run as vrun
+        cfg, screen, platform = pair.cfg, pair.screen, pair.platform
+        package = cfg.raw.get("package") if platform == "android" else None
+        module = cfg.raw.get("module") if platform == "ios" else None
+        rows: list[TestRef] = []
+        spec: dict
+        gen = [f["path"] for f in (pair.run.get("inputs") or {}).get("files") or [] if f["role"] == "generated-test"]
+        if screen in self.plan.declaring:
+            if self.app_rules is None:
+                self.app_rules = vrun._app_rules(self.app_dir, self.plan)
+            bound = bind_screen(screen, self.app_dir, None, self.mocks_dir, platform, package=package, module=module,
+                                config_platforms=self.plan.project_platforms, app_rules=self.app_rules,
+                                condition_controls=cfg.condition_controls)
+            spec = bound.spec
+            wanted = {(e["method"], e["branch"], e["also"]) for e in pair.run.get("expected") or []}
+            for t in expected_tests(bound, platform, package):
+                if t.control or (t.method, t.branch, t.also) not in wanted:
+                    continue
+                file = gen[0] if gen else ""
+                titles = (t.container, t.name) if platform == "web" else ()
+                rows.append(TestRef(("row", t.method, t.branch, t.also), f"method:{t.method}", file, titles,
+                                    t.container, t.name))
+        elif screen == "_app":
+            spec = self._spec("_app")
+        else:
+            spec = _load_spec(resolve_spec_path(screen, self.app_dir, None))
+        units = expected_units(self.plan.report, screen, platform, self.plan.project_platforms)
+        return Job(screen, platform, cfg, spec, pair.run, rows=rows, unit_sites=units)
+
+    # -- dry run --
+    def _dry_run(self, ready: list[Pair]) -> None:
+        for pair in ready:
+            try:
+                job = self._job(pair)
+            except Exception as e:   # a spec the generator cannot bind: the pair fails
+                self._fail(pair, "build-failed", str(e))
+                continue
+            plan = mx.plan_scopes(job, repo_root=self.store.repo_root, methods=self.o.methods or None,
+                                  targets=self.o.targets or None)
+            board = mx.Board({pair.screen: plan}, {pair.screen: self._method_order(pair)})
+            pm = board.pairs[pair.screen]
+            rep = pair.report
+            rep.state = "planned"
+            eq = sum(1 for m in pm.mutants if m.status == "skipped_equivalent")
+            files = len({m.path for m in pm.mutants})
+            self.line(pair, f"planned — {len(pm.mutants)} mutants ({eq} skipped_equivalent) in {files} file(s)")
+            for unit in plan.units:
+                if unit in plan.missing:
+                    self.line(pair, f"{unit}: {plan.missing[unit]}")
+            rep.plan = [{**m.as_record(), "status": "skipped_equivalent" if m.status else "pending"}
+                        for m in pm.mutants]
+            rep.mutants = {"total": len(pm.mutants), "killed": 0, "survived": 0, "no_coverage": 0, "timeout": 0,
+                           "build_error": 0, "skipped_equivalent": eq, "pending": len(pm.mutants) - eq}
+            rep.exit = EXIT_PASS
+
+    def _method_order(self, pair: Pair) -> list[str]:
+        return list(dict.fromkeys(e["method"] for e in pair.run.get("expected") or []))
+
+    def _fail(self, pair: Pair, code: str, text: str, state: str | None = None) -> None:
+        rep = pair.report
+        rep.state = state or ("skipped" if code in ("inputs-changed", "budget") else "failed")
+        rep.reason, rep.text = code, text
+        self.line(pair, f"{rep.state} — {text}")
+        rep.exit = self._state_exit(rep)
+
+    # -- one platform (07 §3 step 3) --
+    def _platform(self, platform: str, ready: list[Pair]) -> None:
+        from . import workdir as wd
+        from . import run as vrun
+        try:
+            work = wd.acquire(wd.work_root(), self.store.key, platform, self.o.lock_wait,
+                              base=record.verify_base(), lock_name=vrun._tree_lock_name(self.app_dir, platform))
+        except proc.LockBusy as e:
+            for p in ready:
+                self._fail(p, "locked", str(e))
+            return
+        work.keep = self.o.keep_work
+        engine = None
+        try:
+            jobs: dict[str, Job] = {}
+            for pair in ready:
+                try:
+                    jobs[pair.screen] = self._job(pair)
+                except Exception as e:
+                    self._fail(pair, "build-failed", str(e))
+            live = [p for p in ready if p.screen in jobs]
+            plans = {}
+            for pair in live:
+                job = jobs[pair.screen]
+                # Every unit gets its scope and mutants: --method / --target narrow what runs (Strategy.selected);
+                # the other units carry their results (07 §12.2).
+                plan = mx.plan_scopes(job, repo_root=self.store.repo_root)
+                job.scopes = plan
+                plans[pair.screen] = plan
+            # Pairs where no unit has a scope are written without an engine (07 §14, last paragraph).
+            empty = [p for p in live if not plans[p.screen]]
+            for pair in empty:
+                self._write_empty(pair, jobs[pair.screen], plans[pair.screen])
+            live = [p for p in live if plans[p.screen]]
+            if not live:
+                return
+            board = mx.Board({p.screen: plans[p.screen] for p in live},
+                             {p.screen: self._method_order(p) for p in live}, work=Path(work.path))
+            for pair in live:
+                job = jobs[pair.screen]
+                job.mutants = board.pairs[pair.screen].mutants
+            ids: dict[int, dict] = {}
+            for pair in live:
+                for m in board.pairs[pair.screen].mutants:
+                    k = board.k(m.site)
+                    if k:
+                        ids.setdefault(k, {})[pair.screen] = m.id
+            Path(work.path, "numbers.json").write_text(json.dumps(board.numbers_json(ids), indent=1),
+                                                       encoding="utf-8")
+
+            def render(job, dropped):
+                paths = set(job.scopes.keys()) if job.scopes else set()
+                return board.render(paths, dropped)
+
+            engine = self._engine(platform, work, render, board)
+            board.swiftc_version = lambda: getattr(engine, "swiftc_version", "") or ""
+            engine, live = self._prepare(engine, platform, live, jobs, work, render, board)
+            if not live:
+                return
+            for pair in live:
+                if not self._budget_left():
+                    self._fail(pair, "budget", f"not started — the overall budget ({self._total_min():g} min) "
+                                               "was used up")
+                    continue
+                try:
+                    self._pair(pair, jobs[pair.screen], engine, board, platform)
+                except JobFailed as e:
+                    self._fail(pair, e.code, e.text)
+        finally:
+            try:
+                if engine is not None:
+                    engine.close()
+            finally:
+                work.close(out=sys.stderr)
+
+    def _engine(self, platform, work, render, board):
+        if platform == "web":
+            from .engine_web import WebEngine as E
+        elif platform == "android":
+            from .engine_android import AndroidEngine as E
+        else:
+            from .engine_ios import IosEngine as E
+        return E(self.app_dir, self.store, work, self.mcfg, render, out=sys.stderr, recover=board.recover)
+
+    def _prepare(self, engine, platform, live, jobs, work, render, board):
+        while live:
+            try:
+                engine.prepare([jobs[p.screen] for p in live])
+                return engine, live
+            except JobFailed as e:
+                if e.screen is None:
+                    for p in live:
+                        self._fail(p, e.code, e.text)
+                    return engine, []
+                gone = next((p for p in live if p.screen == e.screen), None)
+                if gone is None:
+                    for p in live:
+                        self._fail(p, e.code, e.text)
+                    return engine, []
+                text = e.text
+                if e.code == "inputs-changed":
+                    changed = self._changed(gone.run)
+                    text = f"inputs changed during the run ({len(changed)} file(s): {', '.join(changed[:5])}) " \
+                           "— nothing written" if changed else f"inputs changed during the run (1 file(s): " \
+                           f"{text.split(' changed', 1)[0]}) — nothing written"
+                self._fail(gone, e.code, text)
+                live = [p for p in live if p is not gone]
+                import shutil
+                for d in ("clone", "web"):
+                    shutil.rmtree(Path(work.path) / d, ignore_errors=True)
+                engine.close()
+                engine = self._engine(platform, work, render, board)
+                board.swiftc_version = lambda: getattr(engine, "swiftc_version", "") or ""
+        return engine, []
+
+    def _changed(self, run: dict) -> list[str]:
+        from .workdir import check_inputs
+        return check_inputs(run, None, Path(self.store.repo_root))
+
+    def _total_min(self) -> float:
+        return self.o.budget if self.o.budget is not None else self.mcfg.budget_minutes
+
+    def _pair_min(self, platform: str) -> float:
+        return self.o.screen_budget if self.o.screen_budget is not None else self.mcfg.screen_budget_minutes[platform]
+
+    def _budget_left(self) -> bool:
+        total = self._total_min()
+        return total <= 0 or time.monotonic() - self.started < total * 60
+
+    # -- one pair --
+    def _pair(self, pair: Pair, job: Job, engine, board, platform: str) -> None:
+        rep = pair.report
+        pm = board.pairs[pair.screen]
+        plan = pm.plan
+        run = pair.run
+        budget = Budget(self._total_min(), self._pair_min(platform), self.started)
+        eq = sum(1 for m in pm.mutants if m.status == "skipped_equivalent")
+        files = len({m.path for m in pm.mutants})
+        self.line(pair, f"{len(pm.mutants)} mutants ({eq} skipped_equivalent) in {files} file(s)")
+        for unit in plan.units:
+            if unit in plan.missing:
+                self.line(pair, f"{unit}: {plan.missing[unit]}")
+        at = _utc_now()
+        t0 = time.monotonic()
+        budget.pair_started = t0
+        base_timeout = max(300.0, 20 * ((run.get("run") or {}).get("durationMs") or 0) / 1000)
+
+        # 07 §8 the first baseline (with the web's recovery of switched sources that do not load)
+        res = self._first_baseline(engine, job, board, base_timeout)
+        dropped = set(getattr(engine, "dropped", None) or ())
+
+        items, units_refs = self._items(job, res, engine, platform)
+        job.units = units_refs
+        passed_rows = {(t["method"], t["branch"], t["also"]) for t in run.get("tests") or []
+                       if t["status"] == "passed"}
+        passed_units = {(u["target"], u["case"]) for u in run.get("unit") or [] if u["status"] == "passed"}
+        verdicts = dict(res.verdicts)
+        for it in items:
+            in_run = (it.key[1:] in passed_rows) if it.key[0] == "row" else (it.key[1:] in passed_units)
+            here = [verdicts.get(r) for r in it.refs]
+            ok = bool(it.refs) and all(v is not None and v.status == "passed" for v in here)
+            it.eligible = in_run and ok
+            if in_run and not ok:
+                self.line(pair, f"{it.label} did not pass with every mutant off — left unmeasured")
+        if any((it.key[1:] in passed_rows) if it.key[0] == "row" else (it.key[1:] in passed_units) for it in items) \
+                and not any(it.eligible for it in items):
+            raise JobFailed(pair.screen, "baseline-diverged",
+                            "no test that passed in the run record passed with every mutant off")
+        b = {r: max(0.05, v.duration_s) for r, v in verdicts.items() if v is not None}
+        S = max(1.0, res.wall_s - sum(b.values()))
+        r_ok = sum(1 for it in items if it.eligible and it.key[0] == "row")
+        u_ok = sum(1 for it in items if it.eligible and it.key[0] == "unit")
+        self.line(pair, f"baseline ok — {r_ok}/{len(run.get('expected') or [])} rows, "
+                        f"{u_ok}/{len(run.get('unit') or [])} unit cases, {res.wall_s:.1f} s")
+        self._check_entries(pair, items, board, plan, dropped)
+
+        # candidates
+        cands = []
+        for i, m in enumerate(pm.mutants):
+            k = board.k(m.site)
+            status = m.status
+            if status is None and (k == 0 or k in dropped or m.path in dropped):
+                status = "build_error"
+            cands.append(Cand(m.id, k, dict(m.units), m.operator, m.path, m.site.start, status, i))
+        selected = None
+        if self.o.methods or self.o.targets:
+            selected = {f"method:{x}" for x in self.o.methods} | {f"helper:{x}" for x in self.o.targets}
+        strat = Strategy(engine, job, items, cands, b, S, budget, res.wall_s, selected)
+        for c in cands:
+            if c.status is None and not strat.reaches(c):
+                c.status = "no_coverage"
+
+        # 07 §12
+        hashes = {u: unit_hash(job, u, items, board, self.store.repo_root, dropped) for u in plan.units}
+        carried = self._carry(pair, strat, hashes, selected)
+        rep.carried_units = sorted(carried)
+
+        strat.run_a()
+        rows_done = not strat.cut
+        if not self.o.rows_only and not strat.cut:
+            no_keys = {it.key for it in items if strat.detected(it, False)[0] == "no"}
+            strat.run_b(no_keys)
+
+        # closing baseline
+        eligible_refs = [r for it in items if it.eligible for r in it.refs]
+        closing = engine.run(job, eligible_refs, 0, False, run_timeout(S, b, eligible_refs))
+        bad = [it for it in items if it.eligible and any(
+            (closing.verdicts.get(r) is None or closing.verdicts[r].status != "passed") for r in it.refs)]
+        closing_failed = bool(bad)
+        duration_ms = int((time.monotonic() - t0) * 1000)
+        if closing_failed:
+            self.line(pair, f"closing baseline failed — {', '.join(it.label for it in bad)} did not pass; every row "
+                            "and unit case is unknown")
+        else:
+            self.line(pair, f"closing baseline ok — {closing.wall_s:.1f} s")
+
+        # inputs again (07 §7.2.4 step 2)
+        changed = self._changed_after(run, engine)
+        if changed:
+            self._fail(pair, "inputs-changed", f"inputs changed during the run ({len(changed)} file(s): "
+                                               f"{', '.join(changed[:5])}) — nothing written")
+            return
+
+        doc, counts = self._record(pair, job, items, strat, closing_failed, at, duration_ms, pm, selected, carried,
+                                   rows_done)
+        self._save_state(pair, items, strat, hashes, rows_done, closing_failed)
+        try:
+            path = record.write_record(self.store.dir, doc)
+        except record.VerifyRecordError as e:
+            self._fail(pair, "build-failed", f"the record was not written ({e.args[0]})")
+            return
+        rep.state, rep.record = "written", str(path)
+        rep.runs, rep.duration_ms = strat.runs, duration_ms
+        rep.baseline_unstable = closing_failed
+        y_r, y_u = counts["rows"]["yes"], counts["unit"]["yes"]
+        mc = counts["mutants"]
+        state = "complete" if doc["complete"] else "incomplete: " + ", ".join(rep.incomplete)
+        for it in items:
+            det, _killer, tried = strat.detected(it, closing_failed)
+            if det == "no":
+                self.line(pair, f"{it.label} not detected ({tried} mutants tried)")
+        self.line(pair, f"rows {y_r}/{len(doc['rows'])} detected, unit {y_u}/{len(doc['unit'])} detected — "
+                        f"killed {mc['killed']}, survived {mc['survived']}, no_coverage {mc['no_coverage']}, "
+                        f"timeout {mc['timeout']}, build_error {mc['build_error']}, "
+                        f"skipped_equivalent {mc['skipped_equivalent']} — {state}")
+        self.line(pair, f"wrote {path.name}")
+
+    def _first_baseline(self, engine, job, board, timeout) -> RunResult:
+        attempt = 0
+        retried = False
+        while True:
+            res = engine.run(job, list(job.rows), 0, True, timeout)
+            if res.process == "build_error" and hasattr(engine, "apply_dropped"):
+                outside = next((e for e in res.errors if e.path is None), None)
+                if outside is not None:
+                    raise JobFailed(job.screen, "build-failed", f"the build failed outside the switched sources: "
+                                                                f"{outside.real}:{outside.line}: {outside.msg}")
+                attempt += 1
+                nxt = board.recover(res.errors, attempt, engine.dropped)
+                if nxt is None:
+                    e = res.errors[0]
+                    raise JobFailed(job.screen, "build-failed", "the switched sources could not be made to build "
+                                                                f"after {mx.RECOVER_PASSES} passes: "
+                                                                f"{e.path}:{e.line}: {e.msg}")
+                engine.apply_dropped(nxt)
+                continue
+            if res.process in ("timeout", "crash"):
+                if not retried:
+                    retried = True
+                    continue
+                last = (res.log_tail.strip().splitlines() or [""])[-1]
+                raise JobFailed(job.screen, "baseline-diverged",
+                                f"the baseline with every mutant off did not finish ({res.process}): {last}")
+            if res.process == "build_error":
+                raise JobFailed(job.screen, "build-failed", "the switched sources did not build at the baseline")
+            return res
+
+    def _items(self, job: Job, res: RunResult, engine, platform: str) -> tuple[list[Item], list[TestRef]]:
+        from . import mutant_switch as ms
+        from . import run as vrun
+        items: list[Item] = []
+        reach = res.reach or {}
+        for r in job.rows:
+            items.append(Item(r.key, r.unit, [r], row_label(*r.key[1:]), True, reach.get(r)))
+        repo = os.path.realpath(self.store.repo_root)
+        units: list[TestRef] = []
+        packages: dict = {}
+        raw = res.raw or []
+        unit_items = []
+        unit_verdicts: dict = {}
+        for u in job.unit_sites:
+            refs = []
+            if u.implemented:
+                for r in raw:
+                    for file, container in u.sites:
+                        if vrun._unit_matches(platform, r, file, container, u.case, packages):
+                            rec = os.path.relpath(os.path.realpath(file), repo).replace(os.sep, "/")
+                            ref = TestRef(("unit", u.target, u.case), f"helper:{u.target}", rec,
+                                          tuple(r.titles) if platform == "web" else (), r.container, r.name)
+                            if ref not in refs:
+                                refs.append(ref)
+                                status = {"passed": "passed", "failed": "failed"}.get(r.status, "none")
+                                unit_verdicts[ref] = Verdict(status, (r.duration_ms or 0) / 1000, "")
+                            break
+            units += refs
+            unit_items.append(Item(("unit", u.target, u.case), f"helper:{u.target}", refs,
+                                   unit_label(u.target, u.case)))
+        if res.reach_file is not None and units:
+            got = ms.read_reach(Path(res.reach_file), units, platform, engine.unmarked_refs(units))
+        else:
+            got = {}
+        for it in unit_items:
+            rs = [got.get(r) for r in it.refs]
+            if not rs or any(x is None for x in rs):
+                it.reach = None
+            else:
+                acc = ms.Reach()
+                for x in rs:
+                    acc.mutants |= x.mutants
+                    acc.entries |= x.entries
+                it.reach = acc
+        res.verdicts.update(unit_verdicts)
+        if res.reach is None:
+            for it in items:
+                it.reach = None
+        return items + unit_items, units
+
+    def _check_entries(self, pair, items, board, plan, dropped) -> None:
+        """07 §8 step 6: a method unit with eligible rows whose depth-0 function entries nobody reached."""
+        if any(it.reach is None for it in items if it.eligible):
+            return
+        reached = set()
+        for it in items:
+            if it.reach is not None:
+                reached |= it.reach.entries
+        for path, scopes in plan.items():
+            for s in scopes:
+                if s.depth != 0 or not s.entry or not s.unit.startswith("method:"):
+                    continue
+                if not any(it.eligible and it.unit == s.unit for it in items):
+                    continue
+                f = next((f for f in board.files[path].functions if f.body_open == s.body_open), None)
+                n = board.n_of.get((path, f.decl_start)) if f is not None else None
+                if not n or -n in dropped or path in dropped:
+                    continue
+                if n not in reached:
+                    raise JobFailed(pair.screen, "baseline-diverged",
+                                    f"the switched source of {path} was not loaded (no entry was reached)")
+
+    def _carry(self, pair, strat: Strategy, hashes: dict, selected) -> list[str]:
+        """07 §12: K / tried / killer by mutant id for the units whose hash did not change."""
+        if self.o.force and not selected:
+            return []
+        state = read_state(state_path(self.store.dir, pair.screen, pair.platform))
+        if state is None or state.get("baselineUnstable") or state.get("operatorSetVersion") != mx.OPERATOR_SET_VERSION:
+            return []
+        same_inputs = state.get("inputsHash") == pair.run["inputs"]["hash"]
+        old_units = state.get("units") or {}
+        carry = []
+        for unit, h in hashes.items():
+            if self.o.force and unit in selected:
+                continue                      # --force with --method / --target drops the chosen units only
+            old = old_units.get(unit)
+            if isinstance(old, dict) and (same_inputs or old.get("unitHash") == h):
+                carry.append(unit)
+        by_key = {it.key: it for it in strat.items}
+        ids = {c.id for c in strat.cands}
+        for t in state.get("tests") or []:
+            key = _key_from(t.get("key"))
+            it = by_key.get(key)
+            if it is None or it.unit not in carry or not it.eligible:
+                continue
+            for mid, k in (t.get("tried") or {}).items():
+                if mid in ids and k in ("alive", "killed", "noverdict"):
+                    strat.K[(mid, key)] = k
+                    strat.tried[key].add(mid)
+            for mid, k in (t.get("settled") or {}).items():
+                if mid in ids and k in ("alive", "killed", "noverdict"):
+                    strat.K.setdefault((mid, key), k)
+            killer = t.get("killer")
+            if isinstance(killer, str) and strat.K.get((killer, key)) == "killed":
+                strat.killer[key] = killer
+        return carry
+
+    def _changed_after(self, run: dict, engine) -> list[str]:
+        from .workdir import check_inputs
+        cm = getattr(engine, "copy_map", None)
+        if cm is None:
+            return check_inputs(run, None, Path(self.store.repo_root))
+        outside = {"inputs": {"files": [f for f in (run.get("inputs") or {}).get("files") or []
+                                        if cm.to_copy(f["path"]) is None]}}
+        return check_inputs(outside, None, Path(self.store.repo_root))
+
+    def _record(self, pair, job, items, strat: Strategy, closing_failed, at, duration_ms, pm, selected, carried,
+                rows_done):
+        rep = pair.report
+        run = pair.run
+        mutants = []
+        pending = 0
+        for m, c in zip(pm.mutants, strat.cands):
+            status = strat.status_of(c)
+            if status is None:
+                pending += 1
+                continue
+            d = m.as_record()
+            d["status"] = status
+            d["killedBy"] = [_killed_key(k) for k in strat.killed_by(c)] if status == "killed" else []
+            mutants.append(d)
+        # 01 §5.3's order, which validate_record(strict) checks: the operator NAME breaks a tie of (line, column)
+        # (07 §5.6 ranks it instead; the record follows 01 so it can be written).
+        mutants.sort(key=lambda d: (d["path"].encode("utf-8"), d["line"], d["column"], d["operator"]))
+        by_key = {it.key: it for it in items}
+        rows = []
+        for e in run.get("expected") or []:
+            key = ("row", e["method"], e["branch"], e["also"])
+            it = by_key.get(key) or Item(key, f"method:{e['method']}", [], row_label(*key[1:]), False)
+            det, killer, tried = strat.detected(it, closing_failed)
+            rows.append({"method": e["method"], "branch": e["branch"], "also": e["also"], "detected": det,
+                         "killer": killer, "mutantsTried": tried})
+        units = []
+        for u in run.get("unit") or []:
+            key = ("unit", u["target"], u["case"])
+            it = by_key.get(key) or Item(key, f"helper:{u['target']}", [], unit_label(u["target"], u["case"]), False)
+            det, killer, tried = strat.detected(it, closing_failed)
+            units.append({"target": u["target"], "case": u["case"], "detected": det, "killer": killer,
+                          "mutantsTried": tried})
+        incomplete = []
+        if strat.cut:
+            incomplete.append("budget")
+        if self.o.rows_only:
+            incomplete.append("rows-only")
+        if selected is not None:
+            outside = [u for u in pm.plan.units if u not in selected]
+            if any(u not in carried for u in outside) or strat_untried_outside(strat, selected):
+                incomplete.append("selection")
+        if pm.capped:
+            incomplete.append("site-cap")
+        complete = not incomplete and pending == 0 and not strat.untried_left()
+        if not complete and not incomplete:
+            incomplete.append("selection" if selected is not None else "budget")
+        rep.incomplete = incomplete if not complete else []
+        exit_code = pair_exit_of(rows, units, closing_failed)
+        command = ["jsonui-test", "verify", "mutate", pair.screen, "--platform", pair.platform]
+        for m in self.o.methods:
+            command += ["--method", m]
+        for t in self.o.targets:
+            command += ["--target", t]
+        if self.o.rows_only:
+            command.append("--rows-only")
+        doc = {
+            "format": record.FORMAT, "version": record.VERSION, "kind": "mutation",
+            "screen": pair.screen, "platform": pair.platform,
+            "tool": {"name": "jsonui-test", "version": __version__},
+            "run": {"at": at, "durationMs": duration_ms, "command": command, "exit": exit_code},
+            "inputs": run["inputs"], "complete": complete, "mutants": mutants, "rows": rows, "unit": units,
+        }
+        rep.complete = complete
+        rep.exit = exit_code
+        rep.rows, rep.unit = _counts(rows), _counts(units)
+        rep.mutants = _mutant_counts(mutants, pending)
+        return doc, {"rows": rep.rows, "unit": rep.unit, "mutants": rep.mutants}
+
+    def _save_state(self, pair, items, strat: Strategy, hashes, rows_done, closing_failed) -> None:
+        tests = []
+        if not closing_failed:
+            for it in items:
+                reach = None
+                if it.reach is not None:
+                    reach = sorted(c.id for c in strat.cands if c.k and c.k in it.reach.mutants)
+                tests.append({"key": _key_json(it.key), "eligible": it.eligible, "reach": reach,
+                              "tried": {cid: strat.K[(cid, it.key)] for cid in sorted(strat.tried[it.key])
+                                        if (cid, it.key) in strat.K},
+                              "killer": strat.killer.get(it.key),
+                              # K from B (10.4), apart from `tried` (not counted in mutantsTried)
+                              "settled": {c.id: strat.K[(c.id, it.key)] for c in strat.cands
+                                          if (c.id, it.key) in strat.K and c.id not in strat.tried[it.key]}})
+        mutants = {} if closing_failed else {c.id: s for c in strat.cands for s in [strat.status_of(c)] if s}
+        doc = {"format": STATE_FORMAT, "version": STATE_VERSION, "tool": __version__,
+               "operatorSetVersion": mx.OPERATOR_SET_VERSION, "inputsHash": pair.run["inputs"]["hash"],
+               "rowsDone": rows_done, "units": {u: {"unitHash": h} for u, h in sorted(hashes.items())},
+               "tests": tests, "mutants": mutants, "baselineUnstable": closing_failed}
+        _write_state(state_path(self.store.dir, pair.screen, pair.platform), doc)
+
+    def _write_empty(self, pair: Pair, job: Job, plan) -> None:
+        """07 §14, last paragraph: no unit has a scope; no engine, no baseline."""
+        rep = pair.report
+        run = pair.run
+        self.line(pair, "0 mutants (0 skipped_equivalent) in 0 file(s)")
+        for unit in plan.units:
+            if unit in plan.missing:
+                self.line(pair, f"{unit}: {plan.missing[unit]}")
+        passed_rows = {(t["method"], t["branch"], t["also"]) for t in run.get("tests") or []
+                       if t["status"] == "passed"}
+        rows = [{"method": e["method"], "branch": e["branch"], "also": e["also"],
+                 "detected": "not_applicable" if (e["method"], e["branch"], e["also"]) in passed_rows else "unknown",
+                 "killer": None, "mutantsTried": 0} for e in run.get("expected") or []]
+        units = [{"target": u["target"], "case": u["case"],
+                  "detected": "not_applicable" if u["status"] == "passed" else "unknown", "killer": None,
+                  "mutantsTried": 0} for u in run.get("unit") or []]
+        exit_code = pair_exit_of(rows, units, False)
+        command = ["jsonui-test", "verify", "mutate", pair.screen, "--platform", pair.platform]
+        doc = {"format": record.FORMAT, "version": record.VERSION, "kind": "mutation", "screen": pair.screen,
+               "platform": pair.platform, "tool": {"name": "jsonui-test", "version": __version__},
+               "run": {"at": _utc_now(), "durationMs": 0, "command": command, "exit": exit_code},
+               "inputs": run["inputs"], "complete": True, "mutants": [], "rows": rows, "unit": units}
+        try:
+            path = record.write_record(self.store.dir, doc)
+        except record.VerifyRecordError as e:
+            self._fail(pair, "build-failed", f"the record was not written ({e.args[0]})")
+            return
+        rep.state, rep.record, rep.complete, rep.exit = "written", str(path), True, exit_code
+        rep.rows, rep.unit, rep.mutants = _counts(rows), _counts(units), _mutant_counts([])
+        self.line(pair, f"rows 0/{len(rows)} detected, unit 0/{len(units)} detected — killed 0, survived 0, "
+                        "no_coverage 0, timeout 0, build_error 0, skipped_equivalent 0 — complete")
+        self.line(pair, f"wrote {path.name}")
+
+
+def strat_untried_outside(strat: Strategy, selected: set) -> bool:
+    return any(it.eligible and it.unit not in selected and not strat.done(it) for it in strat.items)
+
+
+def _killed_key(key: tuple) -> dict:
+    if key[0] == "row":
+        return {"method": key[1], "branch": key[2], "also": key[3]}
+    return {"target": key[1], "case": key[2]}
+
+
+def run_mutate(app_dir: Path, options: MutateOptions, progress=None) -> MutateReport:
+    """07 §3. Never raises: what cannot start is report.error with exit 2; a signal ends with 128 + its number."""
+    say = progress or (lambda _line: None)
+    runner = _Run(app_dir, options, say, _say_err)
+    held = proc.hold_interrupts()
+    saved = proc.trap_interrupts()
+    try:
+        proc.release_interrupts(held)
+        try:
+            return runner.main()
+        except _CannotStart as e:
+            runner.report.error = str(e.args[0])
+            runner.report.pairs = []
+            runner.report.exit = EXIT_CANNOT_START
+            _say_err(f"verify mutate: cannot start — {runner.report.error}")
+            return runner.report
+    except proc.Interrupted as e:
+        runner.report.exit = 128 + int(e.args[0])
+        return runner.report
+    finally:
+        proc.ignore_interrupts(saved)
+        proc.kill_live()
+        proc.restore_interrupts(saved)
