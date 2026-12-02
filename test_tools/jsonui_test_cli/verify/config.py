@@ -255,12 +255,13 @@ def load(app_dir: Path, platform: str) -> PlatformConfig:
     VerifyNotConfigured(platform) when test.verify.<platform> is absent."""
     app_dir = Path(app_dir)
     doc = read_app_config(app_dir)
-    test = doc.get("test")
-    if test is not None and not isinstance(test, dict):
+    # Absent is "not configured"; present but not an object (null included) is an error.
+    if "test" in doc and not isinstance(doc["test"], dict):
         raise VerifyConfigError("test.verify must be an object")
-    verify = test.get("verify") if isinstance(test, dict) else None
-    if verify is not None and not isinstance(verify, dict):
+    test = doc.get("test") or {}
+    if "verify" in test and not isinstance(test["verify"], dict):
         raise VerifyConfigError("test.verify must be an object")
+    verify = test.get("verify")
     if verify is None:
         raise VerifyNotConfigured(platform)
     for key, value in verify.items():
