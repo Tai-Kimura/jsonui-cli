@@ -72,6 +72,13 @@ def copy_app(dst: Path) -> Path:
     return dst
 
 
+def commit_native(app: Path) -> None:
+    """The build files android_project / ios_package wrote, in one more commit ("verify-app native build files"), so
+    the copy's git status shows only what a run changes (.gitignore keeps local.properties and build outputs out)."""
+    _git(app, "add", "-A")
+    _git(app, "commit", "-q", "-m", "verify-app native build files")
+
+
 def android_sdk() -> Path | None:
     for v in (os.environ.get("ANDROID_HOME"), os.environ.get("ANDROID_SDK_ROOT")):
         if v and Path(v).is_dir():
