@@ -1880,6 +1880,16 @@ def cmd_verify_status(args):
     return status.exit
 
 
+def cmd_verify_mutate(args):
+    """Handle 'verify mutate' — mutation-test the generated tests and record it."""
+    from .verify.mutate import MutateOptions, run_mutate, to_json
+    report = run_mutate(Path.cwd(), MutateOptions.from_args(args),
+                        progress=(lambda line: print(line, file=sys.stderr)) if args.as_json else print)
+    if args.as_json:
+        print(json.dumps(to_json(report), indent=2, ensure_ascii=False))
+    return report.exit
+
+
 def cmd_generate_unit_stubs(args):
     """Handle 'generate unit-stubs' — declared-vs-implemented case sets."""
     from pathlib import Path as _Path
@@ -3815,6 +3825,40 @@ def main():
     verify_status_parser.add_argument("--json", dest="as_json", action="store_true",
                                       help="Machine-readable output")
 
+    verify_mutate_parser = verify_subparsers.add_parser(
+        "mutate",
+        help="Mutation-test the generated branch tests and unit-contract tests: insert one bug at a time "
+             "in a temporary copy (web: through a config outside the project), run the tests that reach it "
+             "and write <screen>.<platform>.mutation.json. Run 'verify run' first. Exit 0 pass / "
+             "1 a row or case not detected / 2 cannot start / 3 unmeasured, composed 2 > 1 > 3 > 0")
+    verify_mutate_parser.add_argument("screens", nargs="*", metavar="SCREEN",
+                                      help="Screen ids, or _app (default: every screen whose records are "
+                                           "not up to date)")
+    verify_mutate_parser.add_argument("--platform", action="append", choices=["web", "android", "ios"],
+                                      help="Platform(s) to mutate (default: jui.config.json platforms)")
+    verify_mutate_parser.add_argument("--method", action="append", default=[],
+                                      help="Only this contracted method's rows (one screen)")
+    verify_mutate_parser.add_argument("--target", action="append", default=[],
+                                      help="Only this unit-contract target's cases (one screen or _app)")
+    verify_mutate_parser.add_argument("--budget", type=float, default=None,
+                                      help="Minutes for the whole run, 0 = no limit "
+                                           "(default: test.verify.mutate.budgetMinutes, else 60)")
+    verify_mutate_parser.add_argument("--screen-budget", type=float, default=None,
+                                      help="Minutes per screen and platform, 0 = no limit "
+                                           "(default: test.verify.mutate.screenBudgetMinutes)")
+    verify_mutate_parser.add_argument("--lock-wait", type=int, default=600,
+                                      help="Seconds to wait for another verify on the same tree")
+    verify_mutate_parser.add_argument("--rows-only", action="store_true",
+                                      help="Stop once every row and case has a verdict")
+    verify_mutate_parser.add_argument("--force", action="store_true",
+                                      help="Do not carry results over from the previous run")
+    verify_mutate_parser.add_argument("--dry-run", action="store_true",
+                                      help="List the mutants that would be made; run nothing")
+    verify_mutate_parser.add_argument("--keep-work", action="store_true",
+                                      help="Keep the work directory and print its path")
+    verify_mutate_parser.add_argument("--json", dest="as_json", action="store_true",
+                                      help="Machine-readable output")
+
     pregrant_parser = subparsers.add_parser(
         "pregrant",
         help="Establish per-run permission baselines before the test process "
@@ -3890,6 +3934,8 @@ def main():
             return cmd_verify_run(args)
         if getattr(args, "verify_action", None) == "status":
             return cmd_verify_status(args)
+        if getattr(args, "verify_action", None) == "mutate":
+            return cmd_verify_mutate(args)
         verify_parser.print_help()
         return 0
     elif args.command in ["generate", "g"]:
