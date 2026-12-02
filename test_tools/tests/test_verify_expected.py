@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import copy
 import shutil
+from pathlib import Path
 
 import pytest
 
@@ -136,3 +137,45 @@ def test_expected_units_of_app(app):
     units = expected_units(report, "_app", "web", ["web"])
     assert [(u.target, u.case, u.implemented) for u in units] == [("ApiClient", "retries_once", False)]
     assert [u.target for u in expected_units(report, "register", "web", ["web"])] == ["PasswordStrength"] * 2
+
+
+# --- the generator's output, byte for byte, before and after bind_screen (09 L1-3) ---
+
+GENERATED = Path(__file__).parent / "fixtures" / "verify" / "generated"
+
+
+def _with_controls(tmp_path):
+    """§21.1 plus a row naming a harness condition on every platform (control copies everywhere)."""
+    spec = copy.deepcopy(SPEC)
+    spec["branchContracts"]["methods"]["onSubmit"]["branches"].append(
+        {"when": {"data.email": "x", "harness.session": "absent"}, "then": {"api": "none"}})
+    app = make_project(tmp_path / "app", spec=spec, generate=False, commit=False)
+    write(app / "docs/screens/json/app_contracts.spec.json", {
+        "type": "app_contracts_spec",
+        "harnessConditions": {"session": {"values": ["present", "absent"], "default": "present",
+                                          "reason": "the session decides the first screen"}}})
+    return app
+
+
+def test_the_generator_output_is_byte_identical_to_the_release_before(tmp_path):
+    """The files under fixtures/verify/generated were written by the generator of f9e0c68d6 (before
+    bind_screen and the test-name functions were cut out) from this same input."""
+    app = _with_controls(tmp_path)
+    for p in ALL:
+        generate_branch_tests("register", app, platform=p, package=PACKAGE, module=MODULE, config_platforms=ALL,
+                              condition_controls=True, out_dir=f"out/{p}", harness_dir=f"harness/{p}")
+    expected = sorted(f.relative_to(GENERATED) for f in GENERATED.rglob("*") if f.is_file())
+    got = sorted(f.relative_to(app / "out") for f in (app / "out").rglob("*") if f.is_file())
+    assert got == expected
+    for rel in expected:
+        assert (app / "out" / rel).read_bytes() == (GENERATED / rel).read_bytes(), rel
+
+
+def test_web_control_copies_are_expected_and_generated(tmp_path):
+    app = _with_controls(tmp_path)
+    report = generate_branch_tests("register", app, platform="web", config_platforms=ALL, condition_controls=True)
+    bound = bind_screen("register", app, platform="web", config_platforms=ALL, condition_controls=True)
+    tests = expected_tests(bound, "web", None)
+    assert any(t.control for t in tests)
+    assert {(t.container, t.name) for t in tests} == generated_names(report.test_file, "web", "register")
+    assert len(expected_keys(tests)) == 6

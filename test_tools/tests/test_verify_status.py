@@ -240,3 +240,29 @@ def test_10_excluded_count():
     spec2 = copy.deepcopy(SPEC)
     spec2["branchContracts"]["methods"]["onSubmit"]["excludedOutcomes"]["api.createUser"]["500"]["by"] = "unit"
     assert status.excluded_count(spec2, parse_declarations(spec2), "web", ["web"]) == (1, 1)
+
+
+def test_no_record(tmp_path, monkeypatch, capsys):
+    isolate(monkeypatch, tmp_path / "base")
+    root = make_project(tmp_path / "app")
+    st, lines = _status(root, capsys)
+    assert st.exit == 3
+    assert lines[1] == "[web] register: run none; mutation none"
+    assert "[web] register:   unmeasured onSubmit branch 1 (no run record)" in lines
+    assert lines[2].endswith("unspecified unmeasured")
+
+
+def test_an_unreadable_generated_file_is_unmeasured(app, capsys):
+    gen = app / "tests/unit/generated/register.branches.test.ts"
+    gen.write_bytes(b"\xff\xfe not utf-8")
+    st, lines = _status(app, capsys)
+    assert "[web] register:   unmeasured onSubmit branch 1 (generated test file is unreadable)" in lines
+    item = st.platforms[0].screens[0].items[0]
+    assert item["checks"]["test"] is None and item["state"] == "unmeasured"
+
+
+def test_unit_cases_for_other_platforms_only_are_excluded():
+    spec = copy.deepcopy(SPEC)
+    spec["unitContracts"][0]["cases"].append({"name": "ios_only", "platforms": ["ios"]})
+    assert status.excluded_count(spec, parse_declarations(spec), "web", ["web"]) == (3, 0)
+    assert status.excluded_count(spec, parse_declarations(spec), "web", ["web", "ios"]) == (2, 0)
