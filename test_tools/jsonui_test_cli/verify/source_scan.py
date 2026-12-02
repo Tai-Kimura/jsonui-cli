@@ -266,25 +266,28 @@ def _matching_open(code: str, close_pos: int) -> int | None:
 def _ts_type_braces(code: str, open_pos: int, close_pos: int, classifying: int | None = None) -> bool:
     """Are these braces a TypeScript type literal (06 §11.2 step 2, the ts rule)? The next
     character after "}" is one of > ) , | & [ (or the "{" being classified), and what comes
-    before "{" is one of : < , | & ( [ =>, or the word extends or keyof."""
-    k = close_pos + 1
-    while k < len(code) and code[k].isspace():
-        k += 1
-    if not (k < len(code) and (code[k] in ">),|&[" or (classifying is not None and k == classifying))):
-        return False
+    before "{" is one of : < , | & ( [ =>, or the word extends or keyof. After "=>" the next
+    character must be one of > | & [ (or the "{" being classified): ) and , there would take an
+    arrow function's body passed as an argument for a type."""
     j = open_pos - 1
     while j >= 0 and code[j].isspace():
         j -= 1
-    if j >= 0 and code[j] in ":<,|&([":
-        return True
-    if j >= 1 and code[j - 1:j + 1] == "=>":
-        return True
-    for word in ("extends", "keyof"):
-        n = len(word)
-        if j >= n - 1 and code[j - n + 1:j + 1] == word and (
-                j < n or not (code[j - n].isalnum() or code[j - n] == "_")):
-            return True
-    return False
+    arrow = j >= 1 and code[j - 1:j + 1] == "=>"
+    before = arrow or (j >= 0 and code[j] in ":<,|&([")
+    if not before:
+        for word in ("extends", "keyof"):
+            n = len(word)
+            if j >= n - 1 and code[j - n + 1:j + 1] == word and (
+                    j < n or not (code[j - n].isalnum() or code[j - n] == "_")):
+                before = True
+                break
+    if not before:
+        return False
+    k = close_pos + 1
+    while k < len(code) and code[k].isspace():
+        k += 1
+    after = ">|&[" if arrow else ">),|&["
+    return k < len(code) and (code[k] in after or (classifying is not None and k == classifying))
 
 
 def _head_start(code: str, open_pos: int, language: str | None = None) -> int:
