@@ -82,9 +82,16 @@ def run_native(argv: list[str], *, cwd: Path, env: dict[str, str], timeout_sec: 
     started = time.monotonic()
     timed_out = False
     with open(stdout_path, "wb") as out, open(stderr_path, "wb") as err:
-        proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
-                                stdout=out, stderr=err, start_new_session=True)
-        _LIVE.add(proc)
+        # No signal between starting the child and recording it in _LIVE (06 §16.1); the
+        # child itself starts with the signals unblocked.
+        held = hold_interrupts()
+        try:
+            proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                                    stdout=out, stderr=err, start_new_session=True,
+                                    preexec_fn=_unblock_in_child if held is not None else None)
+            _LIVE.add(proc)
+        finally:
+            release_interrupts(held)
         try:
             try:
                 proc.wait(timeout=timeout_sec)
@@ -326,3 +333,28 @@ def kill_live() -> None:
         if proc.poll() is None:
             _kill_group(proc)
         _LIVE.discard(proc)
+
+
+_HELD = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+
+
+def hold_interrupts():
+    """Block the three signals (they stay pending); returns the mask to give back to
+    `release_interrupts`. For the short windows of 06 §16.1."""
+    try:
+        return signal.pthread_sigmask(signal.SIG_BLOCK, _HELD)
+    except (AttributeError, ValueError, OSError):
+        return None
+
+
+def release_interrupts(previous) -> None:
+    if previous is None:
+        return
+    try:
+        signal.pthread_sigmask(signal.SIG_SETMASK, previous)
+    except (AttributeError, ValueError, OSError):
+        pass
+
+
+def _unblock_in_child() -> None:
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, _HELD)

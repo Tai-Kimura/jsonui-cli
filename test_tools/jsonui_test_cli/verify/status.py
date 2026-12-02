@@ -109,6 +109,14 @@ def excluded_count(spec: dict, declarations, platform: str, project_platforms: l
     for u in getattr(declarations, "unreached_ops", []) or []:
         if u.platforms is None or platform in u.platforms:
             excluded += 1
+    # Unit cases only for platforms outside this screen's ones, as the viewer counts them.
+    for contract in (spec or {}).get("unitContracts") or []:
+        if not isinstance(contract, dict):
+            continue
+        for case in contract.get("cases") or []:
+            case_platforms = case.get("platforms") if isinstance(case, dict) else None
+            if isinstance(case_platforms, list) and case_platforms and not (set(case_platforms) & effective):
+                excluded += 1
     return excluded, by_unit
 
 
@@ -123,15 +131,18 @@ _IOS = re.compile(r"[ ]{2}@MainActor func (test_([A-Za-z_][A-Za-z0-9_]*?)_branch
 _PACKAGE_LINE = re.compile(r"package ([\w.]+)")
 
 
-def generated_names(path: Path, platform: str, screen: str) -> set[tuple[str, str]]:
-    """(container, name) of every test line in a screen's generated file (01 §3.4); empty without one.
+def generated_names(path: Path, platform: str, screen: str) -> set[tuple[str, str]] | None:
+    """(container, name) of every test line in a screen's generated file (01 §3.4); empty without one,
+    None when the file is there but cannot be read (06 §17.1 step 4).
     web: (describe, it title); Android: (<file package>.<Pascal>BranchesTest, function name);
     iOS: (<Pascal>BranchesTest, function name)."""
     from ..branch_tests import _pascal
+    if not Path(path).exists():
+        return set()
     try:
         text = Path(path).read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
-        return set()
+        return None
     out: set[tuple[str, str]] = set()
     describe = None
     package = ""
@@ -252,7 +263,9 @@ def _detected(state: RecordState, entries: list[dict], key_of, key):
     return None, "mutation not run"
 
 
-def _state(test: bool, test_why, latest, latest_why, detected, detected_why) -> tuple[str, str | None]:
+def _state(test, test_why, latest, latest_why, detected, detected_why) -> tuple[str, str | None]:
+    if test is None:
+        return "unmeasured", test_why
     if not test:
         return "broken", test_why
     if latest is False:
@@ -313,10 +326,11 @@ def _pair(app_dir: Path, plan, cfg, store, hashes, screen: str, platform: str, a
     unit_key = lambda x: (x["target"], x["case"])  # noqa: E731
     for e in expected:
         key = (e.method, e.branch, e.also)
-        test = (e.container, e.name) in names
+        test = None if names is None else (e.container, e.name) in names
         latest, lwhy = _latest(r_doc, r_state, (r_doc or {}).get("tests", []), row_key, key, False)
         detected, dwhy = _detected(m_state, (m_doc or {}).get("rows", []), row_key, key)
-        state, why = _state(test, "no test in the generated file", latest, lwhy, detected, dwhy)
+        state, why = _state(test, "generated test file is unreadable" if test is None
+                            else "no test in the generated file", latest, lwhy, detected, dwhy)
         rows[state] += 1
         pair.items.append({"kind": "row", "method": e.method, "branch": e.branch, "also": e.also, "state": state,
                            "checks": {"spec": True, "test": test, "detected": detected, "latest": latest},
@@ -372,7 +386,11 @@ def read_status(app_dir: Path, *, screens, platforms) -> VerifyStatus:
     try:
         try:
             proc.sweep_stale(base, COMMAND)
-            run_dir = proc.new_run_dir(base, "status")
+            held = proc.hold_interrupts()
+            try:
+                run_dir = proc.new_run_dir(base, "status")
+            finally:
+                proc.release_interrupts(held)
         except OSError as e:
             return fail(f"cannot write {base}: {e.strerror or e}")
         proc.set_run_dir(run_dir)

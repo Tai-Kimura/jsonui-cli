@@ -290,13 +290,21 @@ def run_verify(app_dir: Path, *, screens, platforms, coverage, timeout, lock_wai
     if not any(kind != "na" for p in plan.platforms for _s, kind, _r in plan.pairs[p]):
         return fail_app(_nothing_reason(plan, screens))
 
+    # The handlers go in with the signals held, so none arrives before the try below
+    # (06 §16.1); the held ones are delivered once inside it.
+    held = proc.hold_interrupts()
     saved = proc.trap_interrupts()
     base = record.verify_base()
     run_dir: Path | None = None
     try:
+        proc.release_interrupts(held)
         try:
             proc.sweep_stale(base, command)
-            run_dir = proc.new_run_dir(base, "run")
+            held = proc.hold_interrupts()   # the folder is made and known before a signal lands
+            try:
+                run_dir = proc.new_run_dir(base, "run")
+            finally:
+                proc.release_interrupts(held)
         except OSError as e:
             return fail_app(f"cannot write {base}: {e.strerror or e}")
         proc.set_run_dir(run_dir)
@@ -317,7 +325,10 @@ def run_verify(app_dir: Path, *, screens, platforms, coverage, timeout, lock_wai
         except _CannotStart as e:
             return fail_app(str(e.args[0]))
         for platform in plan.platforms:
-            summary.platforms.append(session.run_platform(platform))
+            # Joined before the platform runs, so an interrupt keeps its finished pairs (06 §16.1).
+            current = PlatformSummary(platform, 0, "pass")
+            summary.platforms.append(current)
+            summary.platforms[-1] = session.run_platform(platform, current)
         composed = [p.exit for p in summary.platforms if p.verdict != "not_applicable"]
         if not composed:
             # 0 pairs composed would read as a pass (06 §2.3).
@@ -325,6 +336,8 @@ def run_verify(app_dir: Path, *, screens, platforms, coverage, timeout, lock_wai
         summary.exit = compose_exit(composed)
         return summary
     except proc.Interrupted as e:
+        for p in summary.platforms:
+            _compose_platform(p)
         summary.exit = 128 + int(e.args[0])
         return summary
     finally:
@@ -337,6 +350,16 @@ def run_verify(app_dir: Path, *, screens, platforms, coverage, timeout, lock_wai
                 shutil.rmtree(run_dir, ignore_errors=True)
         proc.clear_run_dir()
         proc.restore_interrupts(saved)
+
+
+def _compose_platform(p: PlatformSummary) -> None:
+    """The verdict of a platform from the pairs it holds (used when a run is interrupted)."""
+    composed = [s.exit for s in p.screens if s.verdict != "not_applicable"]
+    if composed:
+        p.exit = compose_exit(composed)
+        p.verdict = EXIT_VERDICT[p.exit]
+    elif p.screens:
+        p.exit, p.verdict = 0, "not_applicable"
 
 
 def _app_rules(app_dir: Path, plan: _Plan):
@@ -384,9 +407,9 @@ class _Session:
 
     # -- one platform --
 
-    def run_platform(self, platform: str) -> PlatformSummary:
+    def run_platform(self, platform: str, out: PlatformSummary | None = None) -> PlatformSummary:
         rows = self.plan.pairs[platform]
-        out = PlatformSummary(platform, 0, "pass")
+        out = out if out is not None else PlatformSummary(platform, 0, "pass")
         pending_na: list[str] = []   # not-applicable lines held until the platform shows another line
         shown = False
 
@@ -412,9 +435,16 @@ class _Session:
                 pending_na.append(line)
 
         def the_rest(reason: str) -> None:
+            # A pair that was not applicable stays so; only the pairs that would have run cannot start.
             done = {s.screen for s in out.screens}
-            for screen, _kind, _reason in rows:
-                if screen not in done:
+            for screen, kind, own in rows:
+                if screen in done:
+                    continue
+                if kind == "na":
+                    not_applicable(screen, own)
+                elif kind == "cannot":
+                    cannot(screen, own)
+                else:
                     cannot(screen, reason)
 
         to_run = [r for r in rows if r[1] == "run"]
@@ -682,10 +712,12 @@ class _Session:
             pair.verdict, pair.exit = "unmeasured", EXIT_UNMEASURED
             return pair
 
-        try:
-            inputs = record.build_inputs([(os.fspath(p), role) for p, role in entries], self.store.repo_root)
-        except ValueError as e:
-            raise _CannotStart(f"cannot record an input: {e}") from None
+        for p, _role in entries:
+            try:
+                record.record_path(p, self.store.repo_root)
+            except ValueError as e:
+                raise _CannotStart(f"cannot record {os.path.abspath(p)} as an input: {e}") from None
+        inputs = record.build_inputs([(os.fspath(p), role) for p, role in entries], self.store.repo_root)
         doc = {
             "format": record.FORMAT, "version": record.VERSION, "kind": "run",
             "screen": screen, "platform": platform,

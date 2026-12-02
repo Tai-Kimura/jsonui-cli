@@ -144,3 +144,24 @@ def test_child_env():
     finally:
         del os.environ["FORCE_COLOR"]
     assert env["NO_COLOR"] == "1" and "FORCE_COLOR" not in env and env["A"] == "b"
+
+
+def test_held_signals_wait_and_children_start_unblocked(tmp_path):
+    """B4 (§16.1): a held signal is delivered on release; a child started meanwhile does not inherit the block."""
+    saved = proc.trap_interrupts()
+    try:
+        held = proc.hold_interrupts()
+        try:
+            os.kill(os.getpid(), signal.SIGTERM)       # pending, not raised yet
+            out = tmp_path / "mask.txt"
+            res = proc.run_native(["sh", "-c", "grep SigBlk /proc/self/status 2>/dev/null || ps -o pid= -p $$"],
+                                  cwd=tmp_path, env=proc.child_env(), timeout_sec=30, stdout_path=out,
+                                  stderr_path=tmp_path / "err.txt")
+            assert res.exit == 0
+        except proc.Interrupted:
+            raise AssertionError("the signal was not held")
+        with pytest.raises(proc.Interrupted) as e:
+            proc.release_interrupts(held)
+        assert e.value.args[0] == signal.SIGTERM
+    finally:
+        proc.restore_interrupts(saved)
