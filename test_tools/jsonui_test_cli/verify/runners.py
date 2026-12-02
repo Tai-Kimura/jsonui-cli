@@ -170,7 +170,23 @@ def android_argv(cfg, classes: list[str], run_dir: Path, coverage: bool, rerun: 
 
 
 def ios_argv(cfg, udid: str, classes: list[str], derived_data: Path, out: Path, coverage: bool) -> list[str]:
-    raise NotImplementedError("ios: L1 §6.5")
+    """xcodebuild test … (06 §6.5)."""
+    raw = cfg.raw
+    argv = ["xcodebuild", "test"]
+    if raw.get("project"):
+        argv += ["-project", raw["project"]]
+    elif raw.get("workspace"):
+        argv += ["-workspace", raw["workspace"]]
+    argv += ["-scheme", raw["scheme"], "-destination", f"platform=iOS Simulator,id={udid}",
+             "-derivedDataPath", str(derived_data), "-resultBundlePath", str(Path(out) / "result.xcresult"),
+             "-parallel-testing-enabled", "NO"]
+    if coverage:
+        argv += ["-enableCodeCoverage", "YES"]
+    argv += ["-test-timeouts-enabled", "YES", "-default-test-execution-time-allowance", "60",
+             "-maximum-test-execution-time-allowance", "120"]
+    argv += [f"-only-testing:{c}" for c in classes]
+    argv += list(raw.get("xcodebuildArgs") or [])
+    return argv
 
 
 _VITEST_STATUS = {"passed": "passed", "failed": "failed", "skipped": "skipped", "pending": "skipped",
@@ -292,8 +308,81 @@ def read_gradle_xml(results_dir: Path, fqcns: list[str], started_at: float,
     return out
 
 
-def read_xcresult(bundle: Path, log_path: Path, out: Path) -> list[RawResult] | None:
-    raise NotImplementedError("ios: L1 §7.1")
+_XCODE_LOG_CASE = re.compile(r"^Test Case '-\[(?P<module>[\w.]+?)\.(?P<cls>\w+) (?P<test>\w+)\]' "
+                             r"(?P<verdict>passed|failed|skipped) \((?P<sec>[0-9.]+) seconds\)")
+_DURATION = re.compile(r"^([0-9.]+)s$")
+
+
+def xcresult_results(data) -> list[RawResult]:
+    """The Test Case nodes of `xcresulttool get test-results tests` (06 §7.1 iOS 2-3)."""
+    rows: list[RawResult] = []
+
+    def first_failure(node):
+        for c in node.get("children") or []:
+            if c.get("nodeType") == "Failure Message":
+                return c.get("name") or ""
+            got = first_failure(c)
+            if got is not None:
+                return got
+        return None
+
+    def walk(node, suite):
+        kind = node.get("nodeType")
+        if kind == "Test Suite":
+            suite = node.get("name") or ""
+        if kind == "Test Case":
+            reported = node.get("name") or ""
+            name = reported[:-2] if reported.endswith("()") else reported
+            if isinstance(node.get("durationInSeconds"), (int, float)):
+                ms = duration_ms(node["durationInSeconds"], 1000)
+            else:
+                m = _DURATION.match(str(node.get("duration") or ""))
+                ms = duration_ms(float(m.group(1)), 1000) if m else None
+            result = node.get("result")
+            if result in ("Passed", "Expected Failure"):
+                status, failure = "passed", None
+            elif result == "Failed":
+                status, failure = "failed", failure_message(first_failure(node) or "")
+            elif result == "Skipped":
+                status, failure = "skipped", None
+            else:
+                status, failure = "failed", failure_message(f"unrecognised result: {result}")
+            rows.append(RawResult(None, suite or "", name, reported, status, ms, failure))
+            return
+        for c in node.get("children") or []:
+            walk(c, suite)
+
+    for n in (data or {}).get("testNodes") or []:
+        walk(n, None)
+    return rows
+
+
+def read_xcresult(bundle: Path, log_path: Path, out: Path, notes: list[str] | None = None) -> list[RawResult] | None:
+    """The result bundle through xcresulttool, else the xcodebuild log (06 §7.1 iOS); None = no result."""
+    from . import proc
+    code, stdout, _err = proc.capture(["xcrun", "xcresulttool", "get", "test-results", "tests", "--path", str(bundle),
+                                       "--compact"])
+    if code == 0:
+        try:
+            (Path(out) / "tests.json").write_text(stdout, encoding="utf-8")
+        except OSError:
+            pass
+        try:
+            rows = xcresult_results(json.loads(stdout))
+        except ValueError:
+            rows = []
+        if rows:
+            return rows
+    rows = []
+    for line in _read_text(log_path).splitlines():
+        m = _XCODE_LOG_CASE.match(line)
+        if m:
+            v = m.group("verdict")
+            rows.append(RawResult(None, m.group("cls"), m.group("test"), m.group("test"), v,
+                                  duration_ms(float(m.group("sec")), 1000), "" if v == "failed" else None))
+    if rows and notes is not None:
+        notes.append("results were read from the xcodebuild log")
+    return rows or None
 
 
 # --- what verify run hands a platform, and what it gets back ---
@@ -629,28 +718,118 @@ def _read_text(path: Path) -> str:
         return ""
 
 
+IOS_MIN_FREE = 5 * 1024 ** 3
+UDID_ENV = "JSONUI_TEST_VERIFY_IOS_UDID"
+
+
+def pick_simulator(destination: dict, listed: dict) -> tuple[str, bool]:
+    """(UDID, was_booted) of the one simulator to run on (06 §15.1); PlatformCannotStart when there is none."""
+    devices = [d for group in (listed.get("devices") or {}).values() for d in group if isinstance(d, dict)]
+    udid = os.environ.get(UDID_ENV) or (destination or {}).get("udid")
+    if udid:
+        found = [d for d in devices if d.get("udid") == udid and d.get("isAvailable")]
+        if not found:
+            raise PlatformCannotStart(f"no available simulator with UDID {udid}")
+        return udid, found[0].get("state") == "Booted"
+    name = (destination or {}).get("name")
+    found = [d for d in devices if d.get("name") == name and d.get("isAvailable")]
+    if not found:
+        raise PlatformCannotStart(f"no available simulator named '{name}'")
+    if len(found) > 1:
+        raise PlatformCannotStart(f"{len(found)} simulators are named '{name}' — give the UDID "
+                                  "(test.verify.ios.destination.udid or JSONUI_TEST_VERIFY_IOS_UDID)")
+    return found[0]["udid"], found[0].get("state") == "Booted"
+
+
+def ios_classes(job) -> tuple[list[str], dict]:
+    """The -only-testing values of a pair (06 §6.5 step 3) and the unit cases that cannot be handed over."""
+    target = job.cfg.raw.get("testTarget")
+    classes: list[str] = []
+    reasons: dict = {}
+    if job.expected:
+        classes.append(f"{target}/{job.expected[0].container}")
+    for u in job.units:
+        if not u.implemented:
+            continue
+        for _file, container in u.sites:
+            if container is None:
+                reasons[(u.target, u.case)] = "the test is not inside an XCTestCase class"
+                continue
+            value = f"{target}/{container}"
+            if value not in classes:
+                classes.append(value)
+    return classes, reasons
+
+
 class IosRunner(Runner):
     platform, language = "ios", "swift"
 
+    def __init__(self) -> None:
+        self.udid: str | None = None
+        self.derived_data: Path | None = None
+
     @contextmanager
     def session(self, base, cfg, run_dir, lock_wait):
-        raise NotImplementedError("ios: L1 §15")
-        yield  # pragma: no cover
+        """06 §15: one simulator, its lock after the tree lock, booted for the run and shut down only if it was not."""
+        from . import proc
+        try:
+            free = shutil.disk_usage(base).free
+        except OSError:
+            free = IOS_MIN_FREE
+        if free < IOS_MIN_FREE:
+            raise PlatformCannotStart(f"less than 5 GiB free at {base} (the iOS build goes there)")
+        code, out, err = proc.capture(["xcrun", "simctl", "list", "devices", "-j"])
+        try:
+            listed = json.loads(out) if code == 0 else {}
+        except ValueError:
+            listed = {}
+        udid, was_booted = pick_simulator(cfg.raw.get("destination") or {}, listed)
+        with proc.lock(base, f"sim-{udid}.lock", lock_wait):
+            code, _out, err = proc.capture(["xcrun", "simctl", "bootstatus", udid, "-b"], timeout_sec=300)
+            if code != 0:
+                raise PlatformCannotStart(f"the simulator {udid} did not boot: {(err.strip().splitlines() or [''])[0]}")
+            self.udid, self.derived_data = udid, Path(run_dir) / "ios" / "DerivedData"
+            try:
+                yield
+            finally:
+                self.udid = None
+                if not was_booted:
+                    try:
+                        proc.capture(["xcrun", "simctl", "shutdown", udid])
+                    except Exception:  # noqa: BLE001 — a failed shutdown is ignored (06 §15.3)
+                        pass
 
     def prepare(self, job):
-        raise NotImplementedError("ios: L1 §6.5")
+        if which("xcodebuild") is None or which("xcrun") is None:
+            return "xcodebuild is not on PATH"
+        return None
 
     def clear_outputs(self, job):
-        raise NotImplementedError("ios: L1 §6.5 step 4")
+        """06 §6.5 step 4: the previous screen's Build/ProfileData, so its coverage is not mixed in."""
+        clear_common_outputs(job.out)
+        if self.derived_data is not None:
+            shutil.rmtree(self.derived_data / "Build" / "ProfileData", ignore_errors=True)
 
     def execute(self, job):
-        raise NotImplementedError("ios: L1 §6.5")
+        from . import proc
+        out = Path(job.out)
+        out.mkdir(parents=True, exist_ok=True)
+        classes, reasons = ios_classes(job)
+        argv = ios_argv(job.cfg, self.udid, classes, self.derived_data, out, job.coverage)
+        at = proc.utc_now()
+        res = proc.run_native(argv, cwd=Path(job.cfg.cwd), env=proc.child_env(), timeout_sec=job.timeout_sec,
+                              stdout_path=out / "stdout.log", stderr_path=out / "stderr.log")
+        rows = read_xcresult(out / "result.xcresult", out / "stdout.log", out, notes=job.notes)
+        return Execution(command=list(argv), exit=res.exit, at=at, duration_ms=res.duration_ms, timed_out=res.timed_out,
+                         results=rows, unit_reasons=reasons, state={"derivedData": self.derived_data})
 
     def read_coverage(self, job, execution, ctx):
-        raise NotImplementedError("ios: L1 §8.3")
+        from . import coverage
+        return coverage.read_ios((execution.state or {}).get("derivedData") or self.derived_data, job.out, ctx)
 
     def arms(self, job, coverage, file_coverage, path, source, extents):
-        raise NotImplementedError("ios: L1 §12.4")
+        from . import unexecuted
+        return unexecuted.ios_arms(path, source, file_coverage.raw)
 
 
 #: The runner of each platform; tests replace entries.

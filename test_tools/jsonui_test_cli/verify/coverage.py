@@ -181,6 +181,106 @@ def read_android(out: Path, ctx: CoverageContext, exec_path: Path | None = None)
     return result
 
 
-def read_ios(derived_data: Path, out: Path, ctx: CoverageContext) -> CoverageResult:
+@dataclass
+class Region:
+    start: int                # index into the source (06 §12.0)
+    end: int                  # exclusive
+    count: int
+    record_name: str
+    first_in_record: bool
+
+
+def ios_binaries(derived_data: Path) -> list[Path]:
+    """The built binaries that may carry coverage, in the order of 06 §8.3 step 2 (existing ones only)."""
+    import plistlib
+    out: list[Path] = []
+    products = sorted(Path(derived_data).glob("Build/Products/*-iphonesimulator"))
+
+    def executable(bundle: Path) -> Path:
+        try:
+            name = plistlib.loads((bundle / "Info.plist").read_bytes()).get("CFBundleExecutable") or bundle.stem
+        except (OSError, ValueError, plistlib.InvalidFileException):
+            name = bundle.stem
+        return bundle / name
+
+    for prod in products:
+        for app in sorted(prod.glob("*.app")):
+            exe = executable(app)
+            out += [exe, exe.with_name(exe.name + ".debug.dylib")]
+            out += [executable(x) for x in sorted(app.glob("PlugIns/*.xctest"))]
+        out += [executable(x) for x in sorted(prod.glob("*.xctest"))]
+    return [p for p in out if p.is_file()]
+
+
+def read_ios(derived_data: Path, out: Path, ctx: CoverageContext, *, timeout_sec: int = 600) -> CoverageResult:
     """`xcrun llvm-cov export` of <DerivedData>/Build/ProfileData (06 §8.3)."""
-    raise NotImplementedError("ios: L1 §8.3")
+    import json
+    import platform as _platform
+    from . import proc
+    from .source_scan import to_index
+    profiles = sorted(Path(derived_data).glob("Build/ProfileData/*/Coverage.profdata"), key=lambda p: p.stat().st_mtime)
+    if not profiles:
+        return unmeasured("xcodebuild wrote no Coverage.profdata")
+    prof, arch = str(profiles[-1]), _platform.machine()
+    kept = [b for b in ios_binaries(derived_data)
+            if proc.capture(["xcrun", "llvm-cov", "export", "-summary-only", "-format=text", "-instr-profile", prof,
+                             "-arch", arch, str(b)])[0] == 0]
+    if not kept:
+        return unmeasured("no built binary carries coverage data for the profile")
+    argv = ["xcrun", "llvm-cov", "export", "-format=text", "-instr-profile", prof, "-arch", arch, str(kept[0])]
+    for b in kept[1:]:
+        argv += ["-object", str(b), "-arch", arch]
+    out = Path(out)
+    res = proc.run_native(argv, cwd=out, env=proc.child_env(), timeout_sec=timeout_sec,
+                          stdout_path=out / "coverage.json", stderr_path=out / "coverage.stderr")
+    err = (out / "coverage.stderr").read_text(encoding="utf-8", errors="replace") if (out / "coverage.stderr").exists() else ""
+    bad = next((line for line in err.splitlines() if "mismatched data" in line), None)
+    if res.exit != 0 or bad:
+        return unmeasured(bad or (err.strip().splitlines() or [f"llvm-cov export exited {res.exit}"])[0])
+    try:
+        data = json.loads((out / "coverage.json").read_text(encoding="utf-8"))["data"][0]
+    except (OSError, ValueError, KeyError, IndexError, TypeError) as e:
+        return unmeasured(f"the llvm-cov export cannot be read: {e}")
+    return ios_files(data, ctx, to_index)
+
+
+def ios_files(data: dict, ctx: CoverageContext, to_index) -> CoverageResult:
+    """Steps 5-7 of 06 §8.3 on the export's data[0]."""
+    files: dict[str, FileCoverage] = {}
+    sources: dict[str, str] = {}
+    for f in data.get("files") or []:
+        name = f.get("filename")
+        if not isinstance(name, str) or not Path(name).exists() or not keeps(Path(name), ctx):
+            continue
+        real = Path(record.canonical_path(name))
+        try:
+            rec = record.record_path(real, ctx.repo_root)
+        except ValueError:
+            continue
+        covered = int(((f.get("summary") or {}).get("lines") or {}).get("covered") or 0)
+        files[str(real)] = FileCoverage(real, rec, covered, [])
+        try:
+            sources[str(real)] = real.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            sources[str(real)] = ""
+    merged: dict[str, dict[tuple[int, int], Region]] = {k: {} for k in files}
+    for fn in data.get("functions") or []:
+        names = fn.get("filenames") or []
+        record_name = fn.get("name") or ""
+        for i, r in enumerate(fn.get("regions") or []):
+            if len(r) < 8 or r[7] != 0 or not (0 <= r[5] < len(names)):
+                continue
+            path = names[r[5]]
+            real = str(Path(record.canonical_path(path))) if Path(path).exists() else path
+            if real not in files:
+                continue
+            src = sources[real]
+            start, end = to_index(src, r[0], r[1], "utf8-1"), to_index(src, r[2], r[3], "utf8-1")
+            got = merged[real].get((start, end))
+            if got is None:
+                merged[real][(start, end)] = Region(start, end, int(r[4]), record_name, i == 0)
+            else:
+                got.count = max(got.count, int(r[4]))
+    for real, fc in files.items():
+        fc.raw = sorted(merged[real].values(), key=lambda g: (g.start, g.end))
+    return CoverageResult(True, None, files)
