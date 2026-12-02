@@ -956,6 +956,7 @@
   "hist.who.user": "You",
   "hist.img.gone": "The original image file is gone: {path}",
   "hist.who.page": "From this page (the jui-viz channel)",
+  "hist.who.review": "From CodeView's review screen (the jui-viz channel)",
   "hist.peer.from.pre": "From ",
   "hist.peer.from": "",
   "hist.harness": "Text the harness added",
@@ -2161,6 +2162,7 @@
     "other": " ({n} attachments)"
   },
   "ev.prompt.sent": "Prompt sent from the browser → {label} \"{head}\"{extra}",
+  "ev.review.sent": "Instruction sent from CodeView's review screen → {label} \"{head}\"",
   "ev.stop.asked": "Stop asked from the browser → {label} (it stops at the next tool boundary)",
   "ev.stop.done": "Stopped → {label} (the browser's stop button)",
   "ev.stop.cancelled": "Stop request taken back → {label}",

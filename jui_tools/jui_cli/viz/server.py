@@ -12,6 +12,8 @@ Routes (design: dev-guide, 05 §3):
   POST /hook/stop   the synchronous --stop hook: {"continue": false, ...} when the page asked the session to stop (the same checks)
   GET  /api/snapshot  the whole state (token)
   POST /api/prompt    a prompt typed in the page for one session (prompt_checks: the page's own origin only)
+  POST /api/review/send  a review instruction from CodeView's review screen for one session (prompt_checks with
+                    review_send.BODY_MAX; review_send.Router: a reserved id, then World.submit_prompt)
   POST /api/attach    one file for a prompt, kept in <viz home>/uploads/<session>/ (the same checks, octet-stream)
   POST /api/attach-remove  an attachment taken off before sending (the same checks)
   POST /api/denial    a card of a call stopped by auto mode: approve (its fixed words as a prompt) or dismiss (the same checks)
@@ -249,8 +251,9 @@ async def _send_all(ctx: "ServerContext", message: dict) -> None:
 
 
 def make_app(ctx: ServerContext) -> web.Application:
-    from . import messaging
+    from . import messaging, review_send
     message_router = None
+    review_router = None
     page = _page_html(ctx) or ""
     hashes = _importmap_hashes(page)
     from .loop_watch import RequestNotes
@@ -568,7 +571,8 @@ def make_app(ctx: ServerContext) -> web.Application:
             verdicts = ctx.world.perms.take_verdicts(channel_id, now_ms())
             if verdicts is None:
                 return web.Response(status=404, text="unknown channel\n")
-            prompts = [{"text": p["text"]} for p in ctx.world.perms.take_prompts(channel_id)]
+            prompts = [{"text": p["text"], **({"sender": p["sender"]} if p.get("sender") else {})}
+                       for p in ctx.world.perms.take_prompts(channel_id)]
             if verdicts or prompts or asyncio.get_running_loop().time() >= deadline:
                 return web.json_response({"verdicts": verdicts, "prompts": prompts})
             await asyncio.sleep(0.1)
@@ -624,9 +628,37 @@ def make_app(ctx: ServerContext) -> web.Application:
             ctx.publish()
         return web.json_response(result)
 
+    async def api_review_send(request: web.Request) -> web.Response:
+        """A review instruction from CodeView's review screen for one session (review_send.py): the checks of
+        prompt_checks with review_send.BODY_MAX, then review_send.Router (an id reserved before sending). The log says the
+        id, the outcome and the session, never the text."""
+        nonlocal review_router
+        refused = prompt_checks(request, ctx, review_send.BODY_MAX)
+        if refused is not None:
+            log(f"refused: /api/review/send ({refused.text.strip()})")
+            return refused
+        body = await _capped_json(request, review_send.BODY_MAX)
+        if isinstance(body, web.Response):
+            return body
+        if ctx.world is None or ctx.talk is None:
+            return web.Response(status=503, text="review sending is unavailable\n")
+        if review_router is None:
+            review_router = review_send.Router(ctx.world, ctx.talk)
+        try:
+            result = await review_router.send(body)
+        except review_send.Refused as exc:
+            return web.Response(status=exc.status, text=str(exc) + "\n")
+        log(f"review send: {result['id']} -> {result['state']} ({result['sessionId']})")
+        if ctx.publish:
+            ctx.publish()
+        return web.json_response(result)
+
     async def api_prompt(request: web.Request) -> web.Response:
         """A prompt typed in the page's 応答の履歴 tab, for one session (requester's ruling, 10-19: "別端末からは送れなくて
-        いいよ"). Every check in prompt_checks must pass; then World.send_prompt queues it for that session's channel."""
+        いいよ"). Every check in prompt_checks must pass; then World.send_prompt queues it for that session's channel.
+        This route stays the page's own. CodeView's review screen has its own route (api_review_send) (requester's
+        ruling, 2026-12-02: "CodeView のレビュー画面からの指示は、確認ダイアログの後に viz 経由で送ってよい"), and nothing
+        else changed — no other machine, a confirmation before every send."""
         refused = prompt_checks(request, ctx)
         if refused is not None:
             log(f"refused: /api/prompt ({refused.text.strip()})")
@@ -1271,6 +1303,7 @@ def make_app(ctx: ServerContext) -> web.Application:
         return web.json_response(result)
 
     app.router.add_route("*", "/api/prompt", api_prompt)
+    app.router.add_route('*', '/api/review/send', api_review_send)
     app.router.add_route("*", "/api/slack-room/task", api_slack_room)
     app.router.add_route("*", "/api/slack-room/prompts", api_slack_room)
     app.router.add_route("*", "/api/slack-room/messages", api_slack_room)
@@ -1353,7 +1386,8 @@ def _data_docs_pool():
 
 def prompt_checks(request: web.Request, ctx: ServerContext, max_body: int = PROMPT_MAX_BODY,
                   content_type: str = "application/json") -> web.Response | None:
-    """The checks of POST /api/prompt — and of POST /api/session/end, with its own ``max_body`` — each on its own
+    """The checks of POST /api/prompt — and, with their own ``max_body``, of POST /api/session/end, POST /api/messages/*
+    and POST /api/review/send — each on its own
     (the requester's ruling, 10-19; none may be dropped):
 
       * POST only (405). The page has no other way to send, and a GET could be made by an <img> on any site.
@@ -1361,7 +1395,10 @@ def prompt_checks(request: web.Request, ctx: ServerContext, max_body: int = PROM
         421; this route also refuses ``localhost:<port>``: ``jui viz open`` / ``start`` give the page as
         http://127.0.0.1:<port>/, so that is the only origin the page has, and one spelling is one thing to check.
       * Origin exactly ``http://127.0.0.1:<port>`` (403), and present: a browser sends it on every POST, so a
-        request without one is not the page (CSRF from another site carries that site's origin).
+        request without one is not the page (CSRF from another site carries that site's origin). Two local programs
+        write this Origin by hand because they are not pages: jui viz message (message_client.py) and CodeView
+        (POST /api/review/send). The check is against other sites' pages, which it still stops; a local process is not
+        stopped by any of these (the last paragraph).
       * X-Jui-Viz-Token, the per-start token from the served page (401).
       * Content-Type application/json (415): another site's form can only post the three "simple" types without a
         preflight, which this route never answers with CORS headers. POST /api/attach takes

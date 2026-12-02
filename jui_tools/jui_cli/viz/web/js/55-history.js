@@ -263,9 +263,10 @@ function histItem(item) {
     const cut = histCutNote(item); if (cut) n.appendChild(cut);
     return n;
   }
-  if (item.kind === 'channel') {   // a prompt that came through a channel (from this page, for jui-viz)
+  if (item.kind === 'channel') {   // through a channel: a prompt from this page, or a review instruction from CodeView (jui-viz)
     const n = hNode('div', 'h-item h-user h-channel');
-    const head = hNode('p', 'h-who', /(^|:)jui-viz$/.test(String(item.server || '')) ? tl('hist.who.page') : `channel ${item.server || ''}`);
+    const own = /(^|:)jui-viz$/.test(String(item.server || ''));
+    const head = hNode('p', 'h-who', !own ? `channel ${item.server || ''}` : item.source === 'codeview-review' ? tl('hist.who.review') : tl('hist.who.page'));
     head.appendChild(at); n.appendChild(head);
     const lines = String(item.text).split('\n'), files = lines.filter((l) => histAttachMatch(l));
     const rest = lines.filter((l) => !histAttachMatch(l)).join('\n');
@@ -537,7 +538,8 @@ rbEl.addEventListener('click', (e) => {
    line, the 送信 button or Ctrl/⌘+Enter opens a confirmation naming the robot and the session, and only its 送る sends.
    After that 「送信済み」 until the prompt shows in the history. The box is built once and moved into each rebuilt card,
    so what is typed survives a rebuild. A session without the relay, or with a jui-viz plugin older than 1.2.0 (its
-   channel cannot deliver), gets the box disabled and the reason. */
+   channel cannot deliver), gets the box disabled and the reason. CodeView's review screen sends through its own route
+   (POST /api/review/send), never through this box; what it sent shows in the history under hist.who.review. */
 const PROMPT_MAX_BYTES = 8192;   // server.PROMPT_MAX_BODY: the JSON body, not only the text
 const promptBodyBytes = (label, text, count) => new TextEncoder().encode(JSON.stringify({ sessionId: SESSION_UUID[label] || '', text,
   attachments: Array(count).fill('0000000000000000') })).length;
@@ -1034,14 +1036,16 @@ async function composeSend() {
 }
 /* The prompt sent shows in the receiver's transcript as a channel item of jui-viz (sources/history.py: the CLI's own
    record, origin.kind "channel", measured 10-19 on a real receiver started with --channels plugin:jui-viz@jsonui),
-   its text the text sent: 届いた. Codex records accepted page prompts as user messages; match their recent text. */
+   its text the text sent: 届いた. Codex records accepted page prompts as user messages; match their recent text.
+   A review instruction from CodeView (its first line is review_send.HEAD) is never this page's prompt, whatever it starts with: REVIEW_HEAD. */
+const REVIEW_HEAD = /^Instruction from the user, sent from CodeView's review screen by the user's action \(id: [A-Za-z0-9_-]{8,100}\)\./;   // review_send.HEAD: never the page's own prompt
 function composeArrived(items) {
   const sent = HIST.sent;
   if (!sent || sent.error || sent.arrivedAt || sent.id !== HIST.id || !Array.isArray(items)) return;
   const want = composeNorm(sent.text).slice(0, 120) || 'attached:';   // only files: the server's first line
   const fresh = (x) => !(Number(x.at) < sent.at - 60000);   // an older item with the same words is not this one
   const codex = SESSIONS.some((s) => s.id === SESSION_OF[sent.id] && s.cli === 'codex');
-  const ours = (x) => (codex && x.kind === 'user') || x.kind === 'channel' && /(^|:)jui-viz$/.test(String(x.server || ''));
+  const ours = (x) => !REVIEW_HEAD.test(String(x.text || '')) && ((codex && x.kind === 'user') || x.kind === 'channel' && /(^|:)jui-viz$/.test(String(x.server || '')));
   if (items.some((x) => ours(x) && fresh(x) && composeNorm(x.text).startsWith(want))) { sent.arrivedAt = Date.now(); composePaint(); }
 }
 

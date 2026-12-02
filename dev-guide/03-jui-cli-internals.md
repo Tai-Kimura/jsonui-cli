@@ -179,6 +179,17 @@ db_schema/）。ユーザー向け仕様は `docs/jui_tools_README.md` の check
   `origin: {"kind": "channel", "server": "plugin:jui-viz:jui-viz"}`、中身は `<channel source="plugin:jui-viz:jui-viz" sender="jui_viz_page">` で包んだ文。
   `sources/history.py` はこれを `channel` の項目（包みを外した文）にし、ページはこの項目の文が送った文で始まるときだけ「届いた」にする。
   同期のフックは、表示中のページ（presence、12 秒）が無ければ即座に空で返る。
+- **CodeView のレビュー画面からの指示**（`server.py` の `POST /api/review/send`、`review_send.py`、`talk.py` の `review_sends`）:
+  CodeView（この端末のビューア）の「変更のレビュー」画面が、確認ダイアログで送信先と全文を見せた後に送る。リクエストの検査は
+  `prompt_checks`（上限は 128,000 バイト）。本体はちょうど `{"id","sessionId","text","source"}`、`source` は `codeview-review` だけ、
+  本文は 1〜20,000 文字で、制御文字と channel のタグを含むものは断る。ID は送る前に `talk.db` の `review_sends` に予約する
+  （本文は残さない）: 同じ ID・同じ内容は保存済みの結果、違う内容は 409、途中で切れた送信は `unknown`（自動では送り直さない）。
+  届け方はページのプロンプトと同じ道（`World.submit_prompt`）で、本文の前に
+  `Instruction from the user, sent from CodeView's review screen by the user's action (id: <id>).` と空行を足す。poll は
+  `sender: "jui_codeview_review"` を添え、`channel.py`（1.5.0）はそれをタグの `sender` にする。古いプラグインのセッションでは
+  タグは `jui_viz_page` のままで、先頭の 1 行だけがマークになる。履歴では見出しが `hist.who.review`、イベントログは `ev.review.sent`。
+  `/api/prompt` はページ専用のまま（10-19 の裁定）。この口を呼ぶ CLI のコマンド・MCP ツールは作らない。
+  依頼者の決定（2026-12-02）:「CodeView のレビュー画面からの指示は、確認ダイアログの後に viz 経由で送ってよい」。
 - **停止**（2.3.20、jui-viz 1.3.0。`server.py` の `POST /api/stop` と `POST /hook/stop`、`ingest.request_stop` / `hook_stop`、`55-history.js` の stopPaint）:
   応答の履歴タブの「送信」の隣。押すとサーバーがそのセッションに停止の要求（`sessions[].stopAt`）を立て、次の道具の区切りで
   同期の `forward.py --stop`（PreToolUse・PostToolUse、timeout 3、接続 0.3 s・返事 0.7 s で諦めて何も出さない）が

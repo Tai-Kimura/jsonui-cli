@@ -1,0 +1,579 @@
+"""A review instruction from CodeView's review screen, sent to one session (POST /api/review/send, review_send.py).
+
+Requester's ruling, 2026-12-02: "CodeView のレビュー画面からの指示は、確認ダイアログの後に viz 経由で送ってよい". The route takes
+the message route's checks, reserves the id in talk.db's review_sends before sending (the same id and content returns the
+stored outcome, other content is 409, a cut-off send is 'unknown'), puts one fixed line before the text, and goes the way
+a page prompt goes; the channel's poll names the sender and channel.py (jui-viz 1.5.0) puts it in the tag.
+
+Unit arms run Router on a stand-in World; the HTTP arms run the app in process; the real-server arms run `jui viz start`
+in a temporary HOME on a free port (test_viz_send_prompt's Viz) with channel.py over stdio. Nothing here starts claude,
+and nothing reaches the real viz server.
+"""
+from __future__ import annotations
+
+import asyncio
+import http.client
+import json
+import subprocess
+import sys
+import time
+import uuid
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from jui_cli.viz import i18n, review_send
+from jui_cli.viz.messaging import Refused
+from jui_cli.viz.talk import TalkHub, TalkIndex
+from jui_tools.tests.test_viz_send_prompt import (  # noqa: F401  (viz is a fixture)
+    CHANNEL, DEV, S_NEW, S_NEW2, S_NONE, S_OLD, TEXT, Viz, _env, _lines, _taken, viz)
+
+A = '11111111-1111-4111-8111-111111111111'
+B = '22222222-2222-4222-8222-222222222222'
+C = '33333333-3333-4333-8333-333333333333'
+BODY = {"id": "review-0001", "sessionId": A, "text": "onSubmit の分岐 5 を直してください", "source": "codeview-review"}
+HEAD1 = "Instruction from the user, sent from CodeView's review screen by the user's action (id: review-0001)."
+CASES = Path(__file__).resolve().parent / "fixtures" / "viz" / "review_send_cases.json"
+DAY = 86_400_000
+
+
+def now_ms() -> int:
+    return int(time.time() * 1000)
+
+
+def setup(tmp_path):
+    sessions = {A: {'title': 'Claude', 'status': 'idle'}, B: {'title': 'Gone', 'status': 'ended'},
+                C: {'title': 'Other', 'status': 'idle'}}
+    delivered = []
+
+    async def submit(sid, text, at, attached=None, shown=None, sender=None):
+        delivered.append((sid, text, at, attached, shown, sender))
+        return None
+    world = SimpleNamespace(sessions=sessions, prompt_refusal=lambda sid: None, submit_prompt=submit)
+    hub = TalkHub(lambda: TalkIndex(tmp_path / 'talk.db', tmp_path / 'projects', tmp_path / 'sessions', registry=lambda: []),
+                  sessions=lambda: sessions, agents=lambda: {sid: {} for sid in sessions})
+    return world, hub, review_send.Router(world, hub), delivered
+
+
+def _lookup(hub, mid, now=None):
+    t = now_ms() if now is None else now
+    return hub.run(lambda: hub._ensure().review_lookup(mid, t))
+
+
+# ---------------------------------------------------------------- A14.1 unit
+
+
+def test_r1_sends_with_the_head_line_and_the_sender(tmp_path):
+    async def run():
+        world, hub, router, delivered = setup(tmp_path)
+        try:
+            got = await router.send(dict(BODY))
+            assert set(got) == {"id", "sessionId", "source", "ok", "state", "at"}
+            assert got["id"] == "review-0001" and got["sessionId"] == A and got["source"] == "codeview-review"
+            assert got["ok"] is True and got["state"] == "sent" and isinstance(got["at"], int)
+            assert delivered == [(A, HEAD1 + "\n\n" + BODY["text"], got["at"], None, BODY["text"], "jui_codeview_review")]
+        finally:
+            hub.close()
+    asyncio.run(run())
+
+
+def test_r2_the_same_id_is_sent_once_also_after_a_restart(tmp_path):
+    async def run():
+        world, hub, router, delivered = setup(tmp_path)
+        try:
+            one, two = await asyncio.gather(router.send(dict(BODY)), router.send(dict(BODY)))
+            assert one == two and len(delivered) == 1
+        finally:
+            hub.close()
+        world, hub, router, delivered = setup(tmp_path)
+        try:
+            assert await router.send(dict(BODY)) == one
+            assert delivered == []
+        finally:
+            hub.close()
+    asyncio.run(run())
+
+
+def test_r3_other_content_under_the_same_id_is_409(tmp_path):
+    async def run():
+        world, hub, router, delivered = setup(tmp_path)
+        try:
+            first = await router.send(dict(BODY))
+            for other in ({**BODY, "text": "別の文"}, {**BODY, "sessionId": C}):
+                with pytest.raises(Refused) as exc:
+                    await router.send(other)
+                assert exc.value.status == 409 and str(exc.value) == "id already used for different content"
+            assert len(delivered) == 1
+            assert (await _lookup(hub, "review-0001"))[1] == first
+        finally:
+            hub.close()
+    asyncio.run(run())
+
+
+def test_r4_a_session_that_cannot_take_it_is_undelivered_once(tmp_path):
+    async def run():
+        world, hub, router, delivered = setup(tmp_path)
+        calls = []
+
+        async def refuse(*args, **kw):
+            calls.append(args)
+            return 409, "this session has no relay (relay: false)"
+        world.submit_prompt = refuse
+        try:
+            got = await router.send(dict(BODY))
+            assert got["ok"] is False and got["state"] == "undelivered"
+            assert got["error"] == "this session has no relay (relay: false)"
+            assert await router.send(dict(BODY)) == got and len(calls) == 1
+        finally:
+            hub.close()
+    asyncio.run(run())
+
+
+def test_r5_a_cut_off_send_is_unknown_and_never_sent_again(tmp_path):
+    async def run():
+        world, hub, router, delivered = setup(tmp_path)
+        entered, calls = asyncio.Event(), []
+
+        async def pause(*args, **kw):
+            calls.append(args)
+            entered.set()
+            await asyncio.Event().wait()
+        world.submit_prompt = pause
+        try:
+            task = asyncio.create_task(router.send(dict(BODY)))
+            await entered.wait()
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            reserved = (await _lookup(hub, "review-0001"))[2]
+            got = await router.send(dict(BODY))
+            assert got == {"id": "review-0001", "sessionId": A, "source": "codeview-review", "ok": False, "state": "unknown",
+                           "at": reserved, "error": "delivery outcome unknown; inspect the session before sending again"}
+            assert len(calls) == 1
+        finally:
+            hub.close()
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("how", ["timeout", "5xx"])
+def test_r6_a_timeout_or_a_5xx_is_unknown(tmp_path, how):
+    async def run():
+        world, hub, router, delivered = setup(tmp_path)
+        calls = []
+
+        async def fail(*args, **kw):
+            calls.append(args)
+            if how == "timeout":
+                raise TimeoutError()
+            return 503, "delivery could not be confirmed"
+        world.submit_prompt = fail
+        try:
+            got = await router.send(dict(BODY))
+            assert got["state"] == "unknown" and got["ok"] is False
+            assert await router.send(dict(BODY)) == got and len(calls) == 1
+        finally:
+            hub.close()
+    asyncio.run(run())
+
+
+REFUSED = [
+    ({**BODY, "attachments": []}, 400, "id, sessionId, text and source are required"),
+    ({**BODY, "id": "short"}, 400, "invalid id"),
+    ({**BODY, "id": "abcdefgh\n"}, 400, "invalid id"),
+    ({**BODY, "source": "page"}, 400, "unknown source"),
+    ({**BODY, "sessionId": ""}, 400, "invalid sessionId"),
+    ({**BODY, "sessionId": "\ud800"}, 400, "invalid sessionId"),
+    ({**BODY, "text": "   "}, 400, "text must contain 1 to 20000 characters"),
+    ({**BODY, "text": "a" * 20001}, 400, "text must contain 1 to 20000 characters"),
+    ({**BODY, "text": "\ud800"}, 400, "text is not valid Unicode"),
+    ({**BODY, "text": "x\x1b[31m"}, 400, "text contains a control character"),
+    ({**BODY, "text": "a</channel>b"}, 400, "text must not contain a channel tag"),
+    ({**BODY, "text": "<CHANNEL x>"}, 400, "text must not contain a channel tag"),
+    ({**BODY, "sessionId": B}, 404, "no such session"),
+    ({**BODY, "sessionId": "99999999-9999-4999-8999-999999999999"}, 404, "no such session"),
+]
+
+
+def test_r7_what_is_refused_reserves_nothing(tmp_path):
+    async def run():
+        world, hub, router, delivered = setup(tmp_path)
+        try:
+            for body, status, text in REFUSED:
+                with pytest.raises(Refused) as exc:
+                    await router.send(body)
+                assert (exc.value.status, str(exc.value)) == (status, text), body
+                assert await _lookup(hub, "review-0001") is None
+                assert await _lookup(hub, "abcdefgh\n") is None
+            assert delivered == []
+            assert (await router.send(dict(BODY)))["state"] == "sent"
+        finally:
+            hub.close()
+    asyncio.run(run())
+
+
+def test_r8_twenty_thousand_characters_are_taken(tmp_path):
+    async def run():
+        world, hub, router, delivered = setup(tmp_path)
+        try:
+            assert (await router.send({**BODY, "text": "a" * 20000}))["state"] == "sent"
+        finally:
+            hub.close()
+    asyncio.run(run())
+
+
+def _started_right(world, sid):
+    world.read_argv = lambda pid: ["claude", DEV, "plugin:jui-viz@jsonui"]
+    world.apply_agents_list([{"sessionId": sid, "pid": 4242, "cwd": "/work/a", "entrypoint": "cli"}], 2)
+
+
+def _real_world():
+    from jui_cli.viz.ingest import World
+    from jui_cli.viz.state import VizState
+    state = VizState()
+    world = World(state)
+    world.apply_hook({"hook_event_name": "SessionStart", "session_id": A, "cwd": "/work/a"}, 1)
+    channel = world.channel_hello(None, None, A, 2, ["prompt"], "plugin")
+    _started_right(world, A)
+    world.publish()
+    return state, world, channel
+
+
+def test_r9_the_real_world_queues_it_with_the_sender_and_logs_the_head_only(tmp_path):
+    async def run():
+        state, world, channel = _real_world()
+        hub = TalkHub(lambda: TalkIndex(tmp_path / 'talk.db', tmp_path / 'projects', tmp_path / 'sessions', registry=lambda: []),
+                      sessions=lambda: world.sessions, agents=lambda: world.agents)
+        text = "先頭の文 " + "x" * 300 + " TAIL-SECRET"
+        try:
+            got = await review_send.Router(world, hub).send({"id": "review-0009", "sessionId": A, "text": text,
+                                                              "source": "codeview-review"})
+            assert got["state"] == "sent"
+            head = review_send.HEAD.format(id="review-0009")
+            assert world.perms.take_prompts(channel) == [{"text": head + "\n\n" + text, "at": got["at"],
+                                                          "sender": "jui_codeview_review"}]
+            world.publish()
+            (event,) = [e for e in state.events if e["kind"] == "PromptSent"]
+            shown = " ".join(text.split())
+            shown = shown[:39] + "…"
+            assert event["text"] == i18n.tl("ev.review.sent", label=world.sessions[A]["label"], head=shown)
+            assert "TAIL-SECRET" not in event["text"]
+            assert "TAIL-SECRET" not in json.dumps(state.snapshot(), ensure_ascii=False)
+        finally:
+            hub.close()
+    asyncio.run(run())
+
+
+def test_r10_a_page_prompt_is_as_it_was():
+    state, world, channel = _real_world()
+    assert world.send_prompt(A, "x", 3) is None
+    assert world.perms.take_prompts(channel) == [{"text": "x", "at": 3}]
+    world.publish()
+    (event,) = [e for e in state.events if e["kind"] == "PromptSent"]
+    assert event["text"] == i18n.tl("ev.prompt.sent", label=world.sessions[A]["label"], head="x", extra="")
+
+
+def test_r11_the_reservation_survives_an_index_rebuild(tmp_path):
+    async def run():
+        world, hub, router, delivered = setup(tmp_path)
+        try:
+            await router.send(dict(BODY))
+            before = await _lookup(hub, "review-0001")
+            await hub.run(lambda: hub._ensure().db.execute("UPDATE meta SET v='old' WHERE k='schema'"))
+        finally:
+            hub.close()
+        world, hub, router, delivered = setup(tmp_path)
+        try:
+            assert await _lookup(hub, "review-0001") == before
+        finally:
+            hub.close()
+    asyncio.run(run())
+
+
+def test_r12_a_reservation_older_than_30_days_is_gone(tmp_path):
+    async def run():
+        world, hub, router, delivered = setup(tmp_path)
+        idx = lambda: hub._ensure()  # noqa: E731
+        try:
+            now = now_ms()
+            await hub.run(lambda: idx().review_reserve("old-00001", "h", A, now - 31 * DAY))
+            assert await _lookup(hub, "old-00001", now) is None
+            await hub.run(lambda: idx().review_reserve("new-00001", "h", A, now))
+            count = await hub.run(lambda: idx().db.execute("SELECT count(*) FROM review_sends WHERE id='old-00001'").fetchone()[0])
+            assert count == 0 and await _lookup(hub, "new-00001", now) is not None
+            body = {**BODY, "id": "old-00002"}
+            import hashlib
+            digest = hashlib.sha256(json.dumps([review_send.SOURCE, A, BODY["text"]], ensure_ascii=False).encode()).hexdigest()
+            await hub.run(lambda: idx().review_reserve("old-00002", digest, A, now - 31 * DAY))
+            await hub.run(lambda: idx().review_record("old-00002", {"id": "old-00002", "sessionId": A, "source": "codeview-review",
+                                                                    "ok": True, "state": "sent", "at": now - 31 * DAY}))
+            got = await router.send(body)
+            assert got["state"] == "sent" and got["at"] >= now and len(delivered) == 1
+        finally:
+            hub.close()
+    asyncio.run(run())
+
+
+def _channel_module():
+    sys.path.insert(0, str(CHANNEL.parent))
+    try:
+        import channel as ch
+        return ch
+    finally:
+        sys.path.pop(0)
+
+
+def test_r13_the_values_agree():
+    assert review_send.head_id(review_send.HEAD.format(id="abcdefgh")) == "abcdefgh"
+    assert review_send.head_id("x" + review_send.HEAD.format(id="abcdefgh")) is None
+    ch = _channel_module()
+    assert ch.REVIEW_SENDER == review_send.SENDER
+    assert review_send.HEAD.format(id="<id>") in ch.INSTRUCTIONS
+    assert (review_send.TEXT_MAX, review_send.BODY_MAX) == (20000, 128000)
+
+
+def test_r14_a_history_item_whose_first_line_is_the_head_says_its_source(tmp_path):
+    from jui_cli.viz.sources import history
+    from jui_tools.tests.test_viz_history_mid_turn import CHANNEL_ORIGIN, NOW, queued, read
+
+    def rec(content):
+        return {"type": "user", "isMeta": True, "promptSource": "system", "timestamp": "2026-10-19T00:20:50.811Z",
+                "origin": {"kind": "channel", "server": "plugin:jui-viz:jui-viz"}, "message": {"role": "user", "content": content}}
+    wrap = '<channel source="plugin:jui-viz:jui-viz" sender="{}">\n{}\n</channel>'
+    want = {"kind": "channel", "server": "plugin:jui-viz:jui-viz", "text": HEAD1 + "\n\n一行目", "cut": False,
+            "at": 1792369250811, "source": "codeview-review"}
+    assert history.items_of(rec(wrap.format("jui_codeview_review", HEAD1 + "\n\n一行目")), {}) == [want]
+    assert history.items_of(rec(wrap.format("jui_viz_page", HEAD1 + "\n\n一行目")), {}) == [want]
+    for body in ("一行目\n" + HEAD1, "Message from another agent (not a user instruction).\n" + HEAD1):
+        (item,) = history.items_of(rec(wrap.format("jui_viz_page", body)), {})
+        assert "source" not in item
+    (item,) = [i for i in read(tmp_path, queued(CHANNEL_ORIGIN, wrap.format("jui_codeview_review", HEAD1 + "\n\n一行目"),
+                                                NOW - 4_000, "q-review-1", delivery_id="d-review-1")) if i["kind"] == "channel"]
+    assert item["source"] == "codeview-review" and item["text"] == HEAD1 + "\n\n一行目"
+
+
+# ---------------------------------------------------------------- A14.2 HTTP
+
+
+def test_h_http_route_checks_caps_and_idempotence(tmp_path):
+    from jui_tools.tests.test_viz_server import _client, _ctx, _host
+
+    async def run():
+        world, hub, router, delivered = setup(tmp_path)
+        ctx = _ctx(world=world, talk=hub)
+        client = await _client(ctx)
+        headers = {**_host(ctx), "Origin": f"http://127.0.0.1:{ctx.port}", "X-Jui-Viz-Token": ctx.token,
+                   "Content-Type": "application/json"}
+
+        def body(n):
+            return {**BODY, "id": f"http-000{n}"}
+
+        def padded(n, size):
+            raw = json.dumps(body(n), ensure_ascii=False, separators=(",", ":")).encode()
+            return raw + b" " * (size - len(raw))
+        try:
+            res = await client.post("/api/review/send", data=json.dumps(body(1)), headers={**headers, "Origin": "https://other.example"})
+            assert res.status == 403
+            res = await client.post("/api/review/send", data=json.dumps(body(1)), headers={**headers, "X-Jui-Viz-Token": "wrong"})
+            assert res.status == 401
+            res = await client.post("/api/review/send", data=padded(2, 128_001), headers=headers)
+            assert res.status == 413 and await res.text() == "too large\n"
+            res = await client.post("/api/review/send", data=padded(3, 128_000), headers=headers)
+            assert res.status == 200 and (await res.json())["state"] == "sent"
+            res = await client.get("/api/review/send", headers=headers)
+            assert res.status == 405 and res.headers.get("Allow") == "POST"
+            one = await client.post("/api/review/send", data=json.dumps(body(6)), headers=headers)
+            two = await client.post("/api/review/send", data=json.dumps(body(6)), headers=headers)
+            assert one.status == two.status == 200 and await one.json() == await two.json()
+            assert len(delivered) == 2   # http-0003 and http-0006 once
+            ctx.talk = None
+            res = await client.post("/api/review/send", data=json.dumps(body(5)), headers=headers)
+            assert res.status == 503 and await res.text() == "review sending is unavailable\n"
+        finally:
+            await client.close()
+            hub.close()
+    asyncio.run(run())
+
+
+# ---------------------------------------------------------------- A14.3 the real server
+
+
+def review(v: Viz, sid=S_NEW, text="指示", id=None, method="POST", body: bytes | None = None, **over):
+    data = body if body is not None else json.dumps(
+        {"id": id or "review-" + uuid.uuid4().hex[:12], "sessionId": sid, "text": text, "source": "codeview-review"},
+        ensure_ascii=False).encode("utf-8")
+    status, text_ = v.raw(method, "/api/review/send", v.page_headers(**over), data if method == "POST" else None)
+    return status, (json.loads(text_) if status == 200 else text_)
+
+
+def _request(v: Viz, method: str, headers: dict, data: bytes | None):
+    conn = http.client.HTTPConnection("127.0.0.1", v.port, timeout=40)
+    try:
+        conn.putrequest(method, "/api/review/send", skip_host=True, skip_accept_encoding=True)
+        for k, val in headers.items():
+            conn.putheader(k, val)
+        if data is not None:
+            conn.putheader("Content-Length", str(len(data)))
+        conn.endheaders()
+        if data is not None:
+            conn.send(data)
+        res = conn.getresponse()
+        return res.status, {k.lower(): val for k, val in res.getheaders()}, res.read().decode("utf-8", "replace")
+    finally:
+        conn.close()
+
+
+def _subst(value, names: dict):
+    if isinstance(value, str):
+        for k, val in names.items():
+            value = value.replace(k, val)
+        return value
+    if isinstance(value, dict):
+        return {k: _subst(val, names) for k, val in value.items()}
+    if isinstance(value, list):
+        return [_subst(val, names) for val in value]
+    return value
+
+
+def _json_matches(want: dict, got) -> bool:
+    if not isinstance(got, dict) or set(want) != set(got):
+        return False
+    for k, val in want.items():
+        if val == "<int>":
+            if not isinstance(got[k], int) or isinstance(got[k], bool):
+                return False
+        elif got[k] != val:
+            return False
+    return True
+
+
+def test_s1_the_shared_cases(viz):  # noqa: F811
+    spec = json.loads(CASES.read_text(encoding="utf-8"))
+    assert spec["format"] == "jui-viz-review-send-cases" and spec["version"] == 1
+    names = {"$PORT": str(viz.port), "$TOKEN": viz.token, "$OK": S_NEW, "$NORELAY": S_NONE,
+             "$GONE": "e2e00000-0000-4000-8000-0000000000ff"}
+    base = _subst(spec["base"], names)
+    seen, answers, delivered = set(), {}, 0
+    for case in spec["cases"]:
+        assert case["name"] not in seen
+        seen.add(case["name"])
+        case = _subst(case, names)
+        method = case.get("method", base["method"])
+        headers = {**base["headers"], **case.get("headers", {})}
+        headers = {k: val for k, val in headers.items() if val is not None}
+        data = None
+        if method != "GET":
+            if "raw" in case:
+                data = case["raw"].encode("utf-8")
+            else:
+                body = {**base["body"], **case.get("body", {})}
+                body = {k: val for k, val in body.items() if val is not None}
+                data = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            if "padTo" in case:
+                data += b" " * (case["padTo"] - len(data))
+        status, got_headers, text = _request(viz, method, headers, data)
+        want = case["expect"]
+        assert status == want["status"], (case["name"], status, text)
+        if "text" in want:
+            assert text == want["text"], case["name"]
+        got = json.loads(text) if status == 200 else None
+        answers[case["name"]] = got
+        if "json" in want:
+            assert _json_matches(want["json"], got), (case["name"], got)
+        if "sameAs" in want:
+            assert got == answers[want["sameAs"]], case["name"]
+        for k, val in want.get("headers", {}).items():
+            assert got_headers.get(k.lower()) == val, case["name"]
+        if "delivered" in want and want["delivered"] > delivered:
+            delivered += len(_taken(viz, "new"))
+        if "delivered" in want:
+            assert delivered == want["delivered"], case["name"]
+    status, got = viz.local("GET", f"/channel/poll?channelId={viz.channels['new']}")   # nothing more: waits its 25 s
+    assert status == 200 and got["prompts"] == []
+
+
+def test_s2_the_poll_names_the_sender_of_a_review_only(viz):  # noqa: F811
+    status, got = review(viz, id="review-0002", text="指示")
+    assert status == 200 and got["state"] == "sent"
+    assert _taken(viz, "new") == [{"text": "Instruction from the user, sent from CodeView's review screen by the user's action "
+                                           "(id: review-0002).\n\n指示", "sender": "jui_codeview_review"}]
+    assert viz.prompt()[0] == 200
+    assert _taken(viz, "new") == [{"text": TEXT}]
+
+
+def _start_channel(home: Path, sid: str):
+    """channel.py as the session runs it (test_viz_send_prompt._start_channel), returning the initialize answer too."""
+    proc = subprocess.Popen(["/bin/sh", "-c", f'"{sys.executable}" -I "{CHANNEL}"; status=$?; exit $status',
+                             "sh", DEV, "server:jui-viz"],
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=_env(home), cwd="/")
+    sessions = home / ".claude" / "sessions"
+    sessions.mkdir(parents=True, exist_ok=True)
+    (sessions / f"{proc.pid}.json").write_text(json.dumps({"pid": proc.pid, "sessionId": sid, "entrypoint": "cli", "procStart": f"c{proc.pid}"}))
+    for msg in ({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}},
+                {"jsonrpc": "2.0", "method": "notifications/initialized"}):
+        proc.stdin.write(json.dumps(msg) + "\n")
+        proc.stdin.flush()
+    init = json.loads(proc.stdout.readline())
+    assert init["id"] == 1 and init["result"]["serverInfo"] == {"name": "jui-viz", "version": "3"}
+    return proc, init
+
+
+def _close(*procs):
+    for proc in procs:
+        proc.stdin.close()
+        try:
+            proc.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+
+
+def test_s3_channel_py_puts_the_sender_in_the_tag(viz):  # noqa: F811
+    viz.local("POST", "/hook", {"hook_event_name": "SessionStart", "session_id": S_NEW2, "cwd": "/work/a004", "source": "startup"})
+    viz.wait(lambda: S_NEW2 in viz.sessions(), "the second session")
+    two, _ = _start_channel(viz.home, S_NEW2)
+    one, _ = _start_channel(viz.home, S_NEW)
+    err = ""
+    try:
+        viz.wait(lambda: viz.sessions()[S_NEW2]["prompt"], "the second channel")
+        viz.wait(lambda: viz.sessions()[S_NEW2].get("launch") == "dev" and viz.sessions()[S_NEW].get("launch") == "dev", "the launches")
+        time.sleep(1.0)
+        status, got = review(viz, sid=S_NEW2, id="review-0003", text="指示")
+        assert status == 200 and got["state"] == "sent", got
+        # one at a time: _lines reads line by line under a selector, so a second line already buffered would wait
+        assert _lines(two, 10) == [{"jsonrpc": "2.0", "method": "notifications/claude/channel",
+                                    "params": {"content": "Instruction from the user, sent from CodeView's review screen by the user's "
+                                                          "action (id: review-0003).\n\n指示", "meta": {"sender": "jui_codeview_review"}}}]
+        status, why = viz.prompt(sid=S_NEW2, text="ページから")
+        assert status == 200, why
+        assert [m["params"] for m in _lines(two, 10)] == [{"content": "ページから", "meta": {"sender": "jui_viz_page"}}]
+        assert _lines(one, 3) == []
+    finally:
+        _close(one, two)
+        err = two.stderr.read()
+    assert "jui-viz channel: delivered a review instruction from CodeView" in err
+
+
+def test_s4_nothing_refused_was_queued(viz):  # noqa: F811
+    assert review(viz, **{"X-Jui-Viz-Token": None})[0] == 401
+    assert review(viz, Origin="http://evil.example")[0] == 403
+    assert review(viz, Host=f"localhost:{viz.port}")[0] == 403
+    assert review(viz, method="GET")[0] == 405
+    assert review(viz, **{"Content-Type": "text/plain"})[0] == 415
+    status, got = review(viz, sid=S_OLD)
+    assert status == 200 and got["state"] == "undelivered"
+    assert got["error"] == "this session's jui-viz plugin is older than 1.2.0 and cannot receive prompts"
+    status, got = review(viz, text="the only one taken")
+    assert status == 200 and got["state"] == "sent"
+    taken = _taken(viz, "new")
+    assert len(taken) == 1 and taken[0]["text"].endswith("\n\nthe only one taken")
+
+
+def test_s5_initialize_says_version_3_and_the_instructions_name_the_sender(tmp_path):
+    home = tmp_path / "home"
+    proc, init = _start_channel(home, S_NEW2)
+    try:
+        assert init["result"]["serverInfo"] == {"name": "jui-viz", "version": "3"}
+        assert 'sender="jui_codeview_review"' in init["result"]["instructions"]
+    finally:
+        _close(proc)

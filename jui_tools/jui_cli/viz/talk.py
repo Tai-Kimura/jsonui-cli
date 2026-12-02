@@ -31,8 +31,9 @@ The rules (the research at the end of the plan, measured 10-20 on 1,192 transcri
 
 Where it is kept: ``<viz state home>/talk.db`` (SQLite, 0600, its folder 0700): an index of the transcripts, never the
 source for native SendMessage. The relays table additionally owns provider-neutral messages and their retry ids;
-it survives transcript-index rebuilds. Deleting talk.db also deletes those messages. No path, body or name leaves
-this module for a log.
+it survives transcript-index rebuilds. Deleting talk.db also deletes those messages. The review_sends table owns the ids of review instructions sent from
+CodeView (review_send.py): id, content hash and outcome, never the text; it survives rebuilds too. No path, body or name
+leaves this module for a log.
 The page's side of it (frames and requests) is talk_contract.json; ``TalkHub`` is the server's half.
 """
 from __future__ import annotations
@@ -56,6 +57,7 @@ from .sources.talk_records import observations, wanted
 from . import quiet_fs
 
 SCHEMA = 3
+REVIEW_KEEP_MS = 30 * 86_400_000   # review_send.py's reserved ids are kept 30 days
 LIMITS = talk_contract.limits()
 TEXT_MAX = LIMITS["textMax"]
 NAME_MAX = LIMITS["nameMax"]
@@ -175,6 +177,7 @@ CREATE TABLE IF NOT EXISTS names(kind TEXT NOT NULL, value TEXT NOT NULL, sid TE
 CREATE TABLE IF NOT EXISTS gone(sid TEXT PRIMARY KEY, at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS removed(sid TEXT PRIMARY KEY, at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS relays(id TEXT PRIMARY KEY, hash TEXT NOT NULL, result TEXT, sender TEXT, receiver TEXT, record TEXT);
+CREATE TABLE IF NOT EXISTS review_sends(id TEXT PRIMARY KEY, hash TEXT NOT NULL, at INTEGER NOT NULL, session TEXT, result TEXT);
 """
 
 
@@ -196,8 +199,8 @@ def open_db(path: Path) -> sqlite3.Connection:
         got = None
     if got is None or got[0] != str(SCHEMA):
         for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall():
-            if name == 'relays':
-                continue                         # relay messages have no external transcript to rebuild from
+            if name in ('relays', 'review_sends'):
+                continue                         # relay messages and review ids have no external transcript to rebuild from
             db.execute(f'DROP TABLE IF EXISTS "{name}"')
         db.executescript(_DDL)
         db.execute("INSERT OR REPLACE INTO meta VALUES('schema', ?)", (str(SCHEMA),))
@@ -909,6 +912,28 @@ class TalkIndex:
         finally:
             self._live = was_live
         return {'ops': self._ops(now), 'badges': self.badges()}
+
+    def review_lookup(self, mid: str, now: int) -> tuple[str, dict | None, int] | None:
+        """(hash, the stored outcome or None, the time it was reserved) of a review id (review_send.py); None when there
+        is none or it is older than REVIEW_KEEP_MS."""
+        row = self.db.execute("SELECT hash,result,at FROM review_sends WHERE id=? AND at>=?",
+                              (mid, now - REVIEW_KEEP_MS)).fetchone()
+        return None if row is None else (row[0], json.loads(row[1]) if row[1] else None, row[2])
+
+    def review_reserve(self, mid: str, digest: str, session_id: str, now: int) -> None:
+        """Kept before sending, in one transaction that first drops the rows older than REVIEW_KEEP_MS (the same bound
+        review_lookup reads with, so an id it does not see is gone before it is reserved again)."""
+        self.db.execute("BEGIN")
+        try:
+            self.db.execute("DELETE FROM review_sends WHERE at<?", (now - REVIEW_KEEP_MS,))
+            self.db.execute("INSERT INTO review_sends(id,hash,at,session) VALUES(?,?,?,?)", (mid, digest, now, session_id))
+            self.db.execute("COMMIT")
+        except Exception:
+            self.db.execute("ROLLBACK")
+            raise
+
+    def review_record(self, mid: str, result: dict) -> None:
+        self.db.execute("UPDATE review_sends SET result=? WHERE id=?", (json.dumps(result, ensure_ascii=False), mid))
 
 
 # ====================================================================== the server's half: on the event loop

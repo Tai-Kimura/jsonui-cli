@@ -14,7 +14,8 @@ What an item is (records of type ``user`` and ``assistant`` only; measured on th
 10-18: ``api-request-blob`` lines are the requests sent to the API — the same conversation again with the
 system-reminders and the tool definitions — and are not shown, nor any other type):
   * ``user`` — the requester's words; ``peer`` — another session's message (<cross-session-message from-name=…>);
-    ``channel`` — a channel's text the CLI put in (origin.kind "channel": a prompt sent from the viz page, 2.3.4);
+    ``channel`` — a channel's text the CLI put in (origin.kind "channel": a prompt sent from the viz page, or a review
+    instruction sent from CodeView's review screen (its item says source: "codeview-review"), 2.3.4);
     ``harness`` — text the harness put in the user's turn (harness_label: system-reminder, a subagent's hand-back,
     a task notification, a local command; or ``isMeta``), shown folded in its own colour;
   * a message that came while the session was working (an ``attachment`` of type ``queued_command``, 10-20): the
@@ -46,7 +47,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
-from .. import i18n
+from .. import i18n, review_send
 from ..denials import DENIED_PREFIX, reason_of
 from .talk_records import delivery, delivery_key
 from .transcripts import candidates
@@ -249,7 +250,10 @@ def _channel_item(rec: dict, content, at) -> dict:
     m = _CHANNEL_WRAP.match(text)
     body, cut = _cut(m.group(1) if m else text, TEXT_MAX)
     server = rec["origin"].get("server")
-    return {"kind": "channel", "server": server[:200] if isinstance(server, str) else "", "text": body, "cut": cut, "at": at}
+    item = {"kind": "channel", "server": server[:200] if isinstance(server, str) else "", "text": body, "cut": cut, "at": at}
+    if review_send.head_id(body.split("\n", 1)[0]) is not None:   # its first line is review_send.HEAD
+        item["source"] = "codeview-review"
+    return item
 
 
 def _queued_items(d: dict) -> list[dict]:

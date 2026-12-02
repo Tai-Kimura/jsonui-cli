@@ -16,7 +16,7 @@ from typing import Any
 
 from pathlib import Path
 
-from . import clockout, data_docs, gitbox, i18n, infra_docs, prices, robots
+from . import clockout, data_docs, gitbox, i18n, infra_docs, prices, review_send, robots
 from . import running as running_mod
 from .rooms import Rooms, tilde
 from .sources.jsonui_project import TEXTS_SUFFIX, JsonUIProject, is_linked, read_spec_file, test_dirs
@@ -1697,12 +1697,12 @@ class World:
         return argv
 
     async def submit_prompt(self, sid: str, text: str, at: int, attached: list[dict] | None = None,
-                            shown: str | None = None) -> tuple[int, str] | None:
+                            shown: str | None = None, sender: str | None = None) -> tuple[int, str] | None:
         """The HTTP prompt path: Claude's channel queue or an acknowledged Codex daemon request. ``shown`` is what the
         event log says instead of the text (a long prompt's own head, its text being one fixed line)."""
         session = self.sessions.get(sid)
         if not session or session.get("cli") != "codex":
-            return self.send_prompt(sid, text, at, attached, shown)
+            return self.send_prompt(sid, text, at, attached, shown, sender)
         refused = self.prompt_refusal(sid)
         if refused is not None:
             return refused
@@ -1710,18 +1710,21 @@ class World:
         full = "\n".join([text.rstrip(), *lines]).strip() if lines else text
         refused = await self.codex_prompt(sid, full)
         if refused is None:
-            self._prompt_event(sid, shown or text, at, lines)
+            self._prompt_event(sid, shown or text, at, lines, sender)
         return refused
 
-    def _prompt_event(self, sid: str, text: str, at: int, lines: list) -> None:
+    def _prompt_event(self, sid: str, text: str, at: int, lines: list, sender: str | None = None) -> None:
         head = " ".join(text.split()) or i18n.tl("ev.attachments", n=len(lines))
         head = head if len(head) <= PROMPT_HEAD else head[: PROMPT_HEAD - 1] + "…"
-        extra = i18n.tl("ev.attachments.paren", n=len(lines)) if lines and text.strip() else ""
-        self.state.add_event({"at": at, "sessionId": sid, "agentId": sid, "kind": "PromptSent", "cat": "perm",
-                              "text": i18n.tl("ev.prompt.sent", label=self.sessions[sid]['label'], head=head, extra=extra)})
+        if sender == review_send.SENDER:   # a review instruction from CodeView (POST /api/review/send)
+            line = i18n.tl("ev.review.sent", label=self.sessions[sid]['label'], head=head)
+        else:
+            extra = i18n.tl("ev.attachments.paren", n=len(lines)) if lines and text.strip() else ""
+            line = i18n.tl("ev.prompt.sent", label=self.sessions[sid]['label'], head=head, extra=extra)
+        self.state.add_event({"at": at, "sessionId": sid, "agentId": sid, "kind": "PromptSent", "cat": "perm", "text": line})
 
     def send_prompt(self, sid: str, text: str, at: int, attached: list[dict] | None = None,
-                    shown: str | None = None) -> tuple[int, str] | None:
+                    shown: str | None = None, sender: str | None = None) -> tuple[int, str] | None:
         """A prompt typed in the page for this session (POST /api/prompt, after its checks): queued for that session's
         channel only, and the event log gets when, to whom and the first PROMPT_HEAD characters — never the whole
         text, which lives only in the channel's queue until its next poll. ``attached`` (attachments.Attachments.take)
@@ -1737,8 +1740,11 @@ class World:
             return 429, "earlier prompts have not been taken yet"
         lines = [attachment_line(a) for a in attached or []]
         full = "\n".join([text.rstrip(), *lines]).strip() if lines else text
-        channel.inbox.append({"text": full, "at": at})
-        self._prompt_event(sid, shown or text, at, lines)
+        entry = {"text": full, "at": at}
+        if sender:   # review_send.SENDER: the channel's poll names it (a page prompt has no such key)
+            entry["sender"] = sender
+        channel.inbox.append(entry)
+        self._prompt_event(sid, shown or text, at, lines, sender)
         return None
 
     def prompt_refusal(self, sid: str) -> tuple[int, str] | None:

@@ -12,7 +12,10 @@ the text exactly; 「送信中」 (never "arrived") until the prompt shows in th
 typed survives a rebuild of the card with the focus kept; the old plugin and the relay-less session get the box
 disabled with the reason, and so do a session started without the channels flag and the VS Code extension's (2.3.4:
 the CLI drops the text unless the channel was named at launch; each session's "process" here is a sleeping python
-whose argv carries the flags, named by a session file). Dark and 390 px; no console error; nothing outside the server.
+whose argv carries the flags, named by a session file). A review instruction from CodeView (POST /api/review/send,
+requester's ruling 2026-12-02): the channel gets it once with sender jui_codeview_review, the event log has its line,
+the history heads it hist.who.review, and a short page prompt sent just before it is not taken as arrived by it.
+Dark and 390 px; no console error; nothing outside the server.
 """
 
 from __future__ import annotations
@@ -124,6 +127,19 @@ async def run_send_prompt(pw, out, failures):
             conn.request(method, path, body=data, headers=headers)
             r = conn.getresponse()
             return r.status, json.loads(r.read() or b"null")
+        finally:
+            conn.close()
+
+    def review_post(body):
+        """What CodeView sends (POST /api/review/send): token, its own Origin written by hand, JSON."""
+        token = json.loads((state / "server.json").read_text())["token"]
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=40)
+        try:
+            conn.request("POST", "/api/review/send", body=json.dumps(body, ensure_ascii=False).encode(),
+                         headers={"X-Jui-Viz-Token": token, "Origin": f"http://127.0.0.1:{port}", "Content-Type": "application/json"})
+            r = conn.getresponse()
+            raw = r.read()
+            return r.status, (json.loads(raw) if r.status == 200 else raw.decode("utf-8", "replace"))
         finally:
             conn.close()
 
@@ -252,6 +268,45 @@ async def run_send_prompt(pw, out, failures):
         await wait(page, f"() => document.querySelector('[data-h-compose] [data-h-state]').textContent.startsWith({json.dumps(T_head('hist.state.arrived', 'at').strip())})", timeout=15000, label="届いた once it shows in the transcript")
         res["arrived"] = await page.evaluate(COMPOSE)
         await page.screenshot(path=str(out / "arrived.png"))
+        # a review instruction from CodeView (POST /api/review/send): right after a short prompt from the page
+        await page.click("[data-h-text]")
+        await page.keyboard.type("In")
+        await page.click("[data-h-send]")
+        await page.wait_for_timeout(500)
+        await page.click("[data-h-go]")
+        await wait(page, f"() => document.querySelector('[data-h-compose] [data-h-state]').textContent.startsWith({json.dumps(T_head('hist.state.sending', 'at').strip())})", label="送信中 for In")
+        review_text = "レビューの指示の確認"
+        status, answer = review_post({"id": "e2e-review-0001", "sessionId": S_OK, "text": review_text, "source": "codeview-review"})
+        res["review"] = answer
+        check(status == 200 and isinstance(answer, dict) and answer.get("state") == "sent", f"the review route takes it: {status} {answer}")
+        want = {"text": "Instruction from the user, sent from CodeView's review screen by the user's action (id: e2e-review-0001).\n\n" + review_text,
+                "sender": "jui_codeview_review"}
+        end = time.time() + 30
+        while time.time() < end and want not in got[ok_channel]:
+            await page.wait_for_timeout(200)
+        check([x for x in got[ok_channel] if x.get("sender")] == [want], f"the channel got the review instruction once, with its sender: {got[ok_channel]}")
+        check({"text": "In"} in got[ok_channel], f"the page's In went as a page prompt: {got[ok_channel]}")
+        review_log = T_head("ev.review.sent", "label").strip()
+        await wait(page, f"() => [...document.querySelectorAll('body *')].some((n) => !n.childElementCount && n.textContent.includes({json.dumps(review_log)}) && n.textContent.includes({json.dumps(review_text)}))",
+                   timeout=10000, label="the review's event log line")
+        whos = "(w) => [...document.querySelectorAll('[data-rb-hist] .h-who')].filter((n) => n.textContent.startsWith(w)).length"
+        page_items = await page.evaluate(whos, T("hist.who.page"))
+        review_items = await page.evaluate(whos, T("hist.who.review"))
+        with open(transcripts[S_OK], "a") as f:
+            f.write(json.dumps({"type": "user", "isMeta": True, "promptSource": "system", "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                                "origin": {"kind": "channel", "server": "plugin:jui-viz:jui-viz"}, "userType": "external", "entrypoint": "cli",
+                                "message": {"role": "user", "content": '<channel source="plugin:jui-viz:jui-viz" sender="jui_codeview_review">\n' + want["text"] + "\n</channel>"}},
+                               ensure_ascii=False) + "\n")
+        await wait(page, f"(n) => [...document.querySelectorAll('[data-rb-hist] .h-who')].filter((x) => x.textContent.startsWith({json.dumps(T('hist.who.review'))})).length === n",
+                   arg=review_items + 1, timeout=15000, label="the review item in the history")
+        res["reviewItem"] = await page.evaluate("(w) => { const h = [...document.querySelectorAll('[data-rb-hist] .h-who')].filter((n) => n.textContent.startsWith(w)).pop(); return h ? h.parentElement.textContent : ''; }", T("hist.who.review"))
+        check(review_text in res["reviewItem"], f"the review item shows its text: {res['reviewItem']!r}")
+        check(await page.evaluate(whos, T("hist.who.page")) == page_items, "no page item came with it")
+        await page.wait_for_timeout(3500)
+        res["afterReview"] = await page.evaluate(COMPOSE)
+        check(res["afterReview"]["state"].startswith(T_head("hist.state.sending", "at").strip()),
+              f"In is not taken as arrived by the review instruction: {res['afterReview']}")
+        await page.screenshot(path=str(out / "review-instruction.png"))
         # a prompt that never shows in the transcript: 届いていない (the waits shortened through the e2e hook)
         await page.evaluate("() => { window.__dbg.promptWait.notArrivedMs = 2500; window.__dbg.promptWait.quietMs = 1000; }")
         await page.click("[data-h-text]")

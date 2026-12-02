@@ -86,7 +86,7 @@
       "name": "channels（--channels、--dangerously-load-development-channels、allowedChannelPlugins、通知の形）",
       "relies_on": "the development-channels flag and the channel MCP server's notification (notifications/claude/channel), managed-settings allowedChannelPlugins / channelsEnabled; viz/callcmd.py picks --channels or the development flag (channels_flag)",
       "probe": "channels_flags",
-      "impact": "viz: ページからのプロンプトの送信と許可の中継（channel）が止まる",
+      "impact": "viz: ページからのプロンプトの送信、CodeView のレビュー画面からの指示の送信、許可の中継（channel）が止まる",
       "files": [
         "jui_tools/jui_cli/viz/channel.py",
         "plugins/jui-viz/scripts/channel.py",
@@ -99,7 +99,8 @@
         "jui_tools/tools/viz_promo/capture.py",
         "jui_tools/jui_cli/viz/messaging.py",
         "jui_tools/jui_cli/viz/slack_room.py",
-        "jui_tools/jui_cli/viz/web/js/57-slack-room.js"
+        "jui_tools/jui_cli/viz/web/js/57-slack-room.js",
+        "jui_tools/jui_cli/viz/review_send.py"
       ]
     },
     {
