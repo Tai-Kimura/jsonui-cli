@@ -191,6 +191,21 @@ say "== CI=${CI:-(unset)} — the test_tools leg mirrors ci.yml:184's --ignore"
 py_suite test_tools jsonui_test_cli \
     --ignore=tests/test_stub_name_tables_reach_a_compiler.py
 py_suite document_tools jsonui_doc_cli
+# `verify run` EXECUTED on the shared app's web side (06 §19.4): register and
+# _app through the pinned vitest and @vitest/coverage-v8 installed above. CI=1
+# makes a missing install FAIL instead of skipping. The Android and iOS legs of
+# `verify run` follow this one.
+say "== verify run (web) EXECUTED (shared app, pinned vitest + coverage-v8)"
+_x="$(mktemp -t verify-run-web).xml"
+out=$( cd "$C/test_tools" && CI=1 python3 -m pytest -q -p no:cacheprovider \
+         tests/test_verify_run_executes_web.py --junitxml="$_x" 2>&1 )
+rc=$?
+say "   $(cd "$C/test_tools/tests/fixtures/vitest-pin" && node -e 'for (const n of ["vitest", "@vitest/coverage-v8"]) console.log(n + ":" + require("./node_modules/" + n + "/package.json").version)' 2>&1 | tr '\n' ' ')"
+say "   $(python3 "$C/dev-guide/ci/executed-or-skipped.py" "$_x" 2>&1 | tail -1)"
+say "   exit=$rc"
+[ "$rc" = 0 ] || bad "verify run (web): exit $rc — $(printf '%s' "$out" | grep -E '^(FAILED|ERROR)' | head -3 | tr '\n' ' ')(full log: $(keep_out verify-run-web "$out"))"
+rm -f "$_x"
+
 # ⚠️ THE GATE RUNS IN A DETACHED WORKTREE, AND THAT MOVES WHAT IS BESIDE IT.
 #
 # `jui_tools/tests/test_component_metadata_platform_truth.py` asks the two
