@@ -368,6 +368,12 @@ class ScreenResult:
     unbound_endpoints: list = field(default_factory=list)
     #: The exit-3 side item by item, for the baseline (§6.1 P3c): {op, cause}.
     unmeasured_items: list = field(default_factory=list)
+    #: One entry per (ViewModel method or None, operation, status) the partition
+    #: placed: {"method", "op", "route_method", "route_path", "status", "state",
+    #: "by", "reason", "branch"}. `state` is covered | excluded | uncovered |
+    #: unmeasured | not-evaluated. An operation that could not be measured at all
+    #: has one entry with status None.
+    status_items: list = field(default_factory=list)
     #: What this run measured, and what answered it — for the baseline's
     #: closed / vanished split (v4.22): a baselined key the run does not hold
     #: is CLOSED only when its unit was measured and a decision answers it.
@@ -540,6 +546,13 @@ def evaluate_screen(name: str, spec: dict, platform: str, project: Project) -> S
         endpoint = ops.canonical[canonical]
         names_of.setdefault(route_key(endpoint["method"], endpoint["path"]), []).append(alias)
 
+    def item(method, key, status, state, by=None, reason=None, branch=None):
+        endpoint = endpoints[key]
+        res.status_items.append({
+            "method": method, "op": _op_name(names_of, key, endpoint),
+            "route_method": endpoint["method"], "route_path": endpoint["path"],
+            "status": status, "state": state, "by": by, "reason": reason, "branch": branch})
+
     if platform not in effective_platforms(project.config_platforms, declarations.platforms):
         res.platform_excluded = True
         for key in endpoints:
@@ -556,6 +569,10 @@ def evaluate_screen(name: str, spec: dict, platform: str, project: Project) -> S
         label = f"{endpoint['method']} {endpoint['path']}"
         res.unbound_endpoints.append(label)
         res.unmeasured_items.append({"op": label, "cause": "unbound endpoint"})
+        res.status_items.append({
+            "method": None, "op": label, "route_method": endpoint["method"],
+            "route_path": endpoint["path"], "status": None, "state": "unmeasured", "by": None,
+            "reason": "unbound endpoint", "branch": None})
         res.notes.append(
             f"{label} is in dataFlow.apiEndpoints but is the endpoint of no "
             "repositories / useCases method — branch tests do not route it (a call "
@@ -580,12 +597,14 @@ def evaluate_screen(name: str, spec: dict, platform: str, project: Project) -> S
             res.na_endpoints["no_mock"] += 1
             res.unmeasured_items.append({"op": _op_name(names_of, key, endpoint),
                                          "cause": "no mock"})
+            item(None, key, None, "unmeasured", reason="no mock")
             continue
         entry = project.api.by_route.get(key)
         if entry is None:
             res.na_endpoints["not_in_openapi"] += 1
             res.unmeasured_items.append({"op": _op_name(names_of, key, endpoint),
                                          "cause": "not in OpenAPI"})
+            item(None, key, None, "unmeasured", reason="not in OpenAPI")
             where = project.api.elsewhere.get(key)
             label = f"{endpoint['method']} {endpoint['path']}"
             res.notes.append(
@@ -740,6 +759,7 @@ def evaluate_screen(name: str, spec: dict, platform: str, project: Project) -> S
 
     # ---- rows: what each bound row answers
     covered: dict = {}         # (method, key) -> {status key: [row kinds]}
+    covered_rows: dict = {}    # (method, key, status) -> [row numbers]
     answers: dict = {}         # (method, key, status, arrange) -> [row kinds]
     for row in bindings.rows:
         original = methods[row.method]["branches"][row.number - 1]
@@ -776,6 +796,7 @@ def evaluate_screen(name: str, spec: dict, platform: str, project: Project) -> S
                 continue
             kind = "also" if row.also else "row"
             covered.setdefault((row.method, key), {}).setdefault(status, []).append(kind)
+            covered_rows.setdefault((row.method, key, status), []).append(row.number)
             arrange = json.dumps({
                 "when": {k: v for k, v in (original.get("when") or {}).items() if k != f"api.{op}"},
                 "baseline": original.get("baseline") or {}}, sort_keys=True, ensure_ascii=False)
@@ -866,21 +887,30 @@ def evaluate_screen(name: str, spec: dict, platform: str, project: Project) -> S
                 elif _no_scenario(status, statuses, mock):
                     res.outside_required["na_no_scenario"] += 1
                     _note_no_scenario(res, names_of, key, endpoints[key], status)
+                    item(method, key, status, "unmeasured", reason="no scenario")
                 elif status in answered:
                     res.breakdown["row"] += 1
+                    item(method, key, status, "covered",
+                         branch=min(covered_rows[(method, key, status)]))
                     res.answered.add((method, names_of.get(key, ["?"])[0], status))
                     if all(kind == "also" for kind in answered[status]):
                         res.row_also_statuses += 1
                 elif (method, key, status) in exclusions:
                     res.breakdown[exclusions[(method, key, status)].by] += 1
+                    x = exclusions[(method, key, status)]
+                    item(method, key, status, "excluded", by=x.by, reason=x.reason)
                     res.answered.add((method, names_of.get(key, ["?"])[0], status))
                 elif (method, key) in not_evaluated_units or \
                         (method, key, status) in not_evaluated_statuses:
                     res.breakdown["not_evaluated"] += 1
                     res.unevaluated.add((method, names_of.get(key, ["?"])[0], status))
+                    item(method, key, status, "not-evaluated",
+                         reason="a row for this operation could not be bound")
                 else:
                     res.breakdown["uncovered"] += 1
                     left.append(status)
+                    item(method, key, status, "uncovered",
+                         reason="partial" if rows_answering else "default-only")
             if left:
                 kind = "partial" if rows_answering else "default-only"
                 res.uncovered_breakdown["partial" if rows_answering else "default_only"] += len(left)
@@ -892,6 +922,9 @@ def evaluate_screen(name: str, spec: dict, platform: str, project: Project) -> S
     for key, (statuses, mock) in sorted(evaluable.items()):
         if key in unreached:
             res.outside_required["unreached_op"] += len(statuses)
+            for status in statuses:
+                if status != "default":
+                    item(None, key, status, "excluded", by=None, reason=unreached[key].reason)
             res.declared += len(statuses)
             res.answered_any |= {(names_of.get(key, ["?"])[0], s) for s in statuses}
             continue
@@ -905,9 +938,11 @@ def evaluate_screen(name: str, spec: dict, platform: str, project: Project) -> S
             elif _no_scenario(status, statuses, mock):
                 res.outside_required["na_no_scenario"] += 1
                 _note_no_scenario(res, names_of, key, endpoints[key], status)
+                item(None, key, status, "unmeasured", reason="no scenario")
             else:
                 res.breakdown["uncovered"] += 1
                 left.append(status)
+                item(None, key, status, "uncovered", reason="unattributed")
         if left:
             res.uncovered_breakdown["unattributed"] += len(left)
             endpoint = endpoints[key]
@@ -1325,6 +1360,7 @@ def to_json(report: CoverageReport) -> dict:
                 "na_endpoints": dict(s.na_endpoints),
                 "unbound_endpoints": list(s.unbound_endpoints), "notes": list(s.notes),
                 "unmeasured": [dict(i) for i in s.unmeasured_items],
+                "statuses": [dict(i) for i in s.status_items],
                 "data": s.data.to_json() if s.data is not None else None})
         totals = json.loads(json.dumps(block.totals))    # the same object the text reads, copied
         platforms.append({

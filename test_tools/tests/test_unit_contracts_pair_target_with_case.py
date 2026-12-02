@@ -318,3 +318,43 @@ def test_the_page_of_the_target_that_lost_the_case_says_missing(tmp_path, platfo
     assert pages["BetaViewModel"]["faces"][platform]["missing"] == [SHARED]
     assert pages["AlphaViewModel"]["faces"][platform]["files"] == [
         f"{platform}/tests/{_stub_file(platform, 'AlphaViewModel')}"]
+
+
+# ------------------------------------------------- pair_sites (06 §5.4)
+
+
+def _sites(report, platform, target, case):
+    return [(Path(f).name, c) for f, c in report.pair_sites[platform][(target, case)]]
+
+
+@pytest.mark.parametrize("platform", PLATFORMS)
+def test_pair_sites_by_class(tmp_path, platform):
+    root = _project(tmp_path, platform)
+    _each_target(root, platform)
+    report = _check(root, platform)
+    assert _sites(report, platform, "BetaViewModel", SHARED) == [
+        (_stub_file(platform, "BetaViewModel"), _stub_class(platform, "BetaViewModel"))]
+
+
+@pytest.mark.parametrize("platform", PLATFORMS)
+def test_pair_sites_by_file(tmp_path, platform):
+    root = _project(tmp_path, platform)
+    _each_target(root, platform)
+    _file(root, platform, _stub_file(platform, "BetaViewModel"),
+          ("SomethingElse", (SHARED, _own("BetaViewModel"))))
+    report = _check(root, platform)
+    assert _sites(report, platform, "BetaViewModel", SHARED) == [
+        (_stub_file(platform, "BetaViewModel"), "SomethingElse")]
+
+
+@pytest.mark.parametrize("platform", PLATFORMS)
+def test_pair_sites_of_a_case_one_target_declares(tmp_path, platform):
+    root = _project(tmp_path, platform)
+    _each_target(root, platform)
+    _file(root, platform, "loose" + uc.PLATFORM_TEST_SUFFIX[platform], ("Loose", (_own("GammaViewModel"),)))
+    report = _check(root, platform)
+    assert _sites(report, platform, "GammaViewModel", _own("GammaViewModel")) == sorted(
+        [("loose" + uc.PLATFORM_TEST_SUFFIX[platform], "Loose"),
+         (_stub_file(platform, "GammaViewModel"), _stub_class(platform, "GammaViewModel"))])
+    assert set(report.pair_sites[platform]) == {p for p, s in report.pair_status[platform].items()
+                                                if s == uc.PAIR_IMPLEMENTED}
