@@ -9,6 +9,7 @@ NotImplementedError naming the section.
 """
 from __future__ import annotations
 
+import os
 import re
 import shutil
 from contextlib import contextmanager
@@ -91,8 +92,68 @@ def web_argv(cfg, node: str, vitest_entry: Path, files: list[str], out: Path, co
     raise NotImplementedError("web: L1 §6.3")
 
 
+#: The init script 06 §6.4 writes once per `verify run` (the text exactly as the chapter has it).
+ANDROID_INIT_SCRIPT = """// Written by `jsonui-test verify run` into its per-run directory. Not part of the project.
+import groovy.json.JsonSlurper
+
+def cfgPath = System.getenv("JSONUI_VERIFY_GRADLE_CONFIG")
+if (cfgPath != null) {
+    def cfg = new JsonSlurper().parse(new File(cfgPath))
+    gradle.projectsEvaluated {
+        def p = gradle.rootProject.findProject(cfg.projectPath)
+        if (p == null) {
+            throw new GradleException("jsonui-test verify: no project " + cfg.projectPath)
+        }
+        if (!p.pluginManager.hasPlugin("jacoco")) {
+            new File(cfg.unavailable).text = "the jacoco plugin is not applied to " + cfg.projectPath
+            p.tasks.register("jsonuiVerifyJacocoReport")
+            return
+        }
+        p.tasks.register("jsonuiVerifyJacocoReport", JacocoReport) { t ->
+            t.executionData.setFrom(p.files(cfg.exec))
+            t.classDirectories.setFrom(p.files(cfg.classDirs))
+            t.sourceDirectories.setFrom(p.files(cfg.sourceDirs))
+            t.reports.xml.required.set(true)
+            t.reports.xml.outputLocation.set(new File(cfg.xml))
+            t.reports.html.required.set(false)
+            t.reports.csv.required.set(false)
+            t.onlyIf { new File(cfg.exec).exists() }
+            t.mustRunAfter(p.tasks.named(cfg.taskName))
+            t.doFirst { println("jsonui-test verify: jacoco class directories: " + t.classDirectories.files.join(", ")) }
+        }
+    }
+}
+"""
+#: Gradle's stderr when the project's Gradle and AGP do not work together for unit-test coverage (06 §6.4).
+GRADLE_AGP_HINT = (" — the project's Gradle and Android Gradle Plugin versions do not work together for unit-test"
+                   " coverage (seen with Gradle 8.14 and AGP 8.13); use the Gradle version that AGP pairs with")
+
+
+def gradle_agp_mismatch(stderr: str) -> bool:
+    """A line of Gradle's stderr that says AGP's coverage output was read too early (06 §6.4)."""
+    return any("jacocoCoverageOutputFile" in line and "is not supported" in line for line in stderr.splitlines())
+
+
+def android_report_task(project_path: str) -> str:
+    return ":jsonuiVerifyJacocoReport" if project_path == ":" else project_path + ":jsonuiVerifyJacocoReport"
+
+
 def android_argv(cfg, classes: list[str], run_dir: Path, coverage: bool, rerun: bool = True) -> list[str]:
-    raise NotImplementedError("android: L1 §6.4")
+    """./gradlew <gradleArgs> --continue --no-build-cache [--init-script …] <task> [--rerun] --tests … [report] (06 §6.4)."""
+    from .config import android_task
+    raw = cfg.raw
+    task = android_task(raw["task"])
+    argv = ["./gradlew", *list(raw.get("gradleArgs") or []), "--continue", "--no-build-cache"]
+    if coverage:
+        argv += ["--init-script", str(Path(run_dir) / "android" / "verify.init.gradle")]
+    argv.append(raw["task"])
+    if rerun:
+        argv.append("--rerun")
+    for c in classes:
+        argv += ["--tests", c]
+    if coverage:
+        argv.append(android_report_task(task.project_path))
+    return argv
 
 
 def ios_argv(cfg, udid: str, classes: list[str], derived_data: Path, out: Path, coverage: bool) -> list[str]:
@@ -104,8 +165,56 @@ def read_vitest(path: Path) -> list[RawResult] | None:
     raise NotImplementedError("web: L1 §7.1")
 
 
-def read_gradle_xml(results_dir: Path, fqcns: list[str], started_at: float) -> dict[str, list[RawResult] | None]:
-    raise NotImplementedError("android: L1 §7.1")
+_ROBOLECTRIC_SDK = re.compile(r"\[\d+\]$")
+
+
+def read_gradle_xml(results_dir: Path, fqcns: list[str], started_at: float,
+                    notes: list[str] | None = None) -> dict[str, list[RawResult] | None]:
+    """{fqcn: results, or None = no result} from <resultsDir>/TEST-<fqcn>.xml, each written by this run
+    (its mtime at or after started_at - 2 s). A fqcn may hold "*" (a nested class, 06 §6.4 step 2)."""
+    import glob
+    import xml.etree.ElementTree as ET
+    out: dict[str, list[RawResult] | None] = {}
+    for fq in fqcns:
+        if "*" in fq:
+            found = sorted(glob.glob(str(Path(results_dir) / f"TEST-{glob.escape(fq).replace('[*]', '*')}.xml")))
+            path = Path(found[0]) if found else Path(results_dir) / f"TEST-{fq}.xml"
+        else:
+            path = Path(results_dir) / f"TEST-{fq}.xml"
+        try:
+            fresh = path.stat().st_mtime >= started_at - 2
+        except OSError:
+            fresh = False
+        if not fresh:
+            out[fq] = None
+            continue
+        try:
+            root = ET.parse(path).getroot()
+        except (ET.ParseError, OSError) as e:
+            out[fq] = None
+            if notes is not None:
+                notes.append(f"{path.name}: {e}")
+            continue
+        rows: list[RawResult] = []
+        for case in root.iter("testcase"):
+            reported = case.get("name") or ""
+            fail = next((c for c in case if c.tag in ("failure", "error")), None)
+            if fail is not None:
+                status = "failed"
+                failure = failure_message(fail.get("message") if fail.get("message") is not None else (fail.text or ""))
+            elif case.find("skipped") is not None:
+                status, failure = "skipped", None
+            else:
+                status, failure = "passed", None
+            t = case.get("time")
+            try:
+                ms = duration_ms(float(t), 1000) if t is not None else None
+            except ValueError:
+                ms = None
+            rows.append(RawResult(None, case.get("classname") or "", _ROBOLECTRIC_SDK.sub("", reported), reported,
+                                  status, ms, failure))
+        out[fq] = rows
+    return out
 
 
 def read_xcresult(bundle: Path, log_path: Path, out: Path) -> list[RawResult] | None:
@@ -209,23 +318,136 @@ class WebRunner(Runner):
         raise NotImplementedError("web: L1 §12.2")
 
 
+def _kotlin_nested(path, container: str) -> bool:
+    """Whether the class `container` of a Kotlin file is declared inside another class or object (06 §6.4 step 2)."""
+    from ..unit_contracts import _without_comments
+    from .source_scan import blocks as scan_blocks
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return False
+    bl = scan_blocks(_without_comments(text, nested_blocks=True), "kotlin")
+    for b in bl:
+        if b.kind == "type" and b.name == container:
+            parent = b.parent
+            while parent is not None:
+                if bl[parent].kind == "type":
+                    return True
+                parent = bl[parent].parent
+            return False
+    return False
+
+
+def android_classes(job) -> tuple[list[str], dict]:
+    """The --tests values of a pair (06 §6.4 step 2) and the unit cases that cannot be handed over, with why."""
+    classes: list[str] = []
+    reasons: dict = {}
+    if job.expected:
+        classes.append(job.expected[0].container)
+    for u in job.units:
+        if not u.implemented:
+            continue
+        for file, container in u.sites:
+            if container is None:
+                reasons[(u.target, u.case)] = "the test is not inside a class"
+                continue
+            pkg = kotlin_package(file)
+            prefix = f"{pkg}." if pkg else ""
+            value = f"{prefix}*${container}" if _kotlin_nested(file, container) else f"{prefix}{container}"
+            if value not in classes:
+                classes.append(value)
+    return classes, reasons
+
+
 class AndroidRunner(Runner):
     platform, language = "android", "kotlin"
 
+    @staticmethod
+    def _paths(job):
+        from .config import android_task
+        raw, cwd = job.cfg.raw, Path(job.cfg.cwd)
+        task = android_task(raw["task"])
+        jacoco = raw.get("jacoco") or {}
+        return task, cwd / raw["resultsDir"], cwd / jacoco["exec"], [str(cwd / d) for d in jacoco.get("classDirs") or []]
+
     def prepare(self, job):
-        raise NotImplementedError("android: L1 §6.4")
+        gradlew = Path(job.cfg.cwd) / "gradlew"
+        if not (gradlew.is_file() and os.access(gradlew, os.X_OK)):
+            return f"gradlew not found in {job.cfg.cwd}"
+        return None
 
     def clear_outputs(self, job):
-        raise NotImplementedError("android: L1 §6.4 step 3")
+        """06 §6.4 step 3: the classes' stale TEST-*.xml and, with coverage, the exec file. Build outputs only."""
+        import glob
+        clear_common_outputs(job.out)
+        _task, results, exec_path, _dirs = self._paths(job)
+        classes, _ = android_classes(job)
+        for c in classes:
+            for f in glob.glob(str(results / f"TEST-{glob.escape(c).replace('[*]', '*')}.xml")):
+                Path(f).unlink(missing_ok=True)
+        if job.coverage:
+            exec_path.unlink(missing_ok=True)
 
     def execute(self, job):
-        raise NotImplementedError("android: L1 §6.4")
+        import json
+        import time
+        from . import proc
+        task, results, exec_path, class_dirs = self._paths(job)
+        classes, reasons = android_classes(job)
+        out = Path(job.out)
+        out.mkdir(parents=True, exist_ok=True)
+        extra = {}
+        if job.coverage:
+            init = Path(job.run_dir) / "android" / "verify.init.gradle"
+            if not init.exists():   # once per verify run
+                init.parent.mkdir(parents=True, exist_ok=True)
+                init.write_text(ANDROID_INIT_SCRIPT, encoding="utf-8")
+            cfg_path = out / "gradle-config.json"
+            cfg_path.write_text(json.dumps({
+                "projectPath": task.project_path, "taskName": task.task_name, "exec": str(exec_path),
+                "classDirs": class_dirs, "sourceDirs": [str(r) for r in job.cfg.source_roots],
+                "xml": str(out / "jacoco.xml"), "unavailable": str(out / "jacoco-unavailable.txt")}, indent=2),
+                encoding="utf-8")
+            extra["JSONUI_VERIFY_GRADLE_CONFIG"] = str(cfg_path)
+        env = proc.child_env(extra)
+        at = proc.utc_now()
+        started = time.time()
+        argv = android_argv(job.cfg, classes, job.run_dir, job.coverage)
+        res = proc.run_native(argv, cwd=Path(job.cfg.cwd), env=env, timeout_sec=job.timeout_sec,
+                              stdout_path=out / "stdout.log", stderr_path=out / "stderr.log")
+        total_ms = res.duration_ms
+        stderr = _read_text(out / "stderr.log")
+        if not res.timed_out and "Unknown command-line option '--rerun'" in stderr:
+            # an older Gradle: once more without --rerun (step 3 removed the outputs, so the task is not up to date)
+            argv = android_argv(job.cfg, classes, job.run_dir, job.coverage, rerun=False)
+            res = proc.run_native(argv, cwd=Path(job.cfg.cwd), env=env, timeout_sec=job.timeout_sec,
+                                  stdout_path=out / "stdout.log", stderr_path=out / "stderr.log")
+            total_ms += res.duration_ms
+            stderr = _read_text(out / "stderr.log")
+        if gradle_agp_mismatch(stderr):
+            job.notes.append("the test command stopped before any test ran" + GRADLE_AGP_HINT)
+        read = read_gradle_xml(results, classes, started, notes=job.notes)
+        rows = [r for v in read.values() if v for r in v]
+        return Execution(command=list(argv), exit=res.exit, at=at, duration_ms=total_ms, timed_out=res.timed_out,
+                         results=rows or None, unit_reasons=reasons,
+                         state={"exec": exec_path, "xml": out / "jacoco.xml"})
 
     def read_coverage(self, job, execution, ctx):
-        raise NotImplementedError("android: L1 §8.2")
+        from . import coverage
+        result = coverage.read_android(job.out, ctx, exec_path=(execution.state or {}).get("exec"))
+        job.notes.extend(getattr(result, "notes", []))   # "jacoco: <n> source file(s) could not be resolved"
+        return result
 
     def arms(self, job, coverage, file_coverage, path, source, extents):
-        raise NotImplementedError("android: L1 §12.3")
+        from . import unexecuted
+        return unexecuted.android_arms(path, source, file_coverage.raw, extents)
+
+
+def _read_text(path: Path) -> str:
+    try:
+        return Path(path).read_bytes().decode("utf-8", errors="replace")
+    except OSError:
+        return ""
 
 
 class IosRunner(Runner):
