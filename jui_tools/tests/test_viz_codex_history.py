@@ -265,6 +265,7 @@ def test_codex_arrival_uses_a_recent_user_row_of_the_selected_session():
     assert node, "node is needed to check the page's arrival predicate"
     src = (web_root() / "js" / "55-history.js").read_text()
     norm = src[src.index("const composeNorm"):src.index("\n", src.index("const composeNorm"))]
+    norm += "\n" + src[src.index("const REVIEW_HEAD"):src.index("\n", src.index("const REVIEW_HEAD"))]   # composeArrived's guard (review_send.HEAD)
     start = src.index("function composeArrived(")
     arrived = src[start:src.index("\n}\n", start) + 3]
     script = norm + "\n" + arrived + """

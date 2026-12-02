@@ -285,6 +285,7 @@ def test_a_prompt_of_files_only_is_marked_arrived_by_the_servers_line():
     assert node, "node is needed (the jui_tools job has it; a skip would hide the arm)"
     src = web_text("js", "55-history.js")
     norm = src[src.index("const composeNorm"):src.index("\n", src.index("const composeNorm"))]
+    norm += "\n" + src[src.index("const REVIEW_HEAD"):src.index("\n", src.index("const REVIEW_HEAD"))]   # composeArrived's guard (review_send.HEAD)
     start = src.index("function composeArrived(")
     arrived = src[start:src.index("\n}\n", start) + 3]
     line = attachment_line({"path": "/s/uploads/ab-1/0123456789abcdef.png", "name": "a.png", "media": "image/png",

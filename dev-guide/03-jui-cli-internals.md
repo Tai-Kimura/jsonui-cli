@@ -186,8 +186,9 @@ db_schema/）。ユーザー向け仕様は `docs/jui_tools_README.md` の check
   （本文は残さない）: 同じ ID・同じ内容は保存済みの結果、違う内容は 409、途中で切れた送信は `unknown`（自動では送り直さない）。
   届け方はページのプロンプトと同じ道（`World.submit_prompt`）で、本文の前に
   `Instruction from the user, sent from CodeView's review screen by the user's action (id: <id>).` と空行を足す。poll は
-  `sender: "jui_codeview_review"` を添え、`channel.py`（1.5.0）はそれをタグの `sender` にする。古いプラグインのセッションでは
-  タグは `jui_viz_page` のままで、先頭の 1 行だけがマークになる。履歴では見出しが `hist.who.review`、イベントログは `ev.review.sent`。
+  `sender: "jui_codeview_review"` を添えるが、`channel.py`（1.5.0）はタグの `sender` を `jui_viz_page` のままにする（値がタグに
+  出ることを試作で確かめられなかったため。設計 08 の A15 の「不合格のとき」の形）。マークは先頭の 1 行だけ。
+  履歴では見出しが `hist.who.review`、イベントログは `ev.review.sent`。
   `/api/prompt` はページ専用のまま（10-19 の裁定）。この口を呼ぶ CLI のコマンド・MCP ツールは作らない。
   依頼者の決定（2026-12-02）:「CodeView のレビュー画面からの指示は、確認ダイアログの後に viz 経由で送ってよい」。
 - **停止**（2.3.20、jui-viz 1.3.0。`server.py` の `POST /api/stop` と `POST /hook/stop`、`ingest.request_stop` / `hook_stop`、`55-history.js` の stopPaint）:

@@ -528,12 +528,13 @@ def _close(*procs):
             proc.wait()
 
 
-def test_s3_channel_py_puts_the_sender_in_the_tag(viz):  # noqa: F811
+def test_s3_channel_py_delivers_it_with_the_head_line_and_the_page_tag(viz):  # noqa: F811
+    """The tag stays sender="jui_viz_page" (08 A15, the form taken when the trial could not show the value): the first
+    line alone marks the review instruction."""
     viz.local("POST", "/hook", {"hook_event_name": "SessionStart", "session_id": S_NEW2, "cwd": "/work/a004", "source": "startup"})
     viz.wait(lambda: S_NEW2 in viz.sessions(), "the second session")
     two, _ = _start_channel(viz.home, S_NEW2)
     one, _ = _start_channel(viz.home, S_NEW)
-    err = ""
     try:
         viz.wait(lambda: viz.sessions()[S_NEW2]["prompt"], "the second channel")
         viz.wait(lambda: viz.sessions()[S_NEW2].get("launch") == "dev" and viz.sessions()[S_NEW].get("launch") == "dev", "the launches")
@@ -543,15 +544,13 @@ def test_s3_channel_py_puts_the_sender_in_the_tag(viz):  # noqa: F811
         # one at a time: _lines reads line by line under a selector, so a second line already buffered would wait
         assert _lines(two, 10) == [{"jsonrpc": "2.0", "method": "notifications/claude/channel",
                                     "params": {"content": "Instruction from the user, sent from CodeView's review screen by the user's "
-                                                          "action (id: review-0003).\n\n指示", "meta": {"sender": "jui_codeview_review"}}}]
+                                                          "action (id: review-0003).\n\n指示", "meta": {"sender": "jui_viz_page"}}}]
         status, why = viz.prompt(sid=S_NEW2, text="ページから")
         assert status == 200, why
         assert [m["params"] for m in _lines(two, 10)] == [{"content": "ページから", "meta": {"sender": "jui_viz_page"}}]
         assert _lines(one, 3) == []
     finally:
         _close(one, two)
-        err = two.stderr.read()
-    assert "jui-viz channel: delivered a review instruction from CodeView" in err
 
 
 def test_s4_nothing_refused_was_queued(viz):  # noqa: F811
@@ -574,6 +573,7 @@ def test_s5_initialize_says_version_3_and_the_instructions_name_the_sender(tmp_p
     proc, init = _start_channel(home, S_NEW2)
     try:
         assert init["result"]["serverInfo"] == {"name": "jui-viz", "version": "3"}
-        assert 'sender="jui_codeview_review"' in init["result"]["instructions"]
+        assert review_send.HEAD.format(id="<id>") in init["result"]["instructions"]
+        assert 'sender="jui_codeview_review"' not in init["result"]["instructions"]
     finally:
         _close(proc)

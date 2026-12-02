@@ -295,7 +295,7 @@ async def run_send_prompt(pw, out, failures):
         with open(transcripts[S_OK], "a") as f:
             f.write(json.dumps({"type": "user", "isMeta": True, "promptSource": "system", "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                                 "origin": {"kind": "channel", "server": "plugin:jui-viz:jui-viz"}, "userType": "external", "entrypoint": "cli",
-                                "message": {"role": "user", "content": '<channel source="plugin:jui-viz:jui-viz" sender="jui_codeview_review">\n' + want["text"] + "\n</channel>"}},
+                                "message": {"role": "user", "content": '<channel source="plugin:jui-viz:jui-viz" sender="jui_viz_page">\n' + want["text"] + "\n</channel>"}},
                                ensure_ascii=False) + "\n")
         await wait(page, f"(n) => [...document.querySelectorAll('[data-rb-hist] .h-who')].filter((x) => x.textContent.startsWith({json.dumps(T('hist.who.review'))})).length === n",
                    arg=review_items + 1, timeout=15000, label="the review item in the history")
