@@ -330,18 +330,20 @@ def test_x11_sums_split_ranges_of_one_owner():
 
 def test_path_patterns_are_whole_string():
     for loc in ("scopeMocked.path", "responseOp.path"):
-        assert vr.PATTERNS[loc] == "^/.*$"
+        assert vr.PATTERNS[loc] == "^/[^\\n]*$"
         assert vr.pattern_matches(loc, "/members")
         assert vr.pattern_matches(loc, "/")
         assert not vr.pattern_matches(loc, "members")
-        # `.` does not match a newline without DOTALL: a path with a newline is refused.
+        # Starts with `/` and holds no LF; other line breaks are allowed.
         assert not vr.pattern_matches(loc, "/a\nb")
         assert not vr.pattern_matches(loc, "/a\n")
+        for ok in ("/a\rb", "/a\u0085b", "/a\u2028b", "/a b"):
+            assert vr.pattern_matches(loc, ok), repr(ok)
 
 
 @pytest.mark.parametrize("bad", ["/a\nb", "/a\n"])
 def test_endpoint_path_with_a_newline_is_shape(bad):
-    """01 PATTERNS: an endpoint path starts with `/` and holds no newline."""
+    """01 PATTERNS: an endpoint path starts with `/` and holds no LF."""
     text = (SAMPLES / "valid/register.web.run.json").read_text("utf-8")
     name = "register.web.run.json"
 
@@ -352,6 +354,18 @@ def test_endpoint_path_with_a_newline_is_shape(bad):
     doc = json.loads(text)
     doc["responses"]["ops"][0]["path"] = bad
     assert vr.validate_record(doc, file_name=name) == "shape:responses.ops[0].path"
+
+
+@pytest.mark.parametrize("good", ["/a\rb", "/a\u0085b", "/a b", "/a\u2028b"])
+def test_endpoint_path_with_other_line_breaks_is_valid(good):
+    """Only LF is refused: CR, NEL, a space and LINE SEPARATOR pass, in both places."""
+    text = (SAMPLES / "valid/register.web.run.json").read_text("utf-8")
+    name = "register.web.run.json"
+    for where in ("scope.mocked", "responses.ops"):
+        doc = json.loads(text)
+        outer, inner = where.split(".")
+        doc[outer][inner][0]["path"] = good
+        assert vr.validate_record(doc, file_name=name) is None, (where, repr(good))
 
 
 def test_locate_store_app_not_under_the_root(tmp_path, monkeypatch):

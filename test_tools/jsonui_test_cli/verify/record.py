@@ -66,8 +66,8 @@ PATTERNS = {
     "alsoStatus": "^[1-5][0-9]{2}$",
     "run.at": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
     "responseStatus.status": "^[1-5]([0-9]{2}|XX)$",
-    "scopeMocked.path": "^/.*$",
-    "responseOp.path": "^/.*$",
+    "scopeMocked.path": "^/[^\\n]*$",
+    "responseOp.path": "^/[^\\n]*$",
 }
 
 #: $defs object -> its keys in `required` order.
