@@ -1,0 +1,15 @@
+{
+  "$schema": "./.mock.schema.json",
+  "source": {
+    "swagger": "docs/api/openapi.json",
+    "operationId": "postLogout",
+    "method": "POST",
+    "path": "/sessions/logout"
+  },
+  "activeScenario": "default",
+  "scenarios": {
+    "default": {
+      "status": 204
+    }
+  }
+}

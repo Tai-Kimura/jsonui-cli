@@ -1,0 +1,23 @@
+{
+  "type": "screen_sub_spec",
+  "version": "1.0",
+  "metadata": { "name": "ProfileForm", "displayName": "プロフィール（入力）", "description": "入力の部分", "parentSpec": "profile.spec.json" },
+  "structure": { "components": [], "layout": { "root": "profile_form_root", "children": [] } },
+  "dataFlow": { "viewModel": { "methods": [ { "name": "onSaveProfile" }, { "name": "onAvatarTap" } ] } },
+  "branchContracts": {
+    "methods": {
+      "onSaveProfile": {
+        "branches": [
+          { "when": { "data.displayName": "" }, "then": { "data.displayNameError": "@profile_name_required" } },
+          { "when": { "data.displayName": "a" }, "then": { "data.displayNameError": "@profile_name_too_short" } },
+          { "when": { "data.displayName": "Taro" }, "then": { "transition": "home" } }
+        ]
+      },
+      "onAvatarTap": {
+        "branches": [
+          { "when": {}, "then": { "data.avatarSheetVisibility": "visible" } }
+        ]
+      }
+    }
+  }
+}

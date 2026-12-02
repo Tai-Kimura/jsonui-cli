@@ -1,0 +1,12 @@
+{
+  "type": "screen",
+  "metadata": { "name": "register" },
+  "source": { "layout": "register.json" },
+  "cases": [
+    { "name": "initial", "steps": [{ "assert": "visible", "id": "email_field" }] },
+    { "name": "valid_input", "steps": [{ "assert": "visible", "id": "password_field" }] },
+    { "name": "submitting", "steps": [{ "assert": "visible", "id": "submit_button" }] },
+    { "name": "created", "steps": [{ "assert": "visible", "id": "email_field" }] },
+    { "name": "busy", "steps": [{ "assert": "visible", "id": "submit_button" }] }
+  ]
+}

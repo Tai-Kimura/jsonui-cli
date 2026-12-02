@@ -1,0 +1,1 @@
+{"name": "verify-app-web", "private": true, "type": "module", "devDependencies": {"vitest": "4.1.11", "@vitest/coverage-v8": "4.1.11"}}

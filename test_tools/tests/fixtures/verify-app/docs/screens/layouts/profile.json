@@ -1,0 +1,9 @@
+{
+  "type": "View",
+  "id": "profile_root",
+  "orientation": "vertical",
+  "child": [
+    { "type": "Button", "id": "onAvatarTap_button", "onClick": "@{onAvatarTap}" },
+    { "type": "Button", "id": "onSaveProfile_button", "onClick": "@{onSaveProfile}" }
+  ]
+}

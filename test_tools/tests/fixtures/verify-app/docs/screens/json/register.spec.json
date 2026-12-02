@@ -1,0 +1,73 @@
+{
+  "type": "screen_spec",
+  "version": "1.0",
+  "metadata": {
+    "name": "Register",
+    "displayName": "会員登録",
+    "description": "メールアドレスとパスワードで会員を登録する画面",
+    "layoutFile": "register"
+  },
+  "structure": {
+    "components": [
+      { "type": "TextField", "id": "email_field", "description": "メールアドレスの入力欄" },
+      { "type": "TextField", "id": "password_field", "description": "パスワードの入力欄" },
+      { "type": "Button", "id": "submit_button", "description": "登録ボタン" }
+    ],
+    "layout": { "root": "register_root", "children": ["email_field", "password_field", "submit_button"] }
+  },
+  "dataFlow": {
+    "viewModel": {
+      "methods": [
+        { "name": "onSubmit", "description": "登録の送信。RegisterUseCase を呼ぶ。" },
+        { "name": "onEmailChanged", "description": "メール入力。EmailNormalizer で全角を半角に変換してから形式を確認する。",
+          "params": [{ "name": "value", "type": "String" }] },
+        { "name": "onPasswordChanged", "description": "パスワード入力。PasswordStrength で強度を判定する。",
+          "params": [{ "name": "value", "type": "String" }] }
+      ]
+    },
+    "useCases": [
+      { "name": "RegisterUseCase", "description": "登録処理", "repositories": ["UserRepository"],
+        "methods": [{ "name": "register" }] }
+    ],
+    "repositories": [
+      { "name": "UserRepository", "description": "会員の作成",
+        "methods": [{ "name": "createUser", "endpoint": "POST /members" }] }
+    ],
+    "apiEndpoints": [{ "method": "POST", "path": "/members", "notes": "会員作成 API" }]
+  },
+  "branchContracts": {
+    "methods": {
+      "onSubmit": {
+        "branches": [
+          { "when": {"data.email": ""}, "then": {"api.createUser": "not-called", "data.emailError": "@register_email_required"} },
+          { "when": {"data.passwordStrength": "weak"}, "then": {"api.createUser": "not-called", "data.strengthTone": "danger"} },
+          { "when": {"data.isSubmitting": true}, "then": {"data.isSubmitting": true} },
+          { "when": {"api.createUser": "default"}, "then": {"api.createUser": "called", "transition": "complete"} },
+          { "when": {"api.createUser": "error_409"}, "then": {"api.createUser": "called", "transition": "login", "data.loginEmail": "@data.email"} },
+          { "when": {"api.createUser": "error_422"}, "then": {"api.createUser": "called", "data.fieldErrorsVisibility": "visible"} },
+          { "when": {"api.createUser": "error_503"}, "then": {"api.createUser": "called", "data.errorMessage": "@register_error_busy", "data.retryVisibility": "visible"} }
+        ],
+        "excludedOutcomes": { "api.createUser": { "500": { "by": "unreachable", "reason": "サーバーは 500 を返さない" } } }
+      },
+      "onEmailChanged": { "branches": [
+        { "when": {"arg.value": ""}, "then": {"data.email": "", "data.emailError": "@register_email_required"} },
+        { "when": {"arg.value": "abc"}, "then": {"data.email": "abc", "data.emailError": "@register_email_invalid"} },
+        { "when": {"arg.value": "abc@example.com"}, "then": {"data.email": "abc@example.com", "data.emailError": ""} },
+        { "when": {"arg.value": "ａｂｃ@example.com"}, "then": {"data.email": "abc@example.com", "data.emailError": ""} }
+      ] },
+      "onPasswordChanged": { "branches": [
+        { "when": {"arg.value": "abcdefgh"}, "then": {"data.passwordStrength": "weak", "data.strengthTone": "danger"} },
+        { "when": {"arg.value": "abc12345"}, "then": {"data.passwordStrength": "medium", "data.strengthTone": "caution"} },
+        { "when": {"arg.value": "abc123!?wxyz"}, "then": {"data.passwordStrength": "strong", "data.strengthTone": "ok"} }
+      ] }
+    }
+  },
+  "unitContracts": [
+    { "target": "PasswordStrength", "cases": [
+      { "name": "empty_is_none", "intent": "空なら強度なし" },
+      { "name": "letters_only_is_weak", "intent": "英字だけなら弱い" },
+      { "name": "alnum_is_medium", "intent": "英字と数字なら中くらい" },
+      { "name": "alnum_symbol_is_strong", "intent": "英字と数字と記号なら強い" }
+    ] }
+  ]
+}

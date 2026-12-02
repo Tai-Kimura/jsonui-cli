@@ -1,0 +1,17 @@
+{
+  "type": "View",
+  "id": "home_root",
+  "orientation": "vertical",
+  "child": [
+    { "type": "Button", "id": "onRefresh_button", "onClick": "@{onRefresh}" },
+    { "type": "Button", "id": "onSearchChanged_button", "onClick": "@{onSearchChanged}" },
+    { "type": "Button", "id": "onFilterTap_button", "onClick": "@{onFilterTap}" },
+    { "type": "Button", "id": "onSortTap_button", "onClick": "@{onSortTap}" },
+    { "type": "Button", "id": "onItemTap_button", "onClick": "@{onItemTap}" },
+    { "type": "Button", "id": "onFavoriteTap_button", "onClick": "@{onFavoriteTap}" },
+    { "type": "Button", "id": "onLoadMore_button", "onClick": "@{onLoadMore}" },
+    { "type": "Button", "id": "onRetry_button", "onClick": "@{onRetry}" },
+    { "type": "Button", "id": "onBannerTap_button", "onClick": "@{onBannerTap}" },
+    { "type": "Button", "id": "onTabChanged_button", "onClick": "@{onTabChanged}" }
+  ]
+}

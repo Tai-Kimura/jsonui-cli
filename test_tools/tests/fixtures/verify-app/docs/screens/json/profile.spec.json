@@ -1,0 +1,9 @@
+{
+  "type": "screen_parent_spec",
+  "version": "1.0",
+  "metadata": { "name": "Profile", "displayName": "プロフィール", "description": "プロフィールを見て直す画面", "layoutFile": "profile" },
+  "subSpecs": [
+    { "file": "profile/profile_header.spec.json", "name": "header", "description": "アバターの部分" },
+    { "file": "profile/profile_form.spec.json", "name": "form", "description": "入力の部分" }
+  ]
+}
