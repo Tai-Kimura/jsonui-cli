@@ -595,3 +595,51 @@ def test_verify_record_types_match_the_schema():
         else:
             assert ours(spec) == describe(node), name
     assert set(vr.TYPES) == set(defs)
+
+
+#: Where each object of a run record sits -> its $defs name (06 §19.2).
+_RUN_RECORD_OBJECTS = {
+    "": "runRecord", "tool": "tool", "run": "run", "inputs": "inputs", "inputs.files[]": "inputFile",
+    "tests[]": "test", "tests[].failure": "failure", "expected[]": "rowKey", "unit[]": "unitResult",
+    "unit[].failure": "failure", "scope": "scope", "scope.real[]": "scopeReal", "scope.mocked[]": "scopeMocked",
+    "extents[]": "extent", "extents[].owner": "owner", "unexecuted": "unexecuted",
+    "unexecuted.branches[]": "unexecutedBranch", "unexecuted.branches[].start": "position",
+    "unexecuted.branches[].end": "position", "unexecuted.branches[].owner": "owner",
+    "unexecuted.branches[].suppressed": "suppressed", "responses": "responses",
+    "responses.openapi[]": "openapiFile", "responses.ops[]": "responseOp",
+    "responses.ops[].statuses[]": "responseStatus",
+}
+
+
+def _objects(value, place=""):
+    if isinstance(value, dict):
+        yield place, value
+        for k, v in value.items():
+            yield from _objects(v, f"{place}.{k}" if place else k)
+    elif isinstance(value, list):
+        for v in value:
+            yield from _objects(v, f"{place}[]")
+
+
+def test_a_written_run_record_has_the_schema_keys(tmp_path, monkeypatch):
+    """`verify run`'s record, object by object, against the schema's `required` lists."""
+    from jsonui_test_cli.verify import run, runners
+    from tests._verify_project import isolate, FakeWebRunner, coverage_b, make_project, raw_results
+
+    isolate(monkeypatch, tmp_path / "base")
+    app = make_project(tmp_path / "app")
+    defs = _verify_schema()["$defs"]
+    seen = set()
+    # One run with a failed test (failure objects), one that passes (extents and arms).
+    for statuses in (None, {}):
+        monkeypatch.setitem(runners.RUNNERS, "web", FakeWebRunner(
+            app, results=lambda job: raw_results(app, statuses=statuses), exit_code=1, coverage=coverage_b(app)))
+        summary = run.run_verify(app, screens=["register"], platforms=["web"], coverage=True, timeout=None,
+                                 lock_wait=1, keep_temp=False, progress=None)
+        doc = json.loads(Path(summary.platforms[0].screens[0].record).read_text("utf-8"))
+        for place, obj in _objects(doc):
+            name = _RUN_RECORD_OBJECTS.get(place)
+            assert name is not None, f"an object at {place} the table does not know"
+            assert list(obj) == defs[name]["required"], (place, list(obj))
+            seen.add(name)
+    assert seen == set(_RUN_RECORD_OBJECTS.values())

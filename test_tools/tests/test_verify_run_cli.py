@@ -1,0 +1,377 @@
+"""`verify run` through its platform-neutral flow (06 §2, §4, §14, §21.6).
+
+The web runner is replaced by a stand-in (tests/_verify_project.py) that
+starts no process; git is real. Records go to JSONUI_TEST_VERIFY_DIR under
+tmp_path, never to the real state directory.
+"""
+from __future__ import annotations
+
+import copy
+import json
+import os
+import re
+import sys
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+
+from jsonui_test_cli.verify import record, run, runners
+from tests._verify_project import (
+    CONFIG,
+    UNIT_FILE,
+    FakeWebRunner,
+    coverage_b,
+    isolate,
+    make_project,
+    raw_results,
+    regenerate,
+    write,
+)
+
+
+@pytest.fixture
+def base(tmp_path, monkeypatch):
+    b = tmp_path / "base"
+    isolate(monkeypatch, b)
+    monkeypatch.delenv("JSONUI_TEST_VERIFY_IOS_UDID", raising=False)
+    return b
+
+
+@pytest.fixture
+def app(tmp_path, base):
+    return make_project(tmp_path / "app")
+
+
+def _runner(monkeypatch, runner):
+    monkeypatch.setitem(runners.RUNNERS, "web", runner)
+    return runner
+
+
+def _verify(app, capsys, *, screens=("register",), platforms=("web",), coverage=True, keep_temp=False):
+    summary = run.run_verify(app, screens=list(screens), platforms=list(platforms) or None, coverage=coverage,
+                             timeout=None, lock_wait=1, keep_temp=keep_temp, progress=print)
+    for line in run.format_text(summary):
+        print(line)
+    out, err = capsys.readouterr()
+    return summary, out.splitlines(), err.splitlines()
+
+
+def _case_a(app, monkeypatch, **kw):
+    return _runner(monkeypatch, FakeWebRunner(
+        app, results=lambda job: raw_results(app, **kw),
+        coverage_unavailable=f"@vitest/coverage-v8 4.1.11 is not installed under {app}"))
+
+
+def _case_b(app, monkeypatch, **kw):
+    return _runner(monkeypatch, FakeWebRunner(app, results=lambda job: raw_results(app, statuses={}, **kw),
+                                              exit_code=0, coverage=coverage_b(app)))
+
+
+def _record(summary, platform=0, screen=0) -> dict:
+    return json.loads(Path(summary.platforms[platform].screens[screen].record).read_text(encoding="utf-8"))
+
+
+HASH = r"[0-9a-f]{7}"
+
+
+# --- case A (§21.6) ---
+
+
+def test_case_a(app, base, monkeypatch, capsys):
+    _case_a(app, monkeypatch)
+    summary, out, err = _verify(app, capsys)
+    assert summary.exit == 1
+    assert out[0] == f"verify run: store {summary.store}"
+    assert re.fullmatch(
+        r"\[web\] register: tests 4/5 passed, 1 failed, 0 missing; unit 2/2 passed, 0 failed, 0 missing; "
+        r"unexecuted unmeasured \(@vitest/coverage-v8 4\.1\.11 is not installed under .*\); hash " + HASH
+        + "; failed", out[1])
+    assert out[2:] == ["[web] register:   failed onSubmit branch 4: AssertionError: expected 'Register' to be 'Login'",
+                       "[web] register: wrote register.web.run.json", "[web] exit 1 (failed)", "verify run: exit 1"]
+    assert err == []
+    doc = _record(summary)
+    assert record.validate_record(doc, strict=True) is None
+    assert doc["kind"] == "run" and doc["run"]["exit"] == 1
+    assert [t["status"] for t in doc["tests"]] == ["passed", "passed", "failed", "passed", "passed"]
+    assert doc["tests"][0] == {"method": "onSubmit", "branch": 1, "also": None,
+                               "name": 'register.onSubmit branch 1: data.email=""', "status": "passed",
+                               "durationMs": 12, "failure": None}
+    assert doc["tests"][2]["failure"] == {"message": "AssertionError: expected 'Register' to be 'Login'\n    at …"}
+    assert doc["tests"][3]["durationMs"] == 10
+    assert doc["expected"][-1] == {"method": "onSubmit", "branch": 5, "also": "422"}
+    assert doc["unit"] == [
+        {"target": "PasswordStrength", "case": "empty_is_none", "name": "PasswordStrength empty_is_none",
+         "status": "passed", "durationMs": 1, "failure": None},
+        {"target": "PasswordStrength", "case": "letters_only_is_weak", "name": "PasswordStrength letters_only_is_weak",
+         "status": "passed", "durationMs": 1, "failure": None}]
+    assert doc["scope"] == {"measured": False, "real": [
+        {"path": "src/lib/PasswordStrength.ts", "executedLines": None},
+        {"path": "src/viewmodels/RegisterViewModel.ts", "executedLines": None}],
+        "mocked": [{"op": "createUser", "method": "POST", "path": "/members",
+                    "scenarios": ["default", "error_409", "error_422", "error_500", "error_503"]}]}
+    assert doc["extents"] == [] and doc["unexecuted"]["measured"] is False
+    assert doc["responses"]["openapi"] == [{"path": "docs/api/openapi.json",
+                                            "sha256": record.sha256_file(app / "docs/api/openapi.json")}]
+    assert [(f["path"], f["role"]) for f in doc["inputs"]["files"]] == [
+        ("docs/screens/json/register.spec.json", "spec"),
+        ("src/lib/PasswordStrength.ts", "implementation"),
+        ("src/viewmodels/RegisterViewModel.ts", "implementation"),
+        ("tests/mocks/generated/createUser.mock.json", "mock"),
+        ("tests/unit/branch-harness/register.ts", "harness"),
+        ("tests/unit/contracts/PasswordStrength.contract.test.ts", "unit-test"),
+        ("tests/unit/generated/jsonui-branch-runtime.ts", "runtime"),
+        ("tests/unit/generated/register.branches.test.ts", "generated-test")]
+    assert list((base / "_tmp").iterdir()) == []
+
+
+def test_case_a_missing_rows_and_no_result(app, monkeypatch, capsys):
+    _case_a(app, monkeypatch, drop=(1,))
+    summary, out, _err = _verify(app, capsys)
+    assert summary.platforms[0].screens[0].tests == {"expected": 5, "passed": 3, "failed": 1, "skipped": 0,
+                                                     "missing": 1}
+    assert "[web] register:   missing onSubmit branch 3" in out
+    _runner(monkeypatch, FakeWebRunner(app, results=None))
+    summary, out, err = _verify(app, capsys)
+    doc = _record(summary)
+    assert summary.exit == 1 and doc["tests"] == []
+    assert [u["status"] for u in doc["unit"]] == ["missing", "missing"]
+    assert doc["unexecuted"]["reason"] == "the test command produced no result (exit 1)"
+    assert "verify run: [web] register: missing unit PasswordStrength empty_is_none — the runner reported no " \
+           f"result for this test ({UNIT_FILE})" in err
+
+
+# --- case B ---
+
+
+def test_case_b(app, monkeypatch, capsys):
+    _case_b(app, monkeypatch)
+    summary, out, _err = _verify(app, capsys)
+    assert summary.exit == 0
+    assert re.fullmatch(r"\[web\] register: tests 5/5 passed, 0 failed, 0 missing; unit 2/2 passed, 0 failed, "
+                        r"0 missing; unexecuted 4 \(\+1 suppressed\); hash " + HASH + "; pass", out[1])
+    doc = _record(summary)
+    assert record.validate_record(doc, strict=True) is None
+    assert doc["scope"]["real"] == [{"path": "src/lib/PasswordStrength.ts", "executedLines": 1},
+                                    {"path": "src/viewmodels/RegisterViewModel.ts", "executedLines": 11}]
+    assert [(e["path"], e["owner"]["name"]) for e in doc["extents"]] == [
+        ("src/lib/PasswordStrength.ts", "PasswordStrength"), ("src/viewmodels/RegisterViewModel.ts", "onSubmit"),
+        ("src/viewmodels/RegisterViewModel.ts", "onEmailChanged")]
+    assert doc["unexecuted"]["measured"] is True and len(doc["unexecuted"]["branches"]) == 5
+
+
+def test_no_coverage(app, monkeypatch, capsys):
+    runner = _case_b(app, monkeypatch)
+    summary, out, _err = _verify(app, capsys, coverage=False)
+    assert summary.exit == 3
+    assert "unexecuted unmeasured (coverage was not requested (--no-coverage))" in out[1]
+    assert runner.jobs[0].coverage is False
+
+
+def test_generated_tests_not_current(app, monkeypatch, capsys):
+    runner = _case_b(app, monkeypatch)
+    spec_path = app / "docs/screens/json/register.spec.json"
+    spec_path.write_text(spec_path.read_text().replace('"default"', '"error_409"', 1), encoding="utf-8")
+    summary, out, err = _verify(app, capsys)
+    assert summary.exit == 2
+    assert err[0].startswith(
+        "verify run: [web] register: cannot start — generated tests are not current (1 drifted, 0 absent: "
+        "tests/unit/generated/register.branches.test.ts) — run jsonui-test generate branch-tests register "
+        "--platform web; ")
+    assert runner.jobs == []
+    assert summary.platforms[0].screens[0].record is None
+    assert not (Path(summary.store) / "register.web.run.json").exists()
+
+
+def test_inputs_changed_during_the_run(app, monkeypatch, capsys):
+    _case_b(app, monkeypatch)
+    first, _o, _e = _verify(app, capsys)
+    path = Path(first.platforms[0].screens[0].record)
+    sha = record.sha256_file(path)
+
+    def touch(job):
+        vm = app / "src/viewmodels/RegisterViewModel.ts"
+        vm.write_text(vm.read_text() + "x", encoding="utf-8")
+
+    runner = _runner(monkeypatch, FakeWebRunner(app, results=lambda job: raw_results(app, statuses={}),
+                                                exit_code=0, coverage=coverage_b(app), on_execute=touch))
+    summary, out, err = _verify(app, capsys)
+    assert len(runner.jobs) == 1 and summary.exit == 3
+    assert err == ["verify: inputs changed during the run: src/viewmodels/RegisterViewModel.ts"]
+    assert out[1].endswith("hash -; unmeasured")
+    assert out[2] == "[web] register:   note inputs changed during the run: src/viewmodels/RegisterViewModel.ts"
+    assert record.sha256_file(path) == sha
+
+
+def test_unit_case_without_a_test(app, monkeypatch, capsys):
+    unit = app / UNIT_FILE
+    unit.write_text("\n".join(l for l in unit.read_text().split("\n") if "letters_only_is_weak" not in l),
+                    encoding="utf-8")
+    _case_b(app, monkeypatch, units=("empty_is_none",))
+    summary, out, err = _verify(app, capsys)
+    assert summary.exit == 1
+    assert "unit 1/2 passed, 0 failed, 1 missing" in out[1]
+    assert "[web] register:   missing unit PasswordStrength letters_only_is_weak" in out
+    assert err == ["verify run: [web] register: missing unit PasswordStrength letters_only_is_weak — "
+                   "no test implements this case"]
+    js = run.to_json(summary)["platforms"][0]["screens"][0]
+    assert js["unitMissing"] == [{"target": "PasswordStrength", "case": "letters_only_is_weak",
+                                  "reason": "no test implements this case"}]
+    doc = _record(summary)
+    assert doc["unit"][1] == {"target": "PasswordStrength", "case": "letters_only_is_weak", "name": None,
+                              "status": "missing", "durationMs": None, "failure": None}
+
+
+def test_skipped_is_unmeasured(app, monkeypatch, capsys):
+    _runner(monkeypatch, FakeWebRunner(app, results=lambda job: raw_results(app, statuses={0: "skipped"}),
+                                       exit_code=0, coverage=coverage_b(app)))
+    summary, out, _err = _verify(app, capsys)
+    assert summary.exit == 3
+    assert re.fullmatch(r"\[web\] register: tests 4/5 passed, 0 failed, 0 missing; unit 2/2 passed, 0 failed, "
+                        r"0 missing; unexecuted unmeasured \(.*\); hash " + HASH + "; unmeasured", out[1])
+    assert run.to_json(summary)["platforms"][0]["screens"][0]["tests"] == {
+        "expected": 5, "passed": 4, "failed": 0, "skipped": 1, "missing": 0}
+    assert summary.platforms[0].screens[0].record is not None
+
+
+def test_nothing_to_run_on_a_platform_the_project_lacks(app, monkeypatch, capsys):
+    _case_b(app, monkeypatch)
+    summary, out, err = _verify(app, capsys, platforms=("ios",))
+    assert summary.exit == 2 and summary.platforms == []
+    assert err == ["verify run: cannot start — nothing to run for register on ios"]
+    assert out == ["verify run: exit 2"]
+
+
+# --- case C ---
+
+
+def test_case_c_app(app, monkeypatch, capsys):
+    write(app / "docs/screens/json/app_contracts.spec.json", {
+        "type": "app_contracts_spec", "unitContracts": [{"target": "ApiClient", "cases": [{"name": "retries_once"}]}]})
+    write(app / "tests/unit/contracts/ApiClient.contract.test.ts",
+          "describe('ApiClient', () => {\n  it('retries_once', () => {});\n});\n")
+    unit = os.path.realpath(app / "tests/unit/contracts/ApiClient.contract.test.ts")
+    _runner(monkeypatch, FakeWebRunner(app, exit_code=0, coverage=coverage_b(app), results=[
+        runners.RawResult(unit, "ApiClient", "retries_once", "ApiClient retries_once", "passed", 2, None)]))
+    summary, out, _err = _verify(app, capsys, screens=("_app",))
+    assert summary.exit == 0
+    assert re.fullmatch(r"\[web\] _app: tests 0/0 passed, 0 failed, 0 missing; unit 1/1 passed, 0 failed, "
+                        r"0 missing; .*; hash " + HASH + "; pass", out[1])
+    doc = _record(summary)
+    assert record.validate_record(doc, strict=True) is None
+    assert doc["responses"] == {"measured": False, "openapi": [], "ops": []}
+    assert doc["scope"]["mocked"] == []
+
+
+# --- cannot start / not configured / composition ---
+
+
+def test_app_spec_name_is_reserved(app, monkeypatch, capsys):
+    _case_b(app, monkeypatch)
+    write(app / "docs/screens/json/_app.spec.json", {"type": "screen_spec"})
+    summary, out, err = _verify(app, capsys)
+    assert summary.exit == 2
+    assert err == ["verify run: cannot start — a screen named '_app' cannot be verified — the name is reserved "
+                   "for the app contracts records"]
+
+
+def test_no_config(tmp_path, base, capsys):
+    summary, out, err = _verify(tmp_path, capsys)
+    assert summary.exit == 2 and err == [f"verify run: cannot start — no jui.config.json in {tmp_path}"]
+
+
+def _two_platforms(app):
+    config = copy.deepcopy(CONFIG)
+    config["platforms"]["ios"] = {"root": ".", "unitTestsDir": "Tests/Unit"}
+    write(app / "jui.config.json", config)
+
+
+def test_platform_not_configured_by_default(app, monkeypatch, capsys):
+    _two_platforms(app)
+    _case_b(app, monkeypatch)
+    summary, out, _err = _verify(app, capsys, platforms=())
+    assert "[ios] not configured — test.verify.ios is missing (unmeasured)" in out
+    assert out[-2:] == ["[ios] exit 3 (unmeasured)", "verify run: exit 3"]
+    assert run.to_json(summary)["platforms"][1] == {"platform": "ios", "exit": 3, "verdict": "unmeasured",
+                                                    "screens": [], "note": "test.verify.ios is missing"}
+
+
+def test_platform_not_configured_named(app, monkeypatch, capsys):
+    _two_platforms(app)
+    summary, out, err = _verify(app, capsys, platforms=("ios",))
+    assert summary.exit == 2
+    assert err == ["verify run: [ios] cannot start — test.verify.ios is not configured"]
+
+
+def test_unknown_screen(app, monkeypatch, capsys):
+    _case_b(app, monkeypatch)
+    summary, _out, err = _verify(app, capsys, screens=("register", "nope"))
+    assert summary.exit == 2
+    assert err == ["verify run: [web] nope: cannot start — no screen 'nope' under docs/screens/json"]
+    assert [s.verdict for s in summary.platforms[0].screens] == ["pass", "cannot_start"]
+
+
+def test_android_screen_on_a_web_only_spec_is_not_applicable(app, monkeypatch, capsys):
+    config = copy.deepcopy(CONFIG)
+    config["platforms"]["android"] = {"root": ".", "unitTestsDir": "x"}
+    write(app / "jui.config.json", config)
+    spec = json.loads((app / "docs/screens/json/register.spec.json").read_text())
+    spec["metadata"]["platforms"] = ["web"]
+    write(app / "docs/screens/json/register.spec.json", spec)
+    regenerate(app)
+    _case_b(app, monkeypatch)
+    summary, out, _err = _verify(app, capsys, screens=(), platforms=())
+    assert "[android] not applicable" in out
+    assert summary.exit == 0
+
+
+def test_composition_order():
+    from jsonui_test_cli.contracts_coverage import compose_exit
+    assert compose_exit([0, 3, 1]) == 1 and compose_exit([3, 0]) == 3 and compose_exit([1, 2]) == 2
+
+
+def test_json_shape(app, monkeypatch, capsys):
+    _case_a(app, monkeypatch)
+    summary, _o, _e = _verify(app, capsys)
+    js = run.to_json(summary)
+    assert js["format"] == "jsonui-verify-run-summary" and js["version"] == 1 and js["error"] is None
+    assert re.fullmatch("[0-9a-f]{16}", js["storeKey"])
+    s = js["platforms"][0]["screens"][0]
+    assert set(s) == {"screen", "exit", "verdict", "record", "hash", "tests", "unit", "unexecuted", "unitMissing",
+                      "scopeMeasured", "responsesMeasured", "durationMs", "notes"}
+    assert s["unexecuted"]["measured"] is False and s["responsesMeasured"] is True and s["scopeMeasured"] is False
+
+
+def test_cli_json(app, monkeypatch, capsys):
+    from jsonui_test_cli.cli import main
+    _case_a(app, monkeypatch)
+    monkeypatch.chdir(app)
+    with patch.object(sys, "argv", ["jsonui-test", "verify", "run", "register", "--platform", "web", "--json",
+                                    "--lock-wait", "1"]):
+        code = main()
+    out = capsys.readouterr().out
+    assert code == 1
+    assert json.loads(out)["exit"] == 1
+
+
+def test_not_implemented_platform_is_cannot_start(app, monkeypatch, capsys):
+    summary, _out, err = _verify(app, capsys)
+    assert summary.exit == 2
+    assert err[0].startswith("verify run: [web] register: cannot start — web is not supported by this build yet")
+
+
+def test_unit_cases_follow_the_platforms(app, monkeypatch, capsys):
+    """The record's `unit` holds the cases for this platform only, not every declared pair."""
+    _two_platforms(app)
+    spec = json.loads((app / "docs/screens/json/register.spec.json").read_text())
+    spec["unitContracts"][0]["cases"].append({"name": "ios_only_case", "platforms": ["ios"]})
+    write(app / "docs/screens/json/register.spec.json", spec)
+    regenerate(app)
+    _case_b(app, monkeypatch)
+    summary, _out, _err = _verify(app, capsys)
+    assert summary.exit == 0
+    assert [u["case"] for u in _record(summary)["unit"]] == ["empty_is_none", "letters_only_is_weak"]
+    spec["metadata"]["platforms"] = ["ios"]
+    write(app / "docs/screens/json/register.spec.json", spec)
+    summary, out, err = _verify(app, capsys)
+    assert summary.exit == 2 and err == ["verify run: cannot start — nothing to run for register on web"]
