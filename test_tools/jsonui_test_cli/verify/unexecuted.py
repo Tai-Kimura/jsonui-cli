@@ -297,9 +297,73 @@ def android_arms(path: str, source: str, lines: dict, extents: list[Extent]) -> 
     return arms
 
 
+_CLOSURE_MARK = re.compile(r"(fu|fU|fA)\d*_")
+_IOS_BLOCK_ARMS = ("if-then", "if-else", "guard-else", "catch")
+
+
+def _record_tag(name: str) -> str:
+    """The record name's mark (06 §12.4): fu / fU / fA (the last one), vpfi, or body."""
+    marks = _CLOSURE_MARK.findall(name or "")
+    if marks:
+        return marks[-1]
+    if (name or "").endswith("vpfi"):
+        return "vpfi"
+    return "body"
+
+
 def ios_arms(path: str, source: str, regions: list) -> list[Arm]:
-    """Arms of one file from its llvm-cov regions (06 §12.4)."""
-    raise NotImplementedError("ios: L1 §12.4")
+    """Arms of one file from its llvm-cov regions (06 §12.4). `regions` are coverage.Region, indexes into source."""
+    code = mask(source, "swift")
+    bl = scan_blocks(code, "swift")
+    by_open = {b.open: b for b in bl}
+    arms: list[Arm] = []
+    ternary_then: dict[str, list[Arm]] = {}
+    for r in sorted(regions, key=lambda g: (g.start, g.end)):
+        tag = _record_tag(r.record_name)
+        before = code[:r.start].rstrip()
+        kind, origin = None, "region"
+        if r.first_in_record and tag in ("vpfi", "fA"):
+            kind, origin = "closure", tag
+        elif r.first_in_record and tag == "body":
+            continue
+        elif r.first_in_record and tag == "fU":
+            kind, origin = "closure", "fU"
+        elif r.first_in_record and tag == "fu":
+            if before.endswith(("&&", "||", "??")):
+                kind = "logical-rhs"
+            else:
+                kind, origin = "closure", "fu"
+        elif r.start < len(code) and code[r.start] == "{":
+            b = by_open.get(r.start)
+            if b is None or b.kind not in _IOS_BLOCK_ARMS:
+                continue
+            kind = b.kind
+        elif re.match(r"case\b", code[r.start:]):
+            kind = "switch-case"
+        elif re.match(r"default\b", code[r.start:]):
+            kind = "switch-default"
+        elif before.endswith("?") and not before.endswith("??"):
+            kind = "ternary-then"
+        elif before.endswith(":") and any(t.end <= len(before) - 1 for t in ternary_then.get(r.record_name, [])):
+            kind = "ternary-else"
+        else:
+            continue
+        arm = Arm(path, r.start, r.end, kind, "arm", r.count, origin)
+        arms.append(arm)
+        if kind == "ternary-then":
+            ternary_then.setdefault(r.record_name, []).append(arm)
+    # else-less if: the condition region right before the then block (06 §12.4)
+    for t in [a for a in arms if a.kind == "if-then"]:
+        b = by_open.get(t.start)
+        if b is None or code[b.close + 1:].lstrip().startswith("else"):
+            continue
+        cond = next((c for c in regions if c.end <= t.start and not code[c.end:t.start].strip()
+                     and re.search(r"\bif$", code[:c.start].rstrip())), None)
+        if cond is None:
+            continue
+        if_at = len(code[:cond.start].rstrip()) - 2
+        arms.append(Arm(path, if_at, t.start, "if-implicit-else", "arm", max(0, cond.count - t.count), "region"))
+    return arms
 
 
 # --- suppression and tags (06 §12.6) ---
