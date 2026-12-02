@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from jsonui_test_cli.verify import coverage
 from jsonui_test_cli.verify.unexecuted import android_arms, finish
 from tests.test_verify_unexecuted import KOTLIN, KT_PATH, by_owner, method_extents, summary
@@ -193,3 +195,32 @@ def test_the_fixture_files(tmp_path):
     rows = runners.read_gradle_xml(FIX, [fq], 0)[fq]
     assert [(r.reported, r.status, r.duration_ms) for r in rows][-1] == ("onSubmit branch 5 also 422", "passed", 823)
     assert rows[2].failure == "expected:<Login> but was:<Register>"
+
+
+# --- the review's N6: a one-line when entry and its line's line arm share a range (06 §12.5 4 and 6) ---
+
+WHEN = """class A {
+    fun f(x: Int, m: String?) {
+        when (x) {
+            1 -> Log.w("t", m ?: "none")
+        }
+    }
+}
+"""
+
+
+@pytest.mark.parametrize("entry,total,unexecuted,shown", [
+    ((0, 6, 1, 1), 2, 2, [("line-partial", "line", None), ("line-partial", "line", None)]),
+    ((6, 0, 0, 0), 0, 0, [("switch-case", "arm", "logging")]),
+])
+def test_a_when_entry_and_its_line_arm(entry, total, unexecuted, shown):
+    """Counted apart by precision; a suppressed entry never makes armsUnexecuted exceed armsTotal."""
+    path = "android/A.kt"
+    extents = method_extents(WHEN, "kotlin", "A", path, contracted=("f",))
+    lines = {3: (0, 4, 1, 1), 4: entry, 6: (0, 1, 0, 0)}
+    ext, branches, notes = finish(android_arms(path, WHEN, lines, extents), extents, {path: WHEN}, "kotlin")
+    (e,) = ext
+    assert (e["armsTotal"], e["armsUnexecuted"]) == (total, unexecuted)
+    assert e["armsUnexecuted"] <= e["armsTotal"]
+    assert [(b["kind"], b["precision"], (b["suppressed"] or {}).get("rule")) for b in branches] == shown
+    assert notes == []
