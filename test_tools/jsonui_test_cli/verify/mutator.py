@@ -1727,3 +1727,168 @@ def render_plain(source: str, site: Site) -> str:
     if site.shape == "stmt":
         return source[:site.start] + site.after + source[site.semi_end:]
     return source[:site.start] + site.after + source[site.end:]
+
+
+# --- one prepare: the sites of every pair, the numbers, the render and the recovery (§6.1, §7.6) ---
+
+CONDITION_OPERATORS = ("guard_off", "cond_negate", "rel_swap", "logic_swap")
+RECOVER_PASSES = 3   # §7.6: "after 3 passes" (steps 1-3); 4 and 5 are step 4's two fallbacks
+
+
+@dataclass
+class PairMutants:
+    """One pair's share of a prepare."""
+    plan: ScopePlan
+    mutants: list            # [Mutant], §5.6 order
+    capped: bool
+
+
+class Board:
+    """Every pair of one engine prepare (one platform): files analysed once, sites detected once per file over the
+    union of the pairs' scopes, k / n numbered once (§6.1). `render(paths, dropped)` and `recover(...)` serve the
+    engines; `dropped` holds k (a mutant left out), -n (an entry mark left out) and record paths (a file put back
+    to its original text)."""
+
+    def __init__(self, plans: dict, method_orders: dict, work: Path = Path("."), swiftc_version=lambda: ""):
+        self.work = Path(work)
+        self.swiftc_version = swiftc_version          # read when rendering (the iOS engine fills it in prepare)
+        self.files: dict[str, SourceFile] = {}
+        areas: dict[str, list[tuple[int, int]]] = {}
+        for plan in plans.values():
+            for path, scopes in plan.items():
+                self.files.setdefault(path, plan.files[path])
+                areas.setdefault(path, []).extend((s.body_open, s.body_close) for s in scopes)
+        self.sites: dict[str, list[Site]] = {p: find_sites(self.files[p], sorted(set(a))) for p, a in areas.items()}
+        self.pairs: dict = {}
+        used: set[int] = set()
+        for key, plan in plans.items():
+            mutants, capped = assign(plan, self.sites, method_orders.get(key, []))
+            self.pairs[key] = PairMutants(plan, mutants, capped)
+            used |= {id(m.site) for m in mutants}
+        kept = {p: [s for s in sites if id(s) in used] for p, sites in self.sites.items()}
+        self.switched = sorted((p for p, s in kept.items() if s), key=lambda p: p.encode("utf-8"))
+        self.k_of = number_sites(kept, used)
+        self.by_k = {k: s for p in kept for s in kept[p] for k in [self.k_of.get(id(s))] if k}
+        self.n_of = number_entries(self.files, self.switched)
+        self.by_n = {n: (p, f) for p in self.switched for f in self.files[p].functions
+                     for n in [self.n_of.get((p, f.decl_start))] if n}
+        self.rendered: dict[str, str] = {}
+
+    def k(self, site: Site) -> int:
+        return self.k_of.get(id(site), 0)
+
+    def numbers_json(self, ids: dict) -> dict:
+        """numbers.json (§6.1). ids: k -> {screen: id}."""
+        return {"mutants": {str(k): {"path": s.path, "start": s.start, "end": s.end, "operator": s.operator,
+                                     "ids": ids.get(k, {})} for k, s in sorted(self.by_k.items())},
+                "entries": {str(n): {"path": p, "function": f.name} for n, (p, f) in sorted(self.by_n.items())}}
+
+    def render(self, paths=None, dropped=None) -> dict:
+        """{record path: switched text} of the switched files among `paths` (all when None). A path in `dropped`
+        is left out (the engine keeps the original)."""
+        dropped = dropped or set()
+        out = {}
+        for path in self.switched:
+            if paths is not None and path not in paths:
+                continue
+            sf = self.files[path]
+            if path in dropped:
+                out[path] = sf.source
+                self.rendered[path] = sf.source
+                continue
+            sites = [(s, self.k_of[id(s)]) for s in self.sites[path]
+                     if id(s) in self.k_of and self.k_of[id(s)] not in dropped]
+            entries = [(f, n) for f in entry_functions(sf) for n in [self.n_of[(path, f.decl_start)]]
+                       if -n not in dropped]
+            version = self.swiftc_version() if callable(self.swiftc_version) else self.swiftc_version
+            text = render_schema(sf.source, sf.language, sites, entries, Switch(path, self.work, version or ""))
+            out[path] = text
+            self.rendered[path] = text
+        return out
+
+    # -- §7.6 --
+
+    def _function_at_line(self, sf: SourceFile, line: int) -> FunctionExtent | None:
+        best = None
+        for f in sf.functions:
+            if sf.line_of(f.decl_start) <= line <= sf.line_of(f.body_close):
+                if best is None or f.body_open > best.body_open:
+                    best = f
+        return best
+
+    def _live_sites(self, path: str, dropped: set) -> list[tuple[Site, int]]:
+        return [(s, self.k_of[id(s)]) for s in self.sites.get(path, [])
+                if id(s) in self.k_of and self.k_of[id(s)] not in dropped]
+
+    def recover(self, errors, attempt: int, dropped=None):
+        """The next `dropped` after a build that failed with `errors` (CompileError with record paths), or None to
+        give up (§7.6). attempt 1-3: steps 1-3; 4: the files' entry marks too; 5: the files back to their original
+        text; 6: None."""
+        dropped = set(dropped or ())
+        errors = [e for e in errors if e.path in self.files]
+        if not errors or attempt > RECOVER_PASSES + 2:
+            return None
+        paths = sorted({e.path for e in errors}, key=lambda p: p.encode("utf-8"))
+        if attempt == 1:
+            for e in errors:
+                dropped |= self._step1(e, dropped)
+        elif attempt == 2:
+            for e in errors:
+                sf = self.files[e.path]
+                f = self._function_at_line(sf, e.line)
+                if f is None:
+                    continue
+                dropped |= {k for s, k in self._live_sites(e.path, dropped) if f.body_open < s.start < f.body_close}
+                n = self.n_of.get((e.path, f.decl_start))
+                if n:
+                    dropped.add(-n)
+        elif attempt == 3:
+            for p in paths:
+                dropped |= {k for _s, k in self._live_sites(p, dropped)}
+        elif attempt == 4:
+            for p in paths:
+                dropped |= {-n for (q, _d), n in self.n_of.items() if q == p}
+        else:
+            dropped |= set(paths)
+        return dropped
+
+    def _step1(self, e, dropped: set) -> set:
+        sf = self.files[e.path]
+        out: set = set()
+        for s, k in self._live_sites(e.path, dropped):
+            a, b = _node_span(s)
+            if sf.line_of(a) <= e.line <= sf.line_of(max(a, b - 1)):
+                out.add(k)
+        for f in entry_functions(sf):
+            n = self.n_of.get((e.path, f.decl_start))
+            if n and -n not in dropped and sf.line_of(f.body_open) == e.line:
+                out.add(-n)
+        if out:
+            return out
+        # Nothing on the line: the identifier at the error, in the conditions before it in the same function
+        # (a smart cast lost behind a wrapped condition).
+        text = self.rendered.get(e.path, sf.source).split("\n")
+        if not (1 <= e.line <= len(text)):
+            return out
+        line = text[e.line - 1]
+        at = max(0, min(len(line), e.col - 1))
+        words = list(re.finditer(r"\w+", line))
+        # The word under the column; off a word, the one ending right before it (a receiver before ".", as
+        # Kotlin points at the dot), else the next one.
+        m = next((w for w in words if w.start() <= at < w.end()), None) \
+            or next((w for w in words if w.end() == at), None) \
+            or next((w for w in words if w.start() > at), None)
+        if m is None:
+            return out
+        word = m.group(0)
+        f = self._function_at_line(sf, e.line)
+        if f is None:
+            return out
+        line_start = sf.line_starts[e.line - 1] if e.line - 1 < len(sf.line_starts) else len(sf.source)
+        for s, k in self._live_sites(e.path, dropped):
+            if s.operator not in CONDITION_OPERATORS or not (f.body_open < s.start < line_start):
+                continue
+            a, b = s.cond if s.cond else (s.start, s.end)
+            if re.search(r"(?<!\w)" + re.escape(word) + r"(?!\w)", sf.source[a:b]):
+                out.add(k)
+        return out
