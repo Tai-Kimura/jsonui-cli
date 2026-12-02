@@ -21,6 +21,7 @@ import json
 import os
 import re
 import secrets
+import stat
 import sys
 import time
 from dataclasses import dataclass
@@ -33,6 +34,8 @@ BASE_ENV = "JSONUI_TEST_VERIFY_DIR"
 MAX_RECORD_BYTES = 8 * 1024 * 1024
 MAX_DEPTH = 64
 MAX_SAFE_INTEGER = 9007199254740991
+MAX_NUMBER_TOKEN = 64      # characters of one JSON number word, sign, fraction and exponent included
+MAX_TEST_NAME = 4096       # characters of a runner name (web: the `it` title)
 STALE_TMP_SEC = 3600
 
 # --- constants mirrored from the schema (test_schema_drift.py compares them) ---
@@ -439,20 +442,38 @@ def parse_test_name(platform: str, name: str) -> tuple[str, int, str | None, boo
         pattern = _IOS_NAME
     else:
         raise ValueError(f"not an Android or iOS platform: {platform!r} (web: parse_web_title)")
+    if len(name) > MAX_TEST_NAME:
+        return None
     m = pattern.fullmatch(name)
     if m is None:
         return None
-    return m.group(1), int(m.group(2)), m.group(3), m.group(4) is not None
+    branch = _branch_number(m.group(2))
+    if branch is None:
+        return None
+    return m.group(1), branch, m.group(3), m.group(4) is not None
 
 
 def parse_web_title(title: str) -> tuple[int, str | None, bool] | None:
     """(branch, also, is a condition-control copy) from a vitest `it` title."""
-    if any(ch in title for ch in _LINE_BREAKS):
+    # The length first: the title pattern costs the square of the length on titles
+    # with many "[control: " in them.
+    if len(title) > MAX_TEST_NAME or any(ch in title for ch in _LINE_BREAKS):
         return None
     m = _WEB_TITLE.fullmatch(title)
     if m is None:
         return None
-    return int(m.group(1)), m.group(2), m.group(4) is not None
+    branch = _branch_number(m.group(1))
+    if branch is None:
+        return None
+    return branch, m.group(2), m.group(4) is not None
+
+
+def _branch_number(digits: str) -> int | None:
+    """The branch number, or None above 9007199254740991 (not a branch test name)."""
+    if len(digits) > len(str(MAX_SAFE_INTEGER)):
+        return None
+    n = int(digits)
+    return n if n <= MAX_SAFE_INTEGER else None
 
 
 def _sha1_id(*parts: str) -> str:
@@ -560,6 +581,22 @@ def _reject(name):
     raise ValueError(f"not a JSON value: {name}")
 
 
+def _number_word(token: str) -> str:
+    # Before converting: Python refuses ints of more than 4,300 digits, while other
+    # readers take any length; a word over 64 characters is not-json everywhere.
+    if len(token) > MAX_NUMBER_TOKEN:
+        raise ValueError(f"a number of {len(token)} characters")
+    return token
+
+
+def _parse_int(token: str) -> int:
+    return int(_number_word(token))
+
+
+def _parse_float(token: str) -> float:
+    return float(_number_word(token))
+
+
 _DEPTH_TOKENS = re.compile(r'"(?:[^"\\]|\\.)*"|[\[\]{}]', re.DOTALL)
 
 
@@ -597,8 +634,12 @@ def _has_lone_surrogate(doc) -> bool:
 def read_record(path: Path, *, limit: int = MAX_RECORD_BYTES) -> tuple[dict | None, str | None]:
     """(doc, None) or (None, reason code)."""
     try:
-        if os.stat(path).st_size > limit:
+        info = os.stat(path)
+        if info.st_size > limit:
             return None, "too-large"
+        # Never open anything but a regular file: opening a FIFO waits for a writer.
+        if not stat.S_ISREG(info.st_mode):
+            return None, "unreadable"
         with open(path, "rb") as f:
             data = f.read(limit + 1)
     except OSError:
@@ -614,7 +655,8 @@ def read_record(path: Path, *, limit: int = MAX_RECORD_BYTES) -> tuple[dict | No
     if _too_deep(text):
         return None, "not-json"
     try:
-        doc = json.loads(text, object_pairs_hook=_pairs, parse_constant=_reject)
+        doc = json.loads(text, object_pairs_hook=_pairs, parse_constant=_reject,
+                         parse_int=_parse_int, parse_float=_parse_float)
     except (ValueError, RecursionError):
         return None, "not-json"
     if _has_lone_surrogate(doc):
