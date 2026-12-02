@@ -1,0 +1,234 @@
+"""The iOS engine of verify mutate (07 §7.5), without Xcode.
+
+Pure parts directly; the engine end to end against stand-in `xcodebuild` and `xcrun` put first on PATH (Python
+scripts in tmp_path): `simctl` lists one device and creates / boots / shuts down / deletes the engine's own,
+`build-for-testing` prints swiftc's `error:` lines for a source marked BROKEN or writes one .xctestrun,
+`test-without-building` reads the control file and writes a result bundle that the stand-in `xcresulttool` returns.
+The real Xcode run is the chapter's trial I (07 §7.5.4).
+"""
+from __future__ import annotations
+
+import io
+import json
+import os
+import plistlib
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from jsonui_test_cli.verify import engine_ios as ei
+from jsonui_test_cli.verify.mutate_types import CompileError, Job, JobFailed, TestRef
+from tests.test_verify_engine_android import FakeWorkdir, fake_workdir_module
+
+
+def test_the_argv():
+    raw = {"project": "App.xcodeproj", "scheme": "App", "testTarget": "AppTests", "xcodebuildArgs": ["-quiet"]}
+    argv = ei.build_argv(raw, Path("/c"), "U1", Path("/w/ios/DerivedData"), Path("/b/_ios-packages"))
+    assert argv == ["xcodebuild", "build-for-testing", "-project", "/c/App.xcodeproj", "-scheme", "App",
+                    "-destination", "platform=iOS Simulator,id=U1", "-derivedDataPath", "/w/ios/DerivedData",
+                    "-only-testing:AppTests", "COMPILER_INDEX_STORE_ENABLE=NO",
+                    "-clonedSourcePackagesDirPath", "/b/_ios-packages", "-quiet"]
+    assert "-disableAutomaticPackageResolution" not in argv and "-skipPackageUpdates" not in argv
+    assert ei.build_argv({"scheme": "P", "testTarget": "T"}, Path("/c"), "U", Path("/d"), Path("/p"))[2:4] == \
+        ["-scheme", "P"]
+    t = ei.test_argv(Path("/x.xctestrun"), "U1", 120, Path("/w/1.xcresult"), ["T/C/test_a"])
+    assert t[:4] == ["xcodebuild", "test-without-building", "-xctestrun", "/x.xctestrun"]
+    assert "-default-test-execution-time-allowance" in t and t[t.index("-maximum-test-execution-time-allowance") + 1] \
+        == "120" and t[-1] == "-only-testing:T/C/test_a"
+    assert ei.allowance([]) == 120 and ei.allowance([0.5, 2]) == 120 and ei.allowance([20]) == 180
+
+
+def test_selection_errors_and_the_host():
+    a = TestRef(("row", "m", 1, None), "method:m", "f", (), "ABranchesTest", "test_onSubmit_branch_1")
+    assert ei.only_testing("T", [a], True, ["UnitTests", "ABranchesTest"]) == ["T/ABranchesTest", "T/UnitTests"]
+    assert ei.only_testing("T", [a, a], False, []) == ["T/ABranchesTest/test_onSubmit_branch_1"]
+    log = "/c/A.swift:3:5: error: cannot find 'x' in scope\n/c/A.swift:3:5: error: cannot find 'x' in scope\n" \
+          "/c/B.swift:1:1: warning: w\n"
+    assert ei.compile_errors(log, lambda r: "A.swift") == [CompileError("A.swift", 3, 5, "cannot find 'x' in scope",
+                                                                         os.path.realpath("/c/A.swift"))]
+    listed = {"devices": {"rt.iOS-26": [{"udid": "U", "deviceTypeIdentifier": "dt.iPhone", "name": "n"}]}}
+    assert ei.device_source(listed, "U") == ("dt.iPhone", "rt.iOS-26") and ei.device_source(listed, "V") is None
+
+
+def test_the_host_bundle_of_an_xctestrun(tmp_path):
+    p = tmp_path / "a.xctestrun"
+    p.write_bytes(plistlib.dumps({"TestConfigurations": [{"TestTargets": [{"TestHostBundleIdentifier": "x.app"}]}],
+                                  "__xctestrun_metadata__": {"FormatVersion": 2}}))
+    assert ei.host_bundle_id(p) == "x.app"
+    p.write_bytes(plistlib.dumps({"T": {"TestBundlePath": "a"}}))
+    assert ei.host_bundle_id(p) is None and ei.host_bundle_id(tmp_path / "none") is None
+
+
+# --- end to end against stand-ins ---
+
+FAKE_XCRUN = r'''#!PYTHON
+import json, os, sys
+args = sys.argv[1:]
+log = os.environ["FAKE_LOG"]
+with open(log, "a") as f:
+    f.write("xcrun\t" + "\t".join(args) + "\n")
+if args[:3] == ["simctl", "list", "devices"]:
+    print(json.dumps({"devices": {"rt.iOS-26": [{"udid": "USER-UDID", "name": "iPhone 17", "isAvailable": True,
+                                                 "state": "Shutdown", "deviceTypeIdentifier": "dt.iPhone-17"}]}}))
+elif args[:2] == ["simctl", "create"]:
+    assert args[2].startswith("jsonui-verify-mutate-"), args
+    print("OWN-UDID")
+elif args[:2] == ["simctl", "bootstatus"] or args[:2] in (["simctl", "shutdown"], ["simctl", "delete"],
+                                                         ["simctl", "terminate"]):
+    assert args[2] == "OWN-UDID", args
+elif args[:2] == ["swiftc", "--version"]:
+    print("Apple Swift version 6.2 (swiftlang-6.2.0.1)")
+elif args[:3] == ["xcresulttool", "get", "test-results"]:
+    path = args[args.index("--path") + 1]
+    print(open(os.path.join(path, "tests.json")).read())
+else:
+    sys.exit(2)
+'''
+
+FAKE_XCODEBUILD = r'''#!PYTHON
+import json, os, plistlib, sys, time
+args = sys.argv[1:]
+with open(os.environ["FAKE_LOG"], "a") as f:
+    f.write("xcodebuild\t" + "\t".join(args) + "\n")
+work = os.environ["GIT_CEILING_DIRECTORIES"]
+if args[0] == "build-for-testing":
+    assert "-clonedSourcePackagesDirPath" in args
+    src = os.path.join(os.getcwd(), "Sources", "A.swift")
+    if "BROKEN" in open(src).read():
+        print(os.path.realpath(src) + ":3:5: error: cannot find 'x' in scope")
+        sys.exit(65)
+    products = os.path.join(args[args.index("-derivedDataPath") + 1], "Build", "Products")
+    os.makedirs(products, exist_ok=True)
+    with open(os.path.join(products, "App.xctestrun"), "wb") as f:
+        f.write(plistlib.dumps({"TestConfigurations": [{"TestTargets": [{"TestHostBundleIdentifier": "x.host"}]}]}))
+    sys.exit(0)
+assert args[0] == "test-without-building", args
+control = open(os.path.join(work, "switch", "control")).read().split("\n")
+k = int(control[0] or 0)
+reach = control[1] if len(control) > 1 else ""
+if k == 9:
+    time.sleep(60)
+only = [a[len("-only-testing:"):] for a in args if a.startswith("-only-testing:")]
+cases = []
+for o in only:
+    parts = o.split("/")
+    names = [parts[2]] if len(parts) == 3 else ["test_onSubmit_branch_1", "test_onSubmit_branch_2"]
+    for n in names:
+        if reach:
+            with open(reach, "a") as f:
+                f.write(parts[1] + "/" + n + "\t-1\n")
+        node = {"nodeType": "Test Case", "name": n + "()", "result": "Passed", "durationInSeconds": 0.5}
+        if k == 2 and n.endswith("_1"):
+            node.update(result="Failed", children=[{"nodeType": "Failure Message", "name": "XCTAssertTrue failed"}])
+        if k == 3 and n.endswith("_1"):
+            node.update(result="Failed", children=[{"nodeType": "Failure Message",
+                                                    "name": "Test exceeded execution time allowance of 2 minutes"}])
+        cases.append({"nodeType": "Test Suite", "name": parts[1], "children": [node]})
+bundle = args[args.index("-resultBundlePath") + 1]
+os.makedirs(bundle)
+with open(os.path.join(bundle, "tests.json"), "w") as f:
+    json.dump({"testNodes": cases}, f)
+'''
+
+SWIFT_BRANCHES = """import XCTest
+
+final class ABranchesTest: XCTestCase {
+  @MainActor func test_onSubmit_branch_1() {
+    XCTAssertTrue(true)
+  }
+
+  @MainActor func test_onSubmit_branch_2() {
+    XCTAssertTrue(true)
+  }
+}
+"""
+SRC = "ios/Sources/A.swift"
+
+
+@pytest.fixture
+def world(tmp_path, monkeypatch):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for name, text in (("xcrun", FAKE_XCRUN), ("xcodebuild", FAKE_XCODEBUILD)):
+        p = bin_dir / name
+        p.write_text(text.replace("#!PYTHON", "#!" + sys.executable), encoding="utf-8")
+        p.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    log = tmp_path / "calls.txt"
+    monkeypatch.setenv("FAKE_LOG", str(log))
+    app = tmp_path / "app"
+    (app / "ios" / "Sources").mkdir(parents=True)
+    (app / "ios" / "Sources" / "A.swift").write_text("struct A {}\n", encoding="utf-8")
+    (app / "ios" / "Tests").mkdir()
+    (app / "ios" / "Tests" / "ABranchesTest.swift").write_text(SWIFT_BRANCHES, encoding="utf-8")
+    store_dir = tmp_path / "base" / "key"
+    (store_dir / "_ios-packages" / "checkouts").mkdir(parents=True)
+    work = FakeWorkdir(tmp_path / "work")
+    work.path.mkdir()
+    work.simulator_name = "jsonui-verify-mutate-1-a1b2c3"
+    work.sims = []
+    work.add_simulator = work.sims.append
+    cfg = SimpleNamespace(cwd=app / "ios", raw={"scheme": "App", "testTarget": "AppTests",
+                                               "destination": {"name": "iPhone 17"}})
+    rows = [TestRef(("row", "onSubmit", n, None), "method:onSubmit", "ios/Tests/ABranchesTest.swift", (),
+                    "ABranchesTest", f"test_onSubmit_branch_{n}") for n in (1, 2)]
+    job = Job("register", "ios", cfg, {}, {"inputs": {"files": []}}, rows=rows)
+    store = SimpleNamespace(repo_root=app, key="key", dir=store_dir)
+    return SimpleNamespace(app=app, work=work, job=job, rows=rows, store=store, log=log)
+
+
+def engine(w, render, recover=None):
+    return ei.IosEngine(w.app, w.store, w.work, SimpleNamespace(clone_root=None, clone_exclude=[]), render,
+                        out=io.StringIO(), recover=recover, workdir_mod=fake_workdir_module())
+
+
+def test_one_build_then_runs_on_its_own_simulator(world):
+    w = world
+    before = {p: p.read_bytes() for p in w.app.rglob("*") if p.is_file()}
+    e = engine(w, lambda job, dropped: {SRC: "struct A { var x = JuiMutant_cedf17.pick(1, 1, 2) }\n"})
+    e.prepare([w.job])
+    assert e.swiftc_version.startswith("Apple Swift version 6.2") and w.work.sims == ["OWN-UDID"]
+    marked = (w.work.path / "clone" / w.rows[0].file).read_text()
+    assert 'UserDefaults.standard.set("ABranchesTest/test_onSubmit_branch_1", forKey: "JuiMutantRow");' in marked
+
+    base = e.run(w.job, w.rows, 0, True, 60)
+    assert base.process == "ok" and {v.status for v in base.verdicts.values()} == {"passed"}
+    assert base.reach[w.rows[1]].entries == {1} and len(base.raw) == 2
+    calls = w.log.read_text().splitlines()
+    assert "-only-testing:AppTests/ABranchesTest" in calls[-2].split("\t")
+    assert "120" in calls[-2].split("\t")
+    assert not list((w.work.path / "ios" / "results").glob("*.xcresult"))   # read, then removed
+
+    assert e.run(w.job, [w.rows[0]], 2, False, 60).verdicts[w.rows[0]].status == "failed"
+    slow = e.run(w.job, [w.rows[0]], 3, False, 60)
+    assert slow.verdicts[w.rows[0]].status == "timeout" and slow.process == "ok"
+    assert "-only-testing:AppTests/ABranchesTest/test_onSubmit_branch_1" in w.log.read_text()
+    stopped = e.run(w.job, [w.rows[0]], 9, False, 1)
+    assert stopped.process == "timeout" and stopped.verdicts[w.rows[0]].status == "none"
+    assert "xcrun\tsimctl\tterminate\tOWN-UDID\tx.host" in w.log.read_text()
+    e.close()
+    e.close()
+    tail = w.log.read_text().splitlines()[-2:]
+    assert tail == ["xcrun\tsimctl\tshutdown\tOWN-UDID", "xcrun\tsimctl\tdelete\tOWN-UDID"]
+    assert "USER-UDID" not in "".join(x for x in w.log.read_text().splitlines() if not x.startswith("xcrun\tsimctl\tlist"))
+    assert {p: p.read_bytes() for p in w.app.rglob("*") if p.is_file()} == before
+
+
+def test_compile_errors_go_to_recover(world):
+    seen = []
+    e = engine(world, lambda job, dropped: {SRC: "struct A {}\n" if dropped else "BROKEN\n"},
+               lambda errors, attempt, dropped: seen.append(errors) or {1})
+    e.prepare([world.job])
+    assert [(x.path, x.line, x.col) for x in seen[0]] == [(SRC, 3, 5)]
+    e.close()
+
+
+def test_no_packages_means_no_build(world):
+    for p in sorted((world.store.dir / "_ios-packages").rglob("*"), reverse=True):
+        p.rmdir()
+    with pytest.raises(JobFailed) as e:
+        engine(world, lambda job, dropped: {}).prepare([world.job])
+    assert e.value.code == "build-failed" and "run `jsonui-test verify run register --platform ios` first" in e.value.text
+    assert not world.log.exists()   # nothing started
