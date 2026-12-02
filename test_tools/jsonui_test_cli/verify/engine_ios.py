@@ -221,7 +221,7 @@ class IosEngine:
         clone_root = Path(os.path.realpath(self.app_dir / (getattr(mc, "clone_root", None) or ".")))
         clone = self._work() / "clone"
         cwd_rel = os.path.relpath(os.path.realpath(cfg.cwd), clone_root)
-        if cwd_rel.startswith(".."):
+        if cwd_rel == os.pardir or cwd_rel.startswith(os.pardir + os.sep):   # not a folder named "..x"
             raise JobFailed(None, "unsupported-config",
                             f"test.verify.ios.cwd {cfg.cwd} is outside test.verify.mutate.cloneRoot ({clone_root})"
                             " — widen cloneRoot")
@@ -243,10 +243,12 @@ class IosEngine:
                         if self.raw.get("project") else None)
         self.workspace = (config_path(cfg.cwd, self.raw["workspace"], clone_root, clone, "ios", "workspace")
                           if self.raw.get("workspace") and not self.raw.get("project") else None)
-        for job in self.jobs:
-            changed = self.wd.check_inputs(job.run, self.copy_map)
-            if changed:
-                raise JobFailed(job.screen, "inputs-changed", f"{changed[0]} changed after the run record")
+        stale = [(job.screen, changed[0]) for job in self.jobs
+                 for changed in [self.wd.check_inputs(job.run, self.copy_map)] if changed]
+        if stale:   # every pair whose inputs changed, in one failure (the others still run)
+            raise JobFailed(stale[0][0], "inputs-changed",
+                            "; ".join(f"{sc}: {f} changed after the run record" for sc, f in stale),
+                            screens=tuple(sc for sc, _ in stale))
         _code, so, se = self._capture(["xcrun", "swiftc", "--version"])
         self.swiftc_version = so + se
         for d in ("tmp", "reach", "ios/results"):
@@ -353,11 +355,21 @@ class IosEngine:
     def _mark_tests(self) -> None:
         repo = os.path.realpath(self.store.repo_root)
         done: set[str] = set()
+        users: dict[str, list[str]] = {}   # record path -> every pair (screen) that uses the file
+
+        def unit_rec(file: str) -> str:
+            return os.path.relpath(os.path.realpath(file), repo).replace(os.sep, "/")
+
+        for job in self.jobs:
+            recs = [t.file for t in job.rows] + [unit_rec(f) for u in job.unit_sites if u.implemented for f, _ in u.sites]
+            for rec in recs:
+                if job.screen not in users.setdefault(rec, []):
+                    users[rec].append(job.screen)
         for job in self.jobs:
             for t in job.rows:
                 if t.file in done:
                     continue
-                target = self._in_copy(t.file, job.screen)
+                target = self._in_copy(t.file, tuple(users[t.file]))
                 marked, got = ms.mark_generated_tests(target.read_text(encoding="utf-8"), "swift", t.file)
                 target.write_text(marked, encoding="utf-8")
                 self.marked |= got
@@ -369,10 +381,10 @@ class IosEngine:
                 for file, container in u.sites:
                     if container is not None and container not in classes:
                         classes.append(container)
-                    rec = os.path.relpath(os.path.realpath(file), repo).replace(os.sep, "/")
+                    rec = unit_rec(file)
                     if rec in done:
                         continue
-                    target = self._in_copy(rec, job.screen)
+                    target = self._in_copy(rec, tuple(users[rec]))
                     marked, got = ms.mark_unit_tests(target.read_text(encoding="utf-8"), "swift", rec)
                     target.write_text(marked, encoding="utf-8")
                     self.marked |= got

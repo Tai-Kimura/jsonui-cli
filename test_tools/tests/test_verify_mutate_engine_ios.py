@@ -22,6 +22,7 @@ import pytest
 
 from jsonui_test_cli.verify import engine_ios as ei
 from jsonui_test_cli.verify.mutate_types import CompileError, Job, JobFailed, TestRef
+from tests import _verify_mutate_safety as _safety
 from tests.test_verify_mutate_engine_android import FakeWorkdir, fake_workdir_module
 
 
@@ -74,7 +75,7 @@ with open(log, "a") as f:
 made = os.path.join(os.path.dirname(log), "made.json")
 own = json.load(open(made)) if os.path.exists(made) else []
 if args[:3] == ["simctl", "list", "devices"]:
-    print(json.dumps({"devices": {"rt.iOS-26": [{"udid": "USER-UDID", "name": "iPhone 17", "isAvailable": True,
+    print(json.dumps({"devices": {"rt.iOS-26": [{"udid": os.environ["FAKE_USER_UDID"], "name": "iPhone 17", "isAvailable": True,
                                                  "state": "Shutdown", "deviceTypeIdentifier": "dt.iPhone-17"}] + own}}))
 elif args[:2] == ["simctl", "create"]:
     assert args[2].startswith("jsonui-verify-mutate-"), args
@@ -174,7 +175,7 @@ SRC = "ios/Sources/A.swift"
 
 
 @pytest.fixture
-def world(tmp_path, monkeypatch):
+def world(tmp_path, monkeypatch, no_real_kills):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     for name, text in (("xcrun", FAKE_XCRUN), ("xcodebuild", FAKE_XCODEBUILD)):
@@ -188,6 +189,20 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setenv("FAKE_LOG", str(log))
     udid = str(uuid.uuid4()).upper()   # a real-form UDID, random per test (07 15.4)
     monkeypatch.setenv("FAKE_UDID", udid)
+    user_udid = _safety.udid()          # the person's device: never shut down or deleted
+    monkeypatch.setenv("FAKE_USER_UDID", user_udid)
+    # 07 15.4: the real delete_simulator_guarded runs under the net; its device list is the stand-in simctl's state
+    # (read from the stand-in's file, no process), and its deletions are the net's records
+    net = no_real_kills
+    made = log.parent / "made.json"
+
+    def names():
+        listed = {user_udid: "iPhone 17"}
+        if made.exists():
+            listed.update({d["udid"]: d["name"] for d in json.loads(made.read_text())})
+        return {u: n for u, n in listed.items() if u not in net.deleted}
+    from jsonui_test_cli.verify import workdir as wd
+    monkeypatch.setattr(wd, "_simulator_names", names)
     app = tmp_path / "app"
     (app / "ios" / "Sources").mkdir(parents=True)
     (app / "ios" / "Sources" / "A.swift").write_text("struct A {}\n", encoding="utf-8")
@@ -205,7 +220,7 @@ def world(tmp_path, monkeypatch):
                     "ABranchesTest", f"test_onSubmit_branch_{n}") for n in (1, 2)]
     job = Job("register", "ios", cfg, {}, {"inputs": {"files": []}}, rows=rows)
     store = SimpleNamespace(repo_root=app, key="key", dir=store_dir)
-    return SimpleNamespace(app=app, work=work, job=job, rows=rows, store=store, log=log, udid=udid)
+    return SimpleNamespace(app=app, work=work, job=job, rows=rows, store=store, log=log, udid=udid, user=user_udid, net=net)
 
 
 def engine(w, render, recover=None):
@@ -240,9 +255,8 @@ def test_one_build_then_runs_on_its_own_simulator(world):
     assert f"xcrun\tsimctl\tterminate\t{w.udid}\tx.host" in w.log.read_text()
     e.close()
     e.close()
-    tail = w.log.read_text().splitlines()[-2:]
-    assert tail == [f"xcrun\tsimctl\tshutdown\t{w.udid}", f"xcrun\tsimctl\tdelete\t{w.udid}"]
-    assert "USER-UDID" not in "".join(x for x in w.log.read_text().splitlines() if not x.startswith("xcrun\tsimctl\tlist"))
+    assert w.net.deleted == [w.udid]                         # once, its own device, through the guarded function
+    assert w.user not in "".join(x for x in w.log.read_text().splitlines() if not x.startswith("xcrun\tsimctl\tlist"))
     assert {p: p.read_bytes() for p in w.app.rglob("*") if p.is_file()} == before
 
 
@@ -366,8 +380,7 @@ def test_a_create_stopped_before_its_udid_leaves_no_device(world, monkeypatch):
     with pytest.raises(JobFailed):
         e.prepare([w.job])
     e.close()
-    assert f"xcrun\tsimctl\tdelete\t{w.udid}" in w.log.read_text()
-    assert json.loads((w.log.parent / "made.json").read_text()) == []
+    assert w.net.deleted == [w.udid]                         # found by this run's name
 
 
 def test_one_test_reported_twice_takes_the_worse(world):
@@ -427,4 +440,17 @@ def test_a_create_output_not_of_udid_form_is_never_used(world, monkeypatch):
     e.close()
     log = w.log.read_text()
     assert "\tall" not in log and "booted" not in log.replace("bootstatus", "")
-    assert f"xcrun\tsimctl\tdelete\t{w.udid}" in log
+    assert w.net.deleted == [w.udid]                         # by this run's name only
+
+
+def test_every_pair_whose_inputs_changed_is_named_in_one_failure(world):
+    """The designer's e-1: the input check gathers every changed pair before it fails."""
+    w = world
+    other = Job("login", "ios", w.job.cfg, {}, {"inputs": {"files": []}}, rows=list(w.rows))
+    e = ei.IosEngine(w.app, w.store, w.work, SimpleNamespace(clone_root=None, clone_exclude=[]),
+                     lambda job, dropped: {SRC: "struct A {}\n"}, out=io.StringIO(), recover=None,
+                     workdir_mod=fake_workdir_module([SRC]))
+    with pytest.raises(JobFailed) as ex:
+        e.prepare([w.job, other])
+    assert ex.value.code == "inputs-changed" and ex.value.screens == ("register", "login")
+    e.close()
