@@ -915,10 +915,6 @@ class _Run:
     def _rejected(self, pair: Pair, e) -> None:
         """07 §2.3 record-rejected: the strict check refused the record (a tool error); no counts, no state."""
         self._fail(pair, "record-rejected", f"the record was not written ({e.args[0]})")
-        rep = pair.report
-        rep.rows = rep.unit = rep.mutants = None
-        rep.complete = None
-        rep.incomplete, rep.carried_units = [], []
 
     def _command(self, pair: Pair) -> list[str]:
         """run.command (07 §14, 00 I6)."""
@@ -931,10 +927,19 @@ class _Run:
             command.append("--rows-only")
         return command
 
-    def _fail(self, pair: Pair, code: str, text: str, state: str | None = None) -> None:
-        rep = pair.report
+    @staticmethod
+    def _unwritten(rep: PairReport) -> None:
+        """A pair that ends without a record carries no counts, reasons of incompleteness or carried units."""
+        rep.rows = rep.unit = rep.mutants = rep.complete = None
+        rep.incomplete, rep.carried_units = [], []
+        rep.record = None
+
+    def _fail(self, pair: Pair | PairReport, code: str | None, text: str, state: str | None = None) -> None:
+        rep = pair.report if isinstance(pair, Pair) else pair
         rep.state = state or ("skipped" if code in ("inputs-changed", "budget") else "failed")
         rep.reason, rep.text = code, text
+        if rep.state != "cached":
+            self._unwritten(rep)
         self.line(pair, f"{rep.state} — {text}")
         rep.exit = self._state_exit(rep)
 
@@ -950,7 +955,7 @@ class _Run:
             for p in ready:
                 self._fail(p, "locked", str(e))
             return
-        engine = None
+        current: dict = {"engine": None}    # the engine the finally closes (_prepare may replace it)
         try:
             work.keep = self.o.keep_work
             work.release()            # the signals acquire held until this try (07 §7.2.2)
@@ -994,9 +999,10 @@ class _Run:
                 paths = set(job.scopes.keys()) if job.scopes else set()
                 return board.render(paths, dropped)
 
-            engine = self._engine(platform, work, render, board)
-            board.swiftc_version = lambda: getattr(engine, "swiftc_version", "") or ""
-            engine, live = self._prepare(engine, platform, live, jobs, work, render, board)
+            current["engine"] = self._engine(platform, work, render, board)
+            board.swiftc_version = lambda: getattr(current["engine"], "swiftc_version", "") or ""
+            live = self._prepare(current, platform, live, jobs, work, render, board)
+            engine = current["engine"]
             if not live:
                 return
             for pair in live:
@@ -1012,8 +1018,8 @@ class _Run:
             held = proc.hold_interrupts()   # 07 §7.2.2: the cleanup is not cut by a second signal
             try:
                 try:
-                    if engine is not None:
-                        engine.close()
+                    if current["engine"] is not None:
+                        current["engine"].close()
                 finally:
                     work.close(out=sys.stderr)
             finally:
@@ -1028,36 +1034,44 @@ class _Run:
             from .engine_ios import IosEngine as E
         return E(self.app_dir, self.store, work, self.mcfg, render, out=sys.stderr, recover=board.recover)
 
-    def _prepare(self, engine, platform, live, jobs, work, render, board):
+    def _prepare(self, current: dict, platform, live, jobs, work, render, board) -> list:
+        """engine.prepare for the live pairs. A failure naming pairs (JobFailed.screen / .screens: pairs that share
+        what failed) fails those pairs only; the engine is closed and the copy removed — close first, then the
+        removal, signals held — and a new engine, kept in `current` for _platform's finally, prepares the rest. A
+        failure naming no pair fails them all."""
         while live:
+            engine = current["engine"]
             try:
                 engine.prepare([jobs[p.screen] for p in live])
-                return engine, live
+                return live
             except JobFailed as e:
-                if e.screen is None:
+                screens = tuple(getattr(e, "screens", None) or (() if e.screen is None else (e.screen,)))
+                gone = [p for p in live if p.screen in screens]
+                if not gone:
                     for p in live:
                         self._fail(p, e.code, e.text)
-                    return engine, []
-                gone = next((p for p in live if p.screen == e.screen), None)
-                if gone is None:
-                    for p in live:
-                        self._fail(p, e.code, e.text)
-                    return engine, []
-                text = e.text
-                if e.code == "inputs-changed":
-                    changed = self._changed(gone.run)
-                    text = f"inputs changed during the run ({len(changed)} file(s): {', '.join(changed[:5])}) " \
-                           "— nothing written" if changed else f"inputs changed during the run (1 file(s): " \
-                           f"{text.split(' changed', 1)[0]}) — nothing written"
-                self._fail(gone, e.code, text)
-                live = [p for p in live if p is not gone]
-                import shutil
-                for d in ("clone", "web"):
-                    shutil.rmtree(Path(work.path) / d, ignore_errors=True)
-                engine.close()
-                engine = self._engine(platform, work, render, board)
-                board.swiftc_version = lambda: getattr(engine, "swiftc_version", "") or ""
-        return engine, []
+                    return []
+                for p in gone:
+                    text = e.text
+                    if e.code == "inputs-changed":
+                        changed = self._changed(p.run)
+                        text = f"inputs changed during the run ({len(changed)} file(s): {', '.join(changed[:5])})" \
+                               " — nothing written" if changed else f"inputs changed during the run (1 file(s): " \
+                               f"{text.split(' changed', 1)[0]}) — nothing written"
+                    self._fail(p, e.code, text)
+                live = [p for p in live if p not in gone]
+                held = proc.hold_interrupts()      # 07 §7.2.2: close, then remove, not cut by a signal
+                try:
+                    try:
+                        engine.close()
+                    finally:
+                        for name in ("clone", "web"):
+                            work.remove_inside(name)
+                    if live:
+                        current["engine"] = self._engine(platform, work, render, board)
+                finally:
+                    proc.release_interrupts(held)
+        return []
 
     def _changed(self, run: dict) -> list[str]:
         from .workdir import check_inputs
@@ -1503,8 +1517,8 @@ def run_mutate(app_dir: Path, options: MutateOptions, progress=None) -> MutateRe
             _say_err(f"verify mutate: {runner.report.error}")
             for rep in runner.report.pairs:
                 if rep.state in ("ready", "planned") and not (runner.o.dry_run and rep.plan is not None):
-                    rep.state, rep.reason, rep.text = "failed", None, runner.report.error
-                    rep.rows = rep.unit = rep.mutants = rep.complete = None
+                    # reason null: an error of the tool, not one of 2.3's codes (its text is report.error)
+                    runner._fail(rep, None, runner.report.error)
                     rep.exit = EXIT_CANNOT_START
             runner._finish()
             runner.report.exit = EXIT_CANNOT_START
