@@ -20,6 +20,7 @@ from .source_scan import (
     find_method,
     mask,
     member_functions,
+    to_index,
     to_record,
 )
 from .source_scan import (
@@ -47,9 +48,121 @@ class Arm:
 # --- the per-platform readers (filled in by the platform work) ---
 
 
+def _web_range(source: str, loc) -> tuple[int, int] | None:
+    """R(loc) of 06 §12.2: 0-based UTF-16 columns, end exclusive.
+
+    vitest's v8 provider writes an end column as null (Infinity in its own
+    data) when the source map has no place after the last character; that is
+    read as the end of that line (trial W1 (e))."""
+    if not isinstance(loc, dict):
+        return None
+    start, end = loc.get("start") or {}, loc.get("end") or {}
+    if not isinstance(start.get("line"), int):
+        return None
+    a = to_index(source, start["line"], start.get("column") or 0, "utf16-0")
+    if isinstance(end.get("line"), int):
+        column = end.get("column")
+        b = to_index(source, end["line"], column if isinstance(column, int) else 10 ** 9, "utf16-0")
+    else:
+        b = to_index(source, start["line"], 10 ** 9, "utf16-0")
+    return a, b
+
+
+def _has_line(loc) -> bool:
+    return isinstance(loc, dict) and isinstance((loc.get("start") or {}).get("line"), int)
+
+
 def web_arms(path: str, source: str, value: dict) -> list[Arm]:
     """Arms of one file from its coverage-final.json value (06 §12.2)."""
-    raise NotImplementedError("web: L1 §12.2")
+    code = mask(source, "ts")
+    branch_map = value.get("branchMap") or {}
+    counts = value.get("b") or {}
+    ids = sorted(branch_map, key=lambda k: (int(k) if str(k).isdigit() else 10 ** 9, str(k)))
+    then_ranges = set()
+    for bid in ids:
+        bm = branch_map[bid]
+        if isinstance(bm, dict) and bm.get("type") == "if":
+            locs = bm.get("locations") or []
+            r = _web_range(source, locs[0]) if locs else None
+            if r is not None:
+                then_ranges.add(r)
+    out: list[Arm] = []
+
+    def count(bid, i) -> int:
+        c = counts.get(bid) or []
+        return c[i] if i < len(c) and isinstance(c[i], int) else 0
+
+    for bid in ids:
+        bm = branch_map[bid]
+        if not isinstance(bm, dict):
+            continue
+        kind, locs = bm.get("type"), bm.get("locations") or []
+        if kind == "if" and locs:
+            then = _web_range(source, locs[0])
+            if then is None:
+                continue
+            contain_end = None
+            has_else = len(locs) > 1 and _has_line(locs[1])
+            else_range = _web_range(source, locs[1]) if has_else else None
+            if else_range is not None:
+                k = else_range[0] - 1
+                while k >= 0 and code[k].isspace():
+                    k -= 1
+                if k >= 3 and code[k - 3:k + 1] == "else" and (k < 4 or not (code[k - 4].isalnum()
+                                                                              or code[k - 4] == "_")):
+                    contain_end = k - 3
+            out.append(Arm(path, then[0], then[1], "if-then", "arm", count(bid, 0), "if", contain_end))
+            if else_range is not None:
+                if else_range not in then_ranges:
+                    out.append(Arm(path, else_range[0], else_range[1], "if-else", "arm", count(bid, 1), "if"))
+            else:
+                head = _web_range(source, bm.get("loc")) or then
+                line_end = to_index(source, source.count("\n", 0, head[0]) + 1, 10 ** 9, "utf16-0")
+                out.append(Arm(path, head[0], line_end, "if-implicit-else", "arm", count(bid, 1), "if"))
+        elif kind == "cond-expr":
+            for i, arm_kind in ((0, "ternary-then"), (1, "ternary-else")):
+                r = _web_range(source, locs[i]) if i < len(locs) else None
+                if r is not None:
+                    out.append(Arm(path, r[0], r[1], arm_kind, "arm", count(bid, i), "cond-expr"))
+        elif kind == "binary-expr":
+            for i in range(1, len(locs)):
+                r = _web_range(source, locs[i])
+                if r is not None:
+                    out.append(Arm(path, r[0], r[1], "logical-rhs", "arm", count(bid, i), "binary-expr"))
+        elif kind == "switch":
+            for i, loc in enumerate(locs):
+                r = _web_range(source, loc)
+                if r is not None:
+                    arm_kind = "switch-default" if re.match(r"default\b", code[r[0]:]) else "switch-case"
+                    out.append(Arm(path, r[0], r[1], arm_kind, "arm", count(bid, i), "switch"))
+        elif kind == "default-arg" and locs:
+            r = _web_range(source, locs[0])
+            if r is not None:
+                out.append(Arm(path, r[0], r[1], "logical-rhs", "arm", count(bid, 0), "default-arg"))
+
+    statements = value.get("statementMap") or {}
+    s_counts = value.get("s") or {}
+    starts = []
+    for sid, loc in statements.items():
+        r = _web_range(source, loc)
+        if r is not None:
+            starts.append((r[0], s_counts.get(sid) if isinstance(s_counts.get(sid), int) else 0))
+    for b in scan_blocks(code, "ts"):
+        if b.kind != "catch":
+            continue
+        inside = [c for st, c in starts if b.open <= st <= b.close]
+        if inside:
+            out.append(Arm(path, b.open, b.close + 1, "catch", "arm", max(inside), "catch"))
+
+    fn_counts = value.get("f") or {}
+    for fid, fn in (value.get("fnMap") or {}).items():
+        if isinstance(fn, dict) and isinstance(fn.get("name"), str) and re.fullmatch(r"\(anonymous_\d+\)",
+                                                                                     fn["name"]):
+            r = _web_range(source, fn.get("loc"))
+            if r is not None:
+                c = fn_counts.get(fid)
+                out.append(Arm(path, r[0], r[1], "closure", "arm", c if isinstance(c, int) else 0, "fn"))
+    return out
 
 
 def android_arms(path: str, source: str, lines: dict, extents: list[Extent]) -> list[Arm]:
@@ -321,11 +434,13 @@ def finish(arms: list[Arm], extents: list[Extent], sources: dict[str, str],
         suppressed, tags = judge(arm, files[arm.path], language)
         judged.append((arm, owner, suppressed, tags))
 
-    # 4. totals: identical ranges count once (the first made)
+    # 4. totals: identical ranges count once (the first made), except an if's
+    # then arm and its implicit else, which are two paths even on one range.
     total: dict[int, int] = {}
-    seen_range: set[tuple[str, int, int]] = set()
+    seen_range: set[tuple] = set()
     for arm, owner, suppressed, _tags in judged:
-        key = (arm.path, arm.start, arm.end)
+        key = (arm.path, arm.start, arm.end,
+               arm.kind if arm.kind in ("if-then", "if-implicit-else") else None)
         if key in seen_range:
             continue
         seen_range.add(key)

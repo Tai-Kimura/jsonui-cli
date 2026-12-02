@@ -76,8 +76,36 @@ def check_viewmodel(result: CoverageResult, ctx: CoverageContext) -> CoverageRes
 
 
 def read_web(out: Path, ctx: CoverageContext) -> CoverageResult:
-    """<out>/coverage/coverage-final.json (06 §8.1)."""
-    raise NotImplementedError("web: L1 §8.1")
+    """<out>/coverage/coverage-final.json (06 §8.1). The ViewModel check is the caller's."""
+    import json
+    path = Path(out) / "coverage" / "coverage-final.json"
+    if not path.is_file():
+        return unmeasured("vitest wrote no coverage-final.json")
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, UnicodeDecodeError):
+        return unmeasured("coverage-final.json is not valid JSON")
+    if not isinstance(doc, dict):
+        return unmeasured("coverage-final.json is not valid JSON")
+    files: dict[str, FileCoverage] = {}
+    for key, value in doc.items():
+        if not isinstance(value, dict) or not os.path.isabs(key) or not os.path.isfile(key):
+            continue
+        real = Path(os.path.realpath(key))
+        if not keeps(real, ctx):
+            continue
+        try:
+            rel = record.record_path(real, ctx.repo_root)
+        except ValueError:
+            continue
+        statements = value.get("statementMap") or {}
+        counts = value.get("s") or {}
+        lines = {loc["start"]["line"] for sid, loc in statements.items()
+                 if isinstance(counts.get(sid), int) and counts[sid] > 0
+                 and isinstance(loc, dict) and isinstance(loc.get("start"), dict)
+                 and isinstance(loc["start"].get("line"), int)}
+        files[str(real)] = FileCoverage(real, rel, len(lines), value)
+    return CoverageResult(True, None, files)
 
 
 def read_android(out: Path, ctx: CoverageContext) -> CoverageResult:

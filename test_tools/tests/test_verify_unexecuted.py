@@ -81,10 +81,6 @@ def test_web_branches():
     assert got[("method", "onEmailChanged")] == (28, 30, False, 2, 2)
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "06 §12.5 step 4 counts arms with the very same range once; in §21.3 the then arm and the implicit "
-    "else of lines 7 and 17 (`if (…) return;` / `… throw error;`) have the same range (the if statement "
-    "to the end of its line), so onSubmit's armsTotal is 6, not the 8 §21.3 expects"))
 def test_web_arms_total_of_the_acceptance_table():
     extents, _branches, _notes = _web()
     assert by_owner(extents)[("method", "onSubmit")] == (6, 26, True, 8, 2)
@@ -124,6 +120,25 @@ def test_marker_suppresses_with_its_reason():
     assert branches[1]["suppressed"] == {"rule": "marker", "reason": "ApiError 以外は上位で処理する"}
     assert branches[1]["tags"] == ["defensive"]
     assert by_owner(ext)[("method", "onSubmit")][4] == 1
+
+
+@pytest.mark.xfail(strict=True, reason=(
+    "§12.6 rule 5 reads the marker by the arm's start line; the implicit else of line 17 starts where its "
+    "then arm starts, so the marker suppresses both and armsTotal is 6, not the 7 the designer's table gives"))
+def test_marker_arms_total_of_the_designer_table():
+    marked = VIEWMODEL.replace(
+        "      if (!(error instanceof ApiError)) throw error;",
+        "      // jsonui-verify: ignore ApiError 以外は上位で処理する\n      if (!(error instanceof ApiError)) throw error;")
+    offset = len(marked) - len(VIEWMODEL)
+    line17 = VIEWMODEL.index("      if (!(error")
+    arms = []
+    for a in viewmodel_arms(VIEWMODEL, WEB_PATH):
+        arms.append(dataclasses.replace(
+            a, start=a.start + (offset if a.start >= line17 else 0), end=a.end + (offset if a.end > line17 else 0),
+            contain_end=None if a.contain_end is None else a.contain_end + offset))
+    extents = method_extents(marked, "ts", "RegisterViewModel", WEB_PATH)
+    ext, _b, _ = finish(arms, extents, {WEB_PATH: marked}, "ts")
+    assert by_owner(ext)[("method", "onSubmit")][3:] == (7, 1)
 
 
 def test_marker_without_reason_and_two_lines_up():
@@ -171,6 +186,16 @@ def test_else_if_contain_end():
         ("if-then", {"line": 5, "column": 12}, {"line": 9, "column": 6}),
         ("if-else", {"line": 7, "column": 12}, {"line": 9, "column": 6})]
     assert by_owner(ext)[("helper", "ElseIf")] == (1, 14, True, 3, 2)
+
+
+def test_same_range_counts_once_unless_then_and_implicit_else():
+    s = "export class T {\n  f(a: boolean) {\n    return a ? () => 1 : 2;\n  }\n}\n"
+    path = "web/src/T.ts"
+    start = s.index("() => 1")
+    arms = [Arm(path, start, start + 7, "ternary-then", "arm", 1, "cond-expr"),
+            Arm(path, start, start + 7, "closure", "arm", 0, "fn")]
+    ext, _b, _n = finish(arms, method_extents(s, "ts", "T", path, ()), {path: s}, "ts")
+    assert by_owner(ext)[("method", "f")][3] == 1
 
 
 def test_containment_and_same_ranges():

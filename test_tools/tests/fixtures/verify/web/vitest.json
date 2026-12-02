@@ -1,0 +1,85 @@
+{
+ "numTotalTests": 7,
+ "numPassedTests": 6,
+ "numFailedTests": 1,
+ "success": false,
+ "testResults": [
+  {
+   "name": "<T>",
+   "status": "failed",
+   "assertionResults": [
+    {
+     "ancestorTitles": [
+      "register.onSubmit"
+     ],
+     "title": "branch 1: data.email=\"\"",
+     "status": "passed",
+     "duration": 12.4,
+     "failureMessages": []
+    },
+    {
+     "ancestorTitles": [
+      "register.onSubmit"
+     ],
+     "title": "branch 3: api.createUser=\"default\"",
+     "status": "passed",
+     "duration": 8,
+     "failureMessages": []
+    },
+    {
+     "ancestorTitles": [
+      "register.onSubmit"
+     ],
+     "title": "branch 4: api.createUser=\"error_409\"",
+     "status": "failed",
+     "duration": 31,
+     "failureMessages": [
+      "AssertionError: expected 'Register' to be 'Login'\n    at …"
+     ]
+    },
+    {
+     "ancestorTitles": [
+      "register.onSubmit"
+     ],
+     "title": "branch 5: api.createUser=\"error_503\"",
+     "status": "passed",
+     "duration": 9.6,
+     "failureMessages": []
+    },
+    {
+     "ancestorTitles": [
+      "register.onSubmit"
+     ],
+     "title": "branch 5: api.createUser=\"error_503\" [+422 via error_422]",
+     "status": "passed",
+     "duration": 7,
+     "failureMessages": []
+    }
+   ]
+  },
+  {
+   "name": "<U>",
+   "status": "passed",
+   "assertionResults": [
+    {
+     "ancestorTitles": [
+      "PasswordStrength"
+     ],
+     "title": "empty_is_none",
+     "status": "passed",
+     "duration": 1.2,
+     "failureMessages": []
+    },
+    {
+     "ancestorTitles": [
+      "PasswordStrength"
+     ],
+     "title": "letters_only_is_weak",
+     "status": "passed",
+     "duration": 0.8,
+     "failureMessages": []
+    }
+   ]
+  }
+ ]
+}

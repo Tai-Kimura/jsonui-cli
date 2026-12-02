@@ -355,6 +355,7 @@ def test_cli_json(app, monkeypatch, capsys):
 
 
 def test_not_implemented_platform_is_cannot_start(app, monkeypatch, capsys):
+    monkeypatch.setitem(runners.RUNNERS, "web", runners.Runner())
     summary, _out, err = _verify(app, capsys)
     assert summary.exit == 2
     assert err[0].startswith("verify run: [web] register: cannot start — web is not supported by this build yet")
@@ -375,3 +376,205 @@ def test_unit_cases_follow_the_platforms(app, monkeypatch, capsys):
     write(app / "docs/screens/json/register.spec.json", spec)
     summary, out, err = _verify(app, capsys)
     assert summary.exit == 2 and err == ["verify run: cannot start — nothing to run for register on web"]
+
+
+# --- §21.6 through the real web runner: run_native and which replaced ---
+
+FIXTURES = Path(__file__).parent / "fixtures" / "verify" / "web"
+
+
+def _vitest_doc(app, *, statuses=None, units=("empty_is_none", "letters_only_is_weak"), extra_files=()):
+    doc = json.loads((FIXTURES / "vitest.json").read_text(encoding="utf-8"))
+    doc["testResults"][0]["name"] = str(app / "tests/unit/generated/register.branches.test.ts")
+    doc["testResults"][1]["name"] = str(app / UNIT_FILE)
+    rows = doc["testResults"][0]["assertionResults"]
+    for i, row in enumerate(rows):
+        status = (statuses or {}).get(i, "passed" if statuses is not None else row["status"])
+        row["status"] = status
+        if status != "failed":
+            row["failureMessages"] = []
+    doc["testResults"][1]["assertionResults"] = [
+        a for a in doc["testResults"][1]["assertionResults"] if a["title"] in units]
+    for f in extra_files:
+        doc["testResults"].append({"name": str(f), "status": "passed", "assertionResults": [
+            {"ancestorTitles": ["X"], "title": "x", "status": "passed", "duration": 1, "failureMessages": []}]})
+    return doc
+
+
+def _coverage_doc(app):
+    doc = json.loads((FIXTURES / "coverage-final.json").read_text(encoding="utf-8").replace("<ROOT>", str(app)))
+    doc.pop(str(app / "src/ElseIf.ts"))
+    for rel in ("src/lib/PasswordStrength.ts", "src/generated/viewmodels/RegisterViewModelBase.ts"):
+        doc[str(app / rel)] = {"path": str(app / rel), "statementMap": {"0": {
+            "start": {"line": 1, "column": 0}, "end": {"line": 1, "column": 5}}}, "fnMap": {}, "branchMap": {},
+            "s": {"0": 1}, "f": {}, "b": {}}
+    return doc
+
+
+class _Native:
+    """Stands in for `node <vitest> run …`; git goes to the real run_native."""
+
+    def __init__(self, real, *, vitest=None, coverage=None, exit_code=1, before=None):
+        self.real, self.vitest, self.coverage, self.exit_code, self.before = real, vitest, coverage, exit_code, before
+        self.calls = []
+
+    def __call__(self, argv, *, cwd, env, timeout_sec, stdout_path, stderr_path):
+        from jsonui_test_cli.verify.proc import NativeResult
+        if argv[0] != sys.executable:
+            return self.real(argv, cwd=cwd, env=env, timeout_sec=timeout_sec, stdout_path=stdout_path,
+                             stderr_path=stderr_path)
+        self.calls.append(list(argv))
+        if self.before:
+            self.before()
+        Path(stdout_path).write_text("", encoding="utf-8")
+        Path(stderr_path).write_text("", encoding="utf-8")
+        out = next(a.split("=", 1)[1] for a in argv if a.startswith("--outputFile="))
+        if self.vitest is not None:
+            write(Path(out), self.vitest)
+        cov = next((a.split("=", 1)[1] for a in argv if a.startswith("--coverage.reportsDirectory=")), None)
+        if cov and self.coverage is not None:
+            write(Path(cov) / "coverage-final.json", self.coverage)
+        return NativeResult(list(argv), self.exit_code, 5, False, Path(stdout_path), Path(stderr_path))
+
+
+@pytest.fixture
+def web(app, monkeypatch):
+    from jsonui_test_cli.verify import proc
+    monkeypatch.setitem(runners.RUNNERS, "web", runners.WebRunner())
+    monkeypatch.setattr(runners, "which", lambda name: sys.executable if name == "node" else None)
+
+    def install(**kw):
+        native = _Native(proc.run_native, **kw)
+        monkeypatch.setattr(proc, "run_native", native)
+        return native
+    return install
+
+
+def _coverage_package(app):
+    write(app / "node_modules/@vitest/coverage-v8/package.json", {"version": "4.1.11"})
+
+
+def test_real_case_a(app, web, capsys):
+    native = web(vitest=_vitest_doc(app))
+    summary, out, _err = _verify(app, capsys)
+    assert summary.exit == 1
+    assert out[1] == (f"[web] register: tests 4/5 passed, 1 failed, 0 missing; unit 2/2 passed, 0 failed, 0 missing; "
+                      f"unexecuted unmeasured (@vitest/coverage-v8 4.1.11 is not installed under {app.resolve()}); "
+                      f"hash {summary.platforms[0].screens[0].hash[:7]}; failed")
+    argv = native.calls[0]
+    assert not any(a.startswith("--coverage.") for a in argv)
+    assert argv[3:5] == ["tests/unit/generated/register.branches.test.ts", UNIT_FILE]
+    doc = _record(summary)
+    assert record.validate_record(doc, strict=True) is None
+    assert doc["scope"]["measured"] is False and doc["extents"] == []
+
+
+def test_real_case_b(app, web, capsys):
+    _coverage_package(app)
+    native = web(vitest=_vitest_doc(app, statuses={}), coverage=_coverage_doc(app), exit_code=0)
+    summary, out, _err = _verify(app, capsys)
+    assert summary.exit == 0
+    assert re.fullmatch(r"\[web\] register: tests 5/5 passed, 0 failed, 0 missing; unit 2/2 passed, 0 failed, "
+                        r"0 missing; unexecuted 4 \(\+1 suppressed\); hash " + HASH + "; pass", out[1])
+    argv = native.calls[0]
+    for a in ("--coverage.enabled=true", "--coverage.reportOnFailure=true", "--coverage.include=src/**/*.ts",
+              "--coverage.include=src/**/*.tsx"):
+        assert a in argv
+    assert any(a.startswith("--coverage.reportsDirectory=") and a.endswith("/web/register/coverage") for a in argv)
+    doc = _record(summary)
+    assert record.validate_record(doc, strict=True) is None
+    assert doc["scope"]["real"] == [{"path": "src/lib/PasswordStrength.ts", "executedLines": 1},
+                                    {"path": "src/viewmodels/RegisterViewModel.ts", "executedLines": 11}]
+    assert [(e["owner"]["name"], e["armsTotal"], e["armsUnexecuted"]) for e in doc["extents"]] == [
+        ("PasswordStrength", 0, 0), ("onSubmit", 8, 2), ("onEmailChanged", 2, 2)]
+
+
+def test_real_skipped(app, web, capsys):
+    _coverage_package(app)
+    web(vitest=_vitest_doc(app, statuses={0: "skipped"}), coverage=_coverage_doc(app), exit_code=0)
+    summary, out, _err = _verify(app, capsys)
+    assert summary.exit == 3 and "tests 4/5 passed, 0 failed, 0 missing" in out[1]
+
+
+def test_real_other_files_ran(app, web, capsys):
+    _coverage_package(app)
+    other = app / "tests/unit/other.test.ts"
+    write(other, "x\n")
+    web(vitest=_vitest_doc(app, statuses={}, extra_files=[other]), coverage=_coverage_doc(app), exit_code=0)
+    summary, out, _err = _verify(app, capsys)
+    pair = summary.platforms[0].screens[0]
+    assert summary.exit == 3
+    assert "the file filter also matched tests/unit/other.test.ts" in pair.notes
+    assert pair.unexecuted["reason"] == "other test files ran in the same process"
+    assert pair.tests["passed"] == 5
+
+
+def test_real_no_node(app, web, monkeypatch, capsys):
+    web(vitest=_vitest_doc(app))
+    monkeypatch.setattr(runners, "which", lambda name: None)
+    summary, _out, err = _verify(app, capsys)
+    assert summary.exit == 2 and err == ["verify run: [web] register: cannot start — node is not on PATH"]
+
+
+def test_real_no_vitest(app, web, capsys):
+    import shutil
+    shutil.rmtree(app / "node_modules")
+    web(vitest=_vitest_doc(app))
+    summary, _out, err = _verify(app, capsys)
+    assert summary.exit == 2
+    assert err == [f"verify run: [web] register: cannot start — vitest is not installed under {app.resolve()} — run npm ci"]
+
+
+def test_real_coverage_version_mismatch(app, web, capsys):
+    write(app / "node_modules/@vitest/coverage-v8/package.json", {"version": "4.0.0"})
+    web(vitest=_vitest_doc(app, statuses={}))
+    summary, out, _err = _verify(app, capsys)
+    assert "unexecuted unmeasured (@vitest/coverage-v8 is 4.0.0 but vitest is 4.1.11)" in out[1]
+
+
+def test_real_no_report(app, web, capsys):
+    _coverage_package(app)
+    web(vitest=None)
+    summary, _out, _err = _verify(app, capsys)
+    doc = _record(summary)
+    assert summary.exit == 1 and doc["tests"] == []
+    assert doc["unexecuted"]["reason"] == "the test command produced no result (exit 1)"
+
+
+def test_real_inputs_changed(app, web, capsys):
+    _coverage_package(app)
+    vm = app / "src/viewmodels/RegisterViewModel.ts"
+    native = web(vitest=_vitest_doc(app, statuses={}), coverage=_coverage_doc(app), exit_code=0,
+                 before=lambda: vm.write_text(vm.read_text() + "x", encoding="utf-8"))
+    summary, out, err = _verify(app, capsys)
+    assert len(native.calls) == 1 and summary.exit == 3
+    assert err == ["verify: inputs changed during the run: src/viewmodels/RegisterViewModel.ts"]
+
+
+def test_real_case_c(app, web, capsys):
+    _coverage_package(app)
+    write(app / "docs/screens/json/app_contracts.spec.json", {
+        "type": "app_contracts_spec", "unitContracts": [{"target": "ApiClient", "cases": [{"name": "retries_once"}]}]})
+    unit = app / "tests/unit/contracts/ApiClient.contract.test.ts"
+    write(unit, "describe('ApiClient', () => {\n  it('retries_once', () => {});\n});\n")
+    write(app / "src/lib/ApiClient.ts", "export class ApiClient {\n  send(retry: boolean): number {\n"
+                                        "    return retry ? 2 : 1;\n  }\n}\n")
+    cov = {str(app / "src/lib/ApiClient.ts"): {
+        "path": str(app / "src/lib/ApiClient.ts"),
+        "statementMap": {"0": {"start": {"line": 3, "column": 4}, "end": {"line": 3, "column": 25}}},
+        "fnMap": {}, "s": {"0": 1}, "f": {}, "branchMap": {"0": {
+            "type": "cond-expr", "loc": {"start": {"line": 3, "column": 11}, "end": {"line": 3, "column": 24}},
+            "locations": [{"start": {"line": 3, "column": 19}, "end": {"line": 3, "column": 20}},
+                          {"start": {"line": 3, "column": 23}, "end": {"line": 3, "column": 24}}]}}, "b": {"0": [1, 0]}}}
+    vit = {"testResults": [{"name": str(unit), "status": "passed", "assertionResults": [
+        {"ancestorTitles": ["ApiClient"], "title": "retries_once", "status": "passed", "duration": 2,
+         "failureMessages": []}]}]}
+    web(vitest=vit, coverage=cov, exit_code=0)
+    summary, out, _err = _verify(app, capsys, screens=("_app",))
+    assert summary.exit == 0
+    assert re.fullmatch(r"\[web\] _app: tests 0/0 passed, 0 failed, 0 missing; unit 1/1 passed, 0 failed, "
+                        r"0 missing; unexecuted 1 \(\+0 suppressed\); hash " + HASH + "; pass", out[1])
+    doc = _record(summary)
+    assert record.validate_record(doc, strict=True) is None
+    assert doc["responses"] == {"measured": False, "openapi": [], "ops": []}
+    assert [(b["start"]["line"], b["kind"]) for b in doc["unexecuted"]["branches"]] == [(3, "ternary-else")]
