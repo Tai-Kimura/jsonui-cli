@@ -282,10 +282,62 @@ class TestCLIVerify:
             assert main() == 0
         assert "run" in capsys.readouterr().out
 
-    @pytest.mark.parametrize("action", ["run", "status"])
+    @pytest.mark.parametrize("action", ["run", "status", "mutate"])
     def test_verify_action_help(self, action, capsys):
         with patch.object(sys, 'argv', ['jsonui-test', 'verify', action, '--help']):
             with pytest.raises(SystemExit) as e:
                 main()
         assert e.value.code == 0
         assert "--platform" in capsys.readouterr().out
+
+
+class TestCLIVerifyMutate:
+    """`jsonui-test verify mutate` (07 §2.1, §2.5)."""
+
+    @pytest.fixture
+    def app(self, tmp_path, monkeypatch):
+        from tests._verify_native import copy_app
+        from tests._verify_project import isolate
+        isolate(monkeypatch, tmp_path / "base")
+        monkeypatch.setenv("JSONUI_TEST_VERIFY_WORK_DIR", str(tmp_path / "work"))
+        root = copy_app(tmp_path / "app")
+        monkeypatch.chdir(root)
+        return root
+
+    def _run(self, args, capsys):
+        with patch.object(sys, 'argv', ['jsonui-test', 'verify', 'mutate', *args]):
+            code = main()
+        return code, capsys.readouterr()
+
+    @pytest.mark.parametrize("args,message", [
+        (["register", "login", "--method", "onSubmit"], "--method needs exactly one screen (not _app)"),
+        (["_app", "--method", "onSubmit"], "--method needs exactly one screen (not _app)"),
+        (["register", "login", "--target", "PasswordStrength"], "--target needs exactly one screen or _app"),
+        (["register", "--method", "onNothing"], "register declares no branch contract 'onNothing'"),
+        (["register", "--target", "Nothing"], "register declares no unit contract target 'Nothing'"),
+        (["nosuchscreen"], "no screen 'nosuchscreen' under docs/screens/json"),
+    ])
+    def test_cannot_start(self, app, capsys, args, message):
+        code, out = self._run(args, capsys)
+        assert code == 2
+        assert f"verify mutate: cannot start — {message}" in out.err
+        code, out = self._run([*args, "--json"], capsys)
+        doc = json.loads(out.out)
+        assert code == 2 and doc["error"] == message and doc["pairs"] == [] and doc["exit"] == 2
+
+    def test_a_platform_not_in_the_config(self, app, capsys):
+        import json as _json
+        cfg = _json.loads((app / "jui.config.json").read_text())
+        del cfg["platforms"]["ios"]
+        (app / "jui.config.json").write_text(_json.dumps(cfg))
+        code, out = self._run(["register", "--platform", "ios"], capsys)
+        assert code == 2 and "verify mutate: cannot start — ios is not in jui.config.json platforms" in out.err
+
+    def test_no_run_record_and_dry_run(self, app, capsys, tmp_path):
+        code, out = self._run(["register", "--platform", "web", "--dry-run", "--json"], capsys)
+        doc = json.loads(out.out)
+        assert code == 3 or code == 0
+        assert doc["pairs"][0]["state"] == "skipped" and doc["pairs"][0]["reason"] == "no-run-record"
+        assert "verify mutate: register [web] skipped — no run record (run `jsonui-test verify run register "
+        "--platform web` first)" in out.err
+        assert not (tmp_path / "work").exists()
