@@ -1,0 +1,306 @@
+"""The Android engine of verify mutate (07 §7.4), without Gradle.
+
+The pure parts are checked directly. The engine is driven end to end against a stand-in `gradlew` (a Python script
+in the copy) that does what the chapter relies on: the compile task prints Kotlin's `e:` lines for a source marked
+BROKEN, and the test task reads the control file, writes TEST-<class>.xml for the --tests it was given and appends
+the reach record. workdir.py is replaced by a small stand-in with the agreed names (clone_tree, CopyMap,
+check_inputs, Workdir.kill_marked). The real Gradle run is the chapter's trial A (07 §7.4.4).
+"""
+from __future__ import annotations
+
+import io
+import os
+import shutil
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from jsonui_test_cli.verify import engine_android as ea
+from jsonui_test_cli.verify.mutate_types import CompileError, Job, JobFailed, TestRef
+
+
+# --- pure parts ---
+
+@pytest.mark.parametrize("props,expected", [
+    ("", "-Xmx2g -Djui.verify.mutate.run=a1b2c3"),
+    ("org.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8\n",
+     "-XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8 -Xmx4g -Djui.verify.mutate.run=a1b2c3"),
+    ("org.gradle.jvmargs=-Xmx2048m\nkotlin.daemon.jvmargs=-Xmx3g\n", "-Xmx3g -Djui.verify.mutate.run=a1b2c3"),
+    ("# org.gradle.jvmargs=-Xmx9g\norg.gradle.jvmargs = -Xmx1g \\\n   -XX:+UseParallelGC\n",
+     "-XX:+UseParallelGC -Xmx1g -Djui.verify.mutate.run=a1b2c3"),
+])
+def test_the_jvm_arguments(props, expected):
+    assert ea.jvm_args(props, "a1b2c3") == expected
+
+
+def test_the_common_gradle_arguments():
+    lines = []
+    g = ea.gradle_base(Path("/c/gradlew"), ["--daemon", "-Pa=b", "--no-daemon"], "-Xmx2g", warn=lines.append)
+    assert g == ["/c/gradlew", "--no-daemon", "--offline", "--no-watch-fs", "-Dorg.gradle.jvmargs=-Xmx2g",
+                 "-Pkotlin.compiler.execution.strategy=in-process", "-Pa=b"]
+    assert lines == [ea.DAEMON_IGNORED]
+    assert ea.gradle_base(Path("/c/gradlew"), [], "x", warn=lines.append) and len(lines) == 1
+    assert "--stop" not in g
+    assert ea.compile_task(":app:testDevDebugUnitTest") == ":app:compileDevDebugUnitTestKotlin"
+    assert ea.compile_task(":testDebugUnitTest") == ":compileDebugUnitTestKotlin"
+    assert ea.run_argv(["G"], ":app:testDebugUnitTest", ["p.A.onSubmit branch 3"]) == \
+        ["G", ":app:testDebugUnitTest", "--rerun", "--tests", "p.A.onSubmit branch 3"]
+
+
+def test_selectors():
+    a = TestRef(("row", "m", 1, None), "method:m", "f", (), "p.ABranchesTest", "onSubmit branch 1")
+    b = TestRef(("row", "m", 2, None), "method:m", "f", (), "p.ABranchesTest", "onSubmit branch 2")
+    assert ea.selectors([a, b], True, ["p.UnitTest", "p.ABranchesTest"]) == ["p.ABranchesTest", "p.UnitTest"]
+    assert ea.selectors([a, b, a], False, ["p.UnitTest"]) == ["p.ABranchesTest.onSubmit branch 1",
+                                                             "p.ABranchesTest.onSubmit branch 2"]
+
+
+def test_compile_errors_and_classification():
+    text = ("w: /c/A.kt:1:1 unused\n"
+            "e: file:///c/app/src/main/java/A.kt:12:7 Unresolved reference 'x'.\n"
+            "e: /c/app/src/main/java/B.kt:3:1 Type mismatch\n")
+    errs = ea.compile_errors(text, lambda real: "A.kt" if real.endswith("A.kt") else None)
+    assert [(e.path, e.line, e.col, e.msg) for e in errs] == [("A.kt", 12, 7, "Unresolved reference 'x'."),
+                                                               (None, 3, 1, "Type mismatch")]
+    assert ea.classify(True, text, True) == "timeout"
+    assert ea.classify(False, text, True) == "build_error"
+    assert ea.classify(False, "BUILD FAILED", False) == "crash"
+    assert ea.classify(False, "1 test failed", True) == "ok"
+    assert ea.last_error_line("x\n* What went wrong:\nsomething\n") == "* What went wrong:"
+
+
+def test_junits_own_time_out_is_read_from_the_failure(tmp_path):
+    p = tmp_path / "TEST-p.A.xml"
+    p.write_text('<testsuite><testcase classname="p.A" name="slow[35]"><failure message="test timed out after 100 '
+                 'milliseconds" type="org.junit.runners.model.TestTimedOutException">trace</failure></testcase>'
+                 '<testcase classname="p.A" name="bad"><failure message="expected 1">x</failure></testcase>'
+                 '</testsuite>', encoding="utf-8")
+    assert ea.timed_out_cases(p) == {("p.A", "slow")}
+    assert ea.timed_out_cases(tmp_path / "none.xml") == set()
+
+
+# --- the engine against a stand-in gradlew ---
+
+FAKE_GRADLEW = r'''#!PYTHON
+import os, sys, time
+args = sys.argv[1:]
+work = os.environ["GIT_CEILING_DIRECTORIES"]
+log = os.path.join(work, "gradlew-calls.txt")
+with open(log, "a") as f:
+    f.write("\t".join(args) + "\n")
+assert "--no-daemon" in args and "--offline" in args and "--stop" not in args
+src = os.path.join(os.getcwd(), "app", "src", "main", "java", "A.kt")
+if any(a.endswith("UnitTestKotlin") for a in args):
+    if "BROKEN" in open(src).read():
+        print("e: file://" + os.path.realpath(src) + ":3:5 Unresolved reference 'x'.")
+        sys.exit(1)
+    if "OUTSIDE" in open(src).read():
+        print("e: " + os.path.realpath(os.path.join(os.getcwd(), "app", "Other.kt")) + ":1:1 nope")
+        sys.exit(1)
+    sys.exit(0)
+control = open(os.path.join(work, "switch", "control")).read().split("\n")
+k = int(control[0] or 0)
+reach = control[1] if len(control) > 1 else ""
+tests = [args[i + 1] for i, a in enumerate(args) if a == "--tests"]
+if k == 9:
+    time.sleep(60)
+results = os.path.join(os.getcwd(), "app", "build", "test-results")
+os.makedirs(results, exist_ok=True)
+by_class = {}
+for t in tests:
+    cls, _, name = t.partition(".onSubmit") if ".onSubmit" in t else (t, "", "")
+    names = ["onSubmit" + name] if name else ["onSubmit branch 1", "onSubmit branch 2"]
+    if t == "p.UnitTest":
+        cls, names = "p.UnitTest", ["empty_is_none"]
+    by_class.setdefault(cls, []).extend(names)
+for cls, names in by_class.items():
+    cases = []
+    for n in names:
+        if reach:
+            with open(reach, "a") as f:
+                f.write(cls.rsplit(".", 1)[-1] + "#" + n + "\t-1\n")
+                if k:
+                    f.write(cls.rsplit(".", 1)[-1] + "#" + n + "\t" + str(k) + "\n")
+        body = ""
+        if k == 2 and n == "onSubmit branch 1":
+            body = '<failure message="expected true">trace</failure>'
+        if k == 3 and n == "onSubmit branch 1":
+            body = ('<failure message="test timed out after 100 milliseconds" '
+                    'type="org.junit.runners.model.TestTimedOutException">t</failure>')
+        cases.append('<testcase classname="%s" name="%s" time="0.25">%s</testcase>' % (cls, n, body))
+    with open(os.path.join(results, "TEST-%s.xml" % cls), "w") as f:
+        f.write("<testsuite>" + "".join(cases) + "</testsuite>")
+print("BUILD SUCCESSFUL")
+'''
+
+BRANCHES = """package p
+
+class ABranchesTest {
+  @Test fun `onSubmit branch 1`() {
+    assertTrue(true)
+  }
+
+  @Test fun `onSubmit branch 2`() {
+    assertTrue(true)
+  }
+}
+"""
+
+
+@dataclass
+class FakeWorkdir:
+    path: Path
+    token: str = "a1b2c3"
+    pid: int = 1
+    marker: str = "jui.verify.mutate.run=a1b2c3"
+    killed: int = 0
+
+    def kill_marked(self):
+        self.killed += 1
+
+
+class FakeCopyMap:
+    def __init__(self, src, clone, repo_root):
+        self.src, self.clone, self.repo_root = Path(src), Path(clone), Path(repo_root)
+
+    def to_copy(self, record_path):
+        a = os.path.normpath(self.repo_root / record_path)
+        rel = os.path.relpath(a, self.src)
+        return None if rel.startswith("..") else self.clone / rel
+
+
+def fake_workdir_module(changed=()):
+    return SimpleNamespace(
+        clone_tree=lambda src, dst, exclude: shutil.copytree(src, dst, symlinks=True),
+        CopyMap=FakeCopyMap,
+        check_inputs=lambda run, cm: list(changed))
+
+
+@dataclass
+class World:
+    app: Path
+    work: FakeWorkdir
+    job: Job
+    rows: list
+    renders: list = field(default_factory=list)
+
+
+def make_world(tmp_path, source="class A { fun f() = 1 }\n", gradle_args=()):
+    app = tmp_path / "app"
+    a = app / "android"
+    (a / "app" / "src" / "main" / "java").mkdir(parents=True)
+    (a / "app" / "src" / "main" / "java" / "A.kt").write_text("class A { fun f() = 1 }\n", encoding="utf-8")
+    tests = a / "app" / "src" / "test" / "java" / "p"
+    tests.mkdir(parents=True)
+    (tests / "ABranchesTest.kt").write_text(BRANCHES, encoding="utf-8")
+    (a / "gradle.properties").write_text("org.gradle.jvmargs=-Xmx1g\n", encoding="utf-8")
+    gw = a / "gradlew"
+    gw.write_text(FAKE_GRADLEW.replace("#!PYTHON", "#!" + sys.executable), encoding="utf-8")
+    gw.chmod(0o755)
+    work = tmp_path / "work"
+    work.mkdir()
+    cfg = SimpleNamespace(cwd=a, raw={"task": ":app:testDebugUnitTest", "resultsDir": "app/build/test-results",
+                                      "gradleArgs": list(gradle_args)})
+    file = "android/app/src/test/java/p/ABranchesTest.kt"
+    rows = [TestRef(("row", "onSubmit", n, None), "method:onSubmit", file, (), "p.ABranchesTest", f"onSubmit branch {n}")
+            for n in (1, 2)]
+    job = Job("register", "android", cfg, {}, {"inputs": {"files": []}}, rows=rows)
+    return World(app, FakeWorkdir(work), job, rows)
+
+
+def engine(world, render, recover=None, changed=()):
+    store = SimpleNamespace(repo_root=world.app, key="k", dir=world.app / ".store")
+    mcfg = SimpleNamespace(clone_root=None, clone_exclude=[])
+    return ea.AndroidEngine(world.app, store, world.work, mcfg, render, out=io.StringIO(), recover=recover,
+                            workdir_mod=fake_workdir_module(changed))
+
+
+SRC = "android/app/src/main/java/A.kt"
+
+
+def test_prepare_writes_the_copy_only_and_runs_with_the_control_file(tmp_path):
+    w = make_world(tmp_path)
+    before = {p: p.read_bytes() for p in w.app.rglob("*") if p.is_file()}
+    e = engine(w, lambda job, dropped: {SRC: "class A { fun f() = JuiMutant_x.pick(1, 1, 2) }\n"})
+    e.prepare([w.job])
+    clone = w.work.path / "clone"
+    assert (clone / SRC).read_text() == "class A { fun f() = JuiMutant_x.pick(1, 1, 2) }\n"
+    marked = (clone / w.rows[0].file).read_text()
+    assert 'System.setProperty("jui.mutant.row", "ABranchesTest#onSubmit branch 1");' in marked
+    calls = (w.work.path / "gradlew-calls.txt").read_text().splitlines()
+    assert calls[0].split("\t")[-1] == ":app:compileDebugUnitTestKotlin"
+    assert "-Dorg.gradle.jvmargs=-Xmx1g -Djui.verify.mutate.run=a1b2c3" in calls[0].split("\t")
+
+    base = e.run(w.job, w.rows, 0, True, 60)
+    assert base.process == "ok" and {v.status for v in base.verdicts.values()} == {"passed"}
+    assert base.raw and len(base.raw) == 2 and base.verdicts[w.rows[0]].duration_s == 0.25
+    assert base.reach[w.rows[0]].entries == {1} and base.reach[w.rows[0]].mutants == set()
+    assert "--tests\tp.ABranchesTest" in (w.work.path / "gradlew-calls.txt").read_text().splitlines()[-1]
+
+    killed = e.run(w.job, [w.rows[0]], 2, False, 60)
+    assert killed.process == "ok" and killed.verdicts[w.rows[0]].status == "failed"
+    assert killed.verdicts[w.rows[0]].message == "expected true" and killed.reach is None and killed.raw is None
+    assert "--tests\tp.ABranchesTest.onSubmit branch 1" in (w.work.path / "gradlew-calls.txt").read_text()
+
+    slow = e.run(w.job, [w.rows[0]], 3, False, 60)
+    assert slow.verdicts[w.rows[0]].status == "timeout"
+    again = e.run(w.job, [w.rows[0]], 0, False, 60)
+    assert again.verdicts[w.rows[0]].status == "passed"
+    assert {p: p.read_bytes() for p in w.app.rglob("*") if p.is_file()} == before   # the user's tree
+
+
+def test_a_run_past_its_time_is_timeout_and_the_marked_jvms_are_swept(tmp_path):
+    w = make_world(tmp_path)
+    e = engine(w, lambda job, dropped: {SRC: "class A\n"})
+    e.prepare([w.job])
+    r = e.run(w.job, [w.rows[0]], 9, False, 1)
+    assert r.process == "timeout" and r.verdicts[w.rows[0]].status == "none" and w.work.killed == 1
+    e.close()
+    e.close()
+    assert w.work.killed == 2
+
+
+def test_compile_errors_go_to_recover_and_the_sources_are_rendered_again(tmp_path):
+    w = make_world(tmp_path)
+    seen = []
+
+    def render(job, dropped):
+        return {SRC: "class A\n" if dropped else "BROKEN\n"}
+
+    def recover(errors, attempt, dropped):
+        seen.append((errors, attempt, dropped))
+        return {7}
+    e = engine(w, render, recover)
+    e.prepare([w.job])
+    ((errors, attempt, dropped),) = seen
+    assert errors == [CompileError(SRC, 3, 5, "Unresolved reference 'x'.", errors[0].real)] and attempt == 1
+    assert dropped is None and (w.work.path / "clone" / SRC).read_text() == "class A\n"
+
+
+def test_build_failures_name_their_kind(tmp_path):
+    w = make_world(tmp_path)
+    with pytest.raises(JobFailed) as e:
+        engine(w, lambda job, dropped: {SRC: "BROKEN\n"}, lambda *a: None).prepare([w.job])
+    assert (e.value.screen, e.value.code) == (None, "build-failed")
+    assert e.value.text.startswith("the switched sources could not be made to build after 0 passes: "
+                                   f"{SRC}:3: Unresolved reference")
+    w2 = make_world(tmp_path / "2")
+    with pytest.raises(JobFailed) as e:
+        engine(w2, lambda job, dropped: {SRC: "OUTSIDE\n"}).prepare([w2.job])
+    assert e.value.text.startswith("the build failed outside the switched sources: ") and "Other.kt:1: nope" in \
+        e.value.text
+    w3 = make_world(tmp_path / "3")
+    with pytest.raises(JobFailed) as e:
+        engine(w3, lambda job, dropped: {SRC: "x"}, changed=[SRC]).prepare([w3.job])
+    assert (e.value.screen, e.value.code) == ("register", "inputs-changed")
+
+
+def test_the_daemon_option_is_dropped_with_one_line(tmp_path):
+    w = make_world(tmp_path, gradle_args=["--daemon"])
+    e = engine(w, lambda job, dropped: {SRC: "class A\n"})
+    e.prepare([w.job])
+    assert e.out.getvalue() == ea.DAEMON_IGNORED + "\n"
+    assert "--daemon" not in (w.work.path / "gradlew-calls.txt").read_text().split("\t")
