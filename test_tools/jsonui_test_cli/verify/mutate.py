@@ -1273,9 +1273,9 @@ class _Run:
             d["status"] = status
             d["killedBy"] = [_killed_key(k) for k in strat.killed_by(c)] if status == "killed" else []
             mutants.append(d)
-        # 01 §5.3's order, which validate_record(strict) checks: the operator NAME breaks a tie of (line, column)
-        # (07 §5.6 ranks it instead; the record follows 01 so it can be written).
-        mutants.sort(key=lambda d: (d["path"].encode("utf-8"), d["line"], d["column"], d["operator"]))
+        # The record's order (07 §5.6, 01 §7): path bytes, (line, column), the operator NAME, id. The mutator's own
+        # order (k, D3) ranks the operator instead.
+        mutants.sort(key=record_order)
         by_key = {it.key: it for it in items}
         rows = []
         for e in run.get("expected") or []:
@@ -1380,6 +1380,11 @@ class _Run:
         self.line(pair, f"rows 0/{len(rows)} detected, unit 0/{len(units)} detected — killed 0, survived 0, "
                         "no_coverage 0, timeout 0, build_error 0, skipped_equivalent 0 — complete")
         self.line(pair, f"wrote {path.name}")
+
+
+def record_order(d: dict) -> tuple:
+    """The order of mutation.json's `mutants` (07 §5.6, 01 §7)."""
+    return (d["path"].encode("utf-8"), d["line"], d["column"], d["operator"], d["id"])
 
 
 def strat_untried_outside(strat: Strategy, selected: set) -> bool:
