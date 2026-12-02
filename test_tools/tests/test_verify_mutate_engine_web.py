@@ -126,7 +126,8 @@ def test_no_json_a_time_out_and_a_file_that_does_not_load(tmp_path, monkeypatch)
     res = w.engine.run(w.job, w.rows, 0, True, 5)
     assert res.process == "build_error"
     assert [(e.path, e.line, e.col) for e in res.errors] == [("web/src/a.ts", 1, 17)]
-    assert w.engine.run(w.job, w.rows, 0, True, 5).process == "ok"
+    res = w.engine.run(w.job, w.rows, 0, True, 5)       # a load error that names no switched source
+    assert res.process == "build_error" and [(e.path, e.real) for e in res.errors] == [(None, real_test)]
     with pytest.raises(JobFailed) as e:
         w.engine.run(w.job, w.rows, 0, True, 5)
     assert (e.value.code, e.value.text) == ("unsupported-config", ew.PROJECTS_TEXT)
@@ -152,3 +153,41 @@ def test_tool_missing(tmp_path, monkeypatch):
     with pytest.raises(JobFailed) as e:
         engine.prepare([job])
     assert (e.value.screen, e.value.code, e.value.text) == (None, "tool-missing", "node is not on PATH")
+
+
+def test_m9_one_test_reported_twice_reads_as_the_worse(tmp_path, monkeypatch):
+    real_test = os.path.realpath(tmp_path / "repo" / "web" / "tests" / "a.test.ts")
+    w = World(tmp_path, monkeypatch, [
+        (_doc([_a("branch 1: a.b", "passed"), _a("branch 1: a.b", "failed", "AssertionError: y"),
+               _a("branch 2 (x)", "passed"), _a("branch 2 (x)", "failed", "Error: Test timed out in 5000ms.")],
+              real_test), False, ""),
+    ])
+    res = w.engine.run(w.job, w.rows, 2, False, 10)
+    assert [res.verdicts[r].status for r in w.rows] == ["failed", "timeout"]
+
+
+def test_m10_the_config_clears_the_test_name_and_runs_tests_one_by_one(tmp_path, monkeypatch):
+    w = World(tmp_path, monkeypatch, [])
+    web = Path(w.work.path) / "web"
+    config = (web / "vitest.mutate.config.mjs").read_text()
+    assert f'setupFiles: [...[baseConfig.test?.setupFiles ?? []].flat(), "{web / "row.setup.mjs"}"],' in config
+    assert "sequence: { ...(baseConfig.test?.sequence ?? {}), concurrent: false }," in config
+    assert 'resolveId: { order: "pre", handler(id)' in config and 'load: { order: "pre", handler(id) {' in config
+    assert (web / "row.setup.mjs").read_text() == ew.ROW_SETUP
+    assert w.engine.unmarked_refs(w.rows) == frozenset()
+    (w.web / "tests" / "a.test.ts").write_text("describe.concurrent('s', () => {});\n", encoding="utf-8")
+    w.engine._concurrency.clear()
+    assert w.engine.unmarked_refs(w.rows) == frozenset(w.rows)
+    (w.web / "tests" / "a.test.ts").write_text("// describe.concurrent in a comment\n", encoding="utf-8")
+    w.engine._concurrency.clear()
+    assert w.engine.unmarked_refs(w.rows) == frozenset()
+
+
+def test_m12_load_errors_are_found_by_the_switched_files_real_paths(tmp_path):
+    spaced = str(tmp_path / "My App" / "src" / "a (1).ts")
+    doc = {"testResults": [{"name": "/t/x.test.ts", "status": "failed", "assertionResults": [],
+                            "message": f"Error: Transform failed\n{spaced}:3:9: ERROR: Unexpected"}]}
+    errs = ew.load_errors(doc, {spaced: "web/src/a (1).ts"})
+    assert [(e.path, e.line, e.col) for e in errs] == [("web/src/a (1).ts", 3, 9)]
+    other = ew.load_errors(doc, {"/elsewhere/b.ts": "web/src/b.ts"})
+    assert [(e.path, e.real) for e in other] == [(None, "/t/x.test.ts")]
