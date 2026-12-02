@@ -1,0 +1,7 @@
+Test Suite 'RegisterBranchesTest' started.
+Test Case '-[SignupTests.RegisterBranchesTest test_onSubmit_branch_1]' passed (0.012 seconds).
+Test Case '-[SignupTests.RegisterBranchesTest test_onSubmit_branch_3]' passed (0.008 seconds).
+Test Case '-[SignupTests.RegisterBranchesTest test_onSubmit_branch_4]' failed (0.031 seconds).
+Test Case '-[SignupTests.RegisterBranchesTest test_onSubmit_branch_5]' passed (0.010 seconds).
+Test Case '-[SignupTests.RegisterBranchesTest test_onSubmit_branch_5_also_422]' passed (0.810 seconds).
+Test Suite 'RegisterBranchesTest' failed.

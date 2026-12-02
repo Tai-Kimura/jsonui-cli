@@ -170,3 +170,26 @@ def test_gradle_and_agp_that_do_not_work_together():
     assert runners.gradle_agp_mismatch(err)
     assert not runners.gradle_agp_mismatch("jacocoCoverageOutputFile\nis not supported\n")
     assert runners.GRADLE_AGP_HINT.startswith(" — the project's Gradle and Android Gradle Plugin versions")
+
+
+# --- the fixture files of 06 §19.3 ---
+
+FIX = Path(__file__).parent / "fixtures" / "verify" / "android"
+
+
+def test_the_fixture_files(tmp_path):
+    assert (FIX / "RegisterViewModel.kt").read_text(encoding="utf-8") == KOTLIN
+    src = tmp_path / "android/app/src/main/java"
+    vm = src / "com/example/signup/viewmodels/RegisterViewModel.kt"
+    vm.parent.mkdir(parents=True)
+    vm.write_text((FIX / "RegisterViewModel.kt").read_text(encoding="utf-8"), encoding="utf-8")
+    ctx = coverage.CoverageContext(str(tmp_path.resolve()), (src.resolve(),), [vm.resolve()], True)
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "jacoco.xml").write_bytes((FIX / "jacoco.xml").read_bytes())
+    (fc,) = coverage.read_android(out, ctx).files.values()
+    assert fc.path == KT_PATH and fc.executed_lines == 12 and fc.raw == LINES
+    fq = "com.example.signup.branchtests.RegisterBranchesTest"
+    rows = runners.read_gradle_xml(FIX, [fq], 0)[fq]
+    assert [(r.reported, r.status, r.duration_ms) for r in rows][-1] == ("onSubmit branch 5 also 422", "passed", 823)
+    assert rows[2].failure == "expected:<Login> but was:<Register>"

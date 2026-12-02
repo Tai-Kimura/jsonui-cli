@@ -273,3 +273,33 @@ def test_a_boot_that_fails_or_is_interrupted_is_shut_down(monkeypatch, tmp_path,
     assert ["xcrun", "simctl", "shutdown", "U1"] in calls
     assert handlers == [signal.SIG_IGN]                 # a second Ctrl-C cannot skip the shutdown
     assert signal.getsignal(signal.SIGINT) == before   # and the handler is back afterwards
+
+
+# --- the fixture files of 06 §19.3 ---
+
+FIX = Path(__file__).parent / "fixtures" / "verify" / "ios"
+
+
+def test_the_fixture_export(tmp_path):
+    assert (FIX / "RegisterViewModel.swift").read_text(encoding="utf-8") == SWIFT
+    src = tmp_path / "ios" / "Signup" / "ViewModel"
+    src.mkdir(parents=True)
+    vm = src / "RegisterViewModel.swift"
+    vm.write_text(SWIFT, encoding="utf-8")
+    data = json.loads((FIX / "llvm-cov-export.json").read_text(encoding="utf-8").replace("$SOURCE", str(vm)))["data"][0]
+    ctx = coverage.CoverageContext(str(tmp_path.resolve()), ((tmp_path / "ios").resolve(),), [vm.resolve()], True)
+    (fc,) = coverage.ios_files(data, ctx, to_index).files.values()
+    assert fc.executed_lines == 12
+    assert sorted(map(_key, ios_arms(SW_PATH, SWIFT, fc.raw))) == sorted(map(_key, expected_arms()))
+
+
+def test_the_fixture_results(tmp_path, monkeypatch):
+    rows = runners.xcresult_results(json.loads((FIX / "xcresult-tests.json").read_text(encoding="utf-8")))
+    assert [(r.container, r.reported, r.status, r.duration_ms) for r in rows][-1] == (
+        "RegisterBranchesTest", "test_onSubmit_branch_5_also_422()", "passed", 810)
+    assert rows[2].failure == 'XCTAssertEqual failed: ("Register") is not equal to ("Login")'
+    monkeypatch.setattr(proc, "capture", lambda argv, **kw: (1, "", "no bundle"))
+    notes = []
+    logged = runners.read_xcresult(tmp_path / "none.xcresult", FIX / "xcodebuild.log", tmp_path, notes=notes)
+    assert [(r.name, r.status) for r in logged] == [(r.name, r.status) for r in rows]
+    assert notes == ["results were read from the xcodebuild log"]
