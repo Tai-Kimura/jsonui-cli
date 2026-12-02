@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import secrets
 import sys
@@ -23,7 +24,7 @@ from ..contracts_coverage import EXIT_CANNOT_START, EXIT_PASS, EXIT_UNCOVERED, E
 from . import config as vconfig
 from . import mutator as mx
 from . import proc, record
-from .mutate_types import Job, JobFailed, RunResult, TestRef, Verdict
+from .mutate_types import Job, JobFailed, RunResult, TestRef, Verdict, worst
 
 ORDER = ("web", "android", "ios")
 MAX_TOGETHER = 8
@@ -301,12 +302,13 @@ class Strategy:
     @staticmethod
     def _item_k(it: Item, res: RunResult) -> str | None:
         ks = [classify(res.verdicts.get(r)) for r in it.refs]
+        # the worst of the item's tests (failed > timeout > none > passed, 07 §7.1); only a worst of "none" reruns
         if "killed" in ks:
             return "killed"
-        if None in ks:
-            return None
         if "noverdict" in ks:
             return "noverdict"
+        if None in ks:
+            return None
         return "alive"
 
     # -- §10.3 A --
@@ -520,7 +522,28 @@ def read_state(path: Path) -> dict | None:
     if not isinstance(doc, dict) or doc.get("format") != STATE_FORMAT or doc.get("version") != STATE_VERSION \
             or doc.get("tool") != __version__:
         return None
-    return doc
+    return doc if _state_shape_ok(doc) else None
+
+
+def _state_shape_ok(doc: dict) -> bool:
+    """The state file's shape (07 §12.3); anything else is read as no state."""
+    k_values = ("alive", "killed", "noverdict")
+    if not isinstance(doc.get("units", {}), dict) or not isinstance(doc.get("tests", []), list) \
+            or not isinstance(doc.get("mutants", {}), dict):
+        return False
+    for u in (doc.get("units") or {}).values():
+        if not isinstance(u, dict) or not isinstance(u.get("unitHash"), str):
+            return False
+    for t in doc.get("tests") or []:
+        if not isinstance(t, dict) or _key_from(t.get("key")) is None:
+            return False
+        for field_ in ("tried", "settled"):
+            v = t.get(field_, {})
+            if not isinstance(v, dict) or any(not isinstance(a, str) or b not in k_values for a, b in v.items()):
+                return False
+        if t.get("killer") is not None and not isinstance(t.get("killer"), str):
+            return False
+    return all(isinstance(v, bool) or v is None for v in (doc.get("rowsDone"), doc.get("baselineUnstable")))
 
 
 def _write_state(path: Path, doc: dict) -> None:
@@ -658,6 +681,9 @@ class _Run:
             raise _CannotStart("--method needs exactly one screen (not _app)")
         if o.targets and len(screens) != 1:
             raise _CannotStart("--target needs exactly one screen or _app")
+        for flag, value in (("--budget", o.budget), ("--screen-budget", o.screen_budget)):
+            if value is not None and not (math.isfinite(value) and value >= 0):
+                raise _CannotStart(f"{flag} must be 0 or more")
         record.verify_base()
         try:
             self.store = record.locate_store(self.app_dir)
@@ -667,6 +693,11 @@ class _Run:
             self.mcfg = vconfig.load_mutate(self.app_dir, repo_root=self.store.repo_root)
         except vconfig.VerifyConfigError as e:
             raise _CannotStart(str(e.args[0])) from None
+        from . import workdir as wd
+        reason = wd.unusable_root(wd.work_root(), self.app_dir, self.mcfg.clone_root, record.verify_base())
+        if reason is not None:
+            raise _CannotStart(f"JSONUI_TEST_VERIFY_WORK_DIR {wd.work_root()} cannot be used as the work directory "
+                               f"({reason})")
         project = vconfig.project_platforms(self.app_dir)
         for p in o.platforms or []:
             if project is not None and p not in project:
@@ -763,6 +794,11 @@ class _Run:
             if self.o.dry_run:
                 self._dry_run(ready)
                 continue
+            if not self._budget_left():         # 07 §13: before the platform is prepared
+                for pair in ready:
+                    self._fail(pair, "budget", f"not started — the overall budget ({self._total_min():g} min) "
+                                               "was used up")
+                continue
             self._platform(platform, ready)
         return self._finish()
 
@@ -837,26 +873,51 @@ class _Run:
             except Exception as e:   # a spec the generator cannot bind: the pair fails
                 self._fail(pair, "build-failed", str(e))
                 continue
-            plan = mx.plan_scopes(job, repo_root=self.store.repo_root, methods=self.o.methods or None,
-                                  targets=self.o.targets or None)
+            # 07 §5.1: scopes and mutants for every unit (the ids do not depend on the selection); show the chosen
+            plan = mx.plan_scopes(job, repo_root=self.store.repo_root)
             board = mx.Board({pair.screen: plan}, {pair.screen: self._method_order(pair)})
             pm = board.pairs[pair.screen]
+            selected = self._selected()
+            shown = [m for m in pm.mutants if selected is None or set(m.units) & selected]
             rep = pair.report
             rep.state = "planned"
-            eq = sum(1 for m in pm.mutants if m.status == "skipped_equivalent")
-            files = len({m.path for m in pm.mutants})
-            self.line(pair, f"planned — {len(pm.mutants)} mutants ({eq} skipped_equivalent) in {files} file(s)")
+            eq = sum(1 for m in shown if m.status == "skipped_equivalent")
+            files = len({m.path for m in shown})
+            self.line(pair, f"planned — {len(shown)} mutants ({eq} skipped_equivalent) in {files} file(s)")
             for unit in plan.units:
-                if unit in plan.missing:
+                if unit in plan.missing and (selected is None or unit in selected):
                     self.line(pair, f"{unit}: {plan.missing[unit]}")
-            rep.plan = [{**m.as_record(), "status": "skipped_equivalent" if m.status else "pending"}
-                        for m in pm.mutants]
-            rep.mutants = {"total": len(pm.mutants), "killed": 0, "survived": 0, "no_coverage": 0, "timeout": 0,
-                           "build_error": 0, "skipped_equivalent": eq, "pending": len(pm.mutants) - eq}
+            rep.plan = sorted(({**m.as_record(), "status": "skipped_equivalent" if m.status else "pending"}
+                               for m in shown), key=record_order)
+            rep.mutants = {"total": len(shown), "killed": 0, "survived": 0, "no_coverage": 0, "timeout": 0,
+                           "build_error": 0, "skipped_equivalent": eq, "pending": len(shown) - eq}
             rep.exit = EXIT_PASS
+
+    def _selected(self) -> set | None:
+        if self.o.methods or self.o.targets:
+            return {f"method:{x}" for x in self.o.methods} | {f"helper:{x}" for x in self.o.targets}
+        return None
 
     def _method_order(self, pair: Pair) -> list[str]:
         return list(dict.fromkeys(e["method"] for e in pair.run.get("expected") or []))
+
+    def _rejected(self, pair: Pair, e) -> None:
+        """07 §2.3 record-rejected: the strict check refused the record (a tool error); no counts, no state."""
+        self._fail(pair, "record-rejected", f"the record was not written ({e.args[0]})")
+        rep = pair.report
+        rep.rows = rep.unit = rep.mutants = None
+        rep.complete = None
+
+    def _command(self, pair: Pair) -> list[str]:
+        """run.command (07 §14, 00 I6)."""
+        command = ["jsonui-test", "verify", "mutate", pair.screen, "--platform", pair.platform]
+        for m in self.o.methods:
+            command += ["--method", m]
+        for x in self.o.targets:
+            command += ["--target", x]
+        if self.o.rows_only:
+            command.append("--rows-only")
+        return command
 
     def _fail(self, pair: Pair, code: str, text: str, state: str | None = None) -> None:
         rep = pair.report
@@ -934,11 +995,15 @@ class _Run:
                 except JobFailed as e:
                     self._fail(pair, e.code, e.text)
         finally:
+            held = proc.hold_interrupts()   # 07 §7.2.2: the cleanup is not cut by a second signal
             try:
-                if engine is not None:
-                    engine.close()
+                try:
+                    if engine is not None:
+                        engine.close()
+                finally:
+                    work.close(out=sys.stderr)
             finally:
-                work.close(out=sys.stderr)
+                proc.release_interrupts(held)
 
     def _engine(self, platform, work, render, board):
         if platform == "web":
@@ -1022,13 +1087,14 @@ class _Run:
                        if t["status"] == "passed"}
         passed_units = {(u["target"], u["case"]) for u in run.get("unit") or [] if u["status"] == "passed"}
         verdicts = dict(res.verdicts)
+        left: list[Item] = []
         for it in items:
             in_run = (it.key[1:] in passed_rows) if it.key[0] == "row" else (it.key[1:] in passed_units)
             here = [verdicts.get(r) for r in it.refs]
             ok = bool(it.refs) and all(v is not None and v.status == "passed" for v in here)
             it.eligible = in_run and ok
             if in_run and not ok:
-                self.line(pair, f"{it.label} did not pass with every mutant off — left unmeasured")
+                left.append(it)
         if any((it.key[1:] in passed_rows) if it.key[0] == "row" else (it.key[1:] in passed_units) for it in items) \
                 and not any(it.eligible for it in items):
             raise JobFailed(pair.screen, "baseline-diverged",
@@ -1039,6 +1105,8 @@ class _Run:
         u_ok = sum(1 for it in items if it.eligible and it.key[0] == "unit")
         self.line(pair, f"baseline ok — {r_ok}/{len(run.get('expected') or [])} rows, "
                         f"{u_ok}/{len(run.get('unit') or [])} unit cases, {res.wall_s:.1f} s")
+        for it in left:
+            self.line(pair, f"{it.label} did not pass with every mutant off — left unmeasured")
         self._check_entries(pair, items, board, plan, dropped)
 
         # candidates
@@ -1049,9 +1117,7 @@ class _Run:
             if status is None and (k == 0 or k in dropped or m.path in dropped):
                 status = "build_error"
             cands.append(Cand(m.id, k, dict(m.units), m.operator, m.path, m.site.start, status, i))
-        selected = None
-        if self.o.methods or self.o.targets:
-            selected = {f"method:{x}" for x in self.o.methods} | {f"helper:{x}" for x in self.o.targets}
+        selected = self._selected()
         strat = Strategy(engine, job, items, cands, b, S, budget, res.wall_s, selected)
         for c in cands:
             if c.status is None and not strat.reaches(c):
@@ -1063,7 +1129,8 @@ class _Run:
         rep.carried_units = sorted(carried)
 
         strat.run_a()
-        rows_done = not strat.cut
+        # 07 §12.3: every eligible test (selected or not) killed or out of candidates
+        rows_done = all(strat.done(it) for it in items if it.eligible)
         if not self.o.rows_only and not strat.cut:
             no_keys = {it.key for it in items if strat.detected(it, False)[0] == "no"}
             strat.run_b(no_keys)
@@ -1090,12 +1157,12 @@ class _Run:
 
         doc, counts = self._record(pair, job, items, strat, closing_failed, at, duration_ms, pm, selected, carried,
                                    rows_done)
-        self._save_state(pair, items, strat, hashes, rows_done, closing_failed)
         try:
             path = record.write_record(self.store.dir, doc)
         except record.VerifyRecordError as e:
-            self._fail(pair, "build-failed", f"the record was not written ({e.args[0]})")
+            self._rejected(pair, e)
             return
+        self._save_state(pair, items, strat, hashes, rows_done, closing_failed)
         rep.state, rep.record = "written", str(path)
         rep.runs, rep.duration_ms = strat.runs, duration_ms
         rep.baseline_unstable = closing_failed
@@ -1164,10 +1231,13 @@ class _Run:
                             rec = os.path.relpath(os.path.realpath(file), repo).replace(os.sep, "/")
                             ref = TestRef(("unit", u.target, u.case), f"helper:{u.target}", rec,
                                           tuple(r.titles) if platform == "web" else (), r.container, r.name)
+                            status = {"passed": "passed", "failed": "failed"}.get(r.status, "none")
+                            v = Verdict(status, (r.duration_ms or 0) / 1000, "")
                             if ref not in refs:
                                 refs.append(ref)
-                                status = {"passed": "passed", "failed": "failed"}.get(r.status, "none")
-                                unit_verdicts[ref] = Verdict(status, (r.duration_ms or 0) / 1000, "")
+                                unit_verdicts[ref] = v
+                            else:              # the same test reported twice: the worse one (07 §7.1)
+                                unit_verdicts[ref] = worst([unit_verdicts[ref], v])
                             break
             units += refs
             unit_items.append(Item(("unit", u.target, u.case), f"helper:{u.target}", refs,
@@ -1231,18 +1301,21 @@ class _Run:
             if isinstance(old, dict) and (same_inputs or old.get("unitHash") == h):
                 carry.append(unit)
         by_key = {it.key: it for it in strat.items}
-        ids = {c.id for c in strat.cands}
+        by_id = {c.id: c for c in strat.cands}
         for t in state.get("tests") or []:
             key = _key_from(t.get("key"))
             it = by_key.get(key)
             if it is None or it.unit not in carry or not it.eligible:
                 continue
+            # 07 §12.2 rule 1: only mutants that are this test's candidates now (fixed statuses and mutants the
+            # test no longer reaches drop out, and the killer with them)
+            present = {c.id for c in strat.cand(it)}
             for mid, k in (t.get("tried") or {}).items():
-                if mid in ids and k in ("alive", "killed", "noverdict"):
+                if mid in present and k in ("alive", "killed", "noverdict"):
                     strat.K[(mid, key)] = k
                     strat.tried[key].add(mid)
             for mid, k in (t.get("settled") or {}).items():
-                if mid in ids and k in ("alive", "killed", "noverdict"):
+                if mid in present and mid in by_id and k in ("alive", "killed", "noverdict"):
                     strat.K.setdefault((mid, key), k)
             killer = t.get("killer")
             if isinstance(killer, str) and strat.K.get((killer, key)) == "killed":
@@ -1255,7 +1328,7 @@ class _Run:
         if cm is None:
             return check_inputs(run, None, Path(self.store.repo_root))
         outside = {"inputs": {"files": [f for f in (run.get("inputs") or {}).get("files") or []
-                                        if cm.to_copy(f["path"]) is None]}}
+                                        if (getattr(cm, "_copy_path", None) or cm.to_copy)(f["path"]) is None]}}
         return check_inputs(outside, None, Path(self.store.repo_root))
 
     def _record(self, pair, job, items, strat: Strategy, closing_failed, at, duration_ms, pm, selected, carried,
@@ -1307,13 +1380,7 @@ class _Run:
             incomplete.append("selection" if selected is not None else "budget")
         rep.incomplete = incomplete if not complete else []
         exit_code = pair_exit_of(rows, units, closing_failed)
-        command = ["jsonui-test", "verify", "mutate", pair.screen, "--platform", pair.platform]
-        for m in self.o.methods:
-            command += ["--method", m]
-        for t in self.o.targets:
-            command += ["--target", t]
-        if self.o.rows_only:
-            command.append("--rows-only")
+        command = self._command(pair)
         doc = {
             "format": record.FORMAT, "version": record.VERSION, "kind": "mutation",
             "screen": pair.screen, "platform": pair.platform,
@@ -1365,7 +1432,7 @@ class _Run:
                   "detected": "not_applicable" if u["status"] == "passed" else "unknown", "killer": None,
                   "mutantsTried": 0} for u in run.get("unit") or []]
         exit_code = pair_exit_of(rows, units, False)
-        command = ["jsonui-test", "verify", "mutate", pair.screen, "--platform", pair.platform]
+        command = self._command(pair)
         doc = {"format": record.FORMAT, "version": record.VERSION, "kind": "mutation", "screen": pair.screen,
                "platform": pair.platform, "tool": {"name": "jsonui-test", "version": __version__},
                "run": {"at": _utc_now(), "durationMs": 0, "command": command, "exit": exit_code},
@@ -1373,8 +1440,12 @@ class _Run:
         try:
             path = record.write_record(self.store.dir, doc)
         except record.VerifyRecordError as e:
-            self._fail(pair, "build-failed", f"the record was not written ({e.args[0]})")
+            self._rejected(pair, e)
             return
+        _write_state(state_path(self.store.dir, pair.screen, pair.platform),
+                     {"format": STATE_FORMAT, "version": STATE_VERSION, "tool": __version__,
+                      "operatorSetVersion": mx.OPERATOR_SET_VERSION, "inputsHash": run["inputs"]["hash"],
+                      "rowsDone": True, "units": {}, "tests": [], "mutants": {}, "baselineUnstable": False})
         rep.state, rep.record, rep.complete, rep.exit = "written", str(path), True, exit_code
         rep.rows, rep.unit, rep.mutants = _counts(rows), _counts(units), _mutant_counts([])
         self.line(pair, f"rows 0/{len(rows)} detected, unit 0/{len(units)} detected — killed 0, survived 0, "
@@ -1412,6 +1483,11 @@ def run_mutate(app_dir: Path, options: MutateOptions, progress=None) -> MutateRe
             runner.report.pairs = []
             runner.report.exit = EXIT_CANNOT_START
             _say_err(f"verify mutate: cannot start — {runner.report.error}")
+            return runner.report
+        except Exception as e:   # a tool error: report it rather than raise (07 §2.1)
+            runner.report.error = f"{type(e).__name__}: {e}"
+            runner.report.exit = EXIT_CANNOT_START
+            _say_err(f"verify mutate: {runner.report.error}")
             return runner.report
     except proc.Interrupted as e:
         runner.report.exit = 128 + int(e.args[0])

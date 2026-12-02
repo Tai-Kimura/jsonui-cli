@@ -336,8 +336,37 @@ class TestCLIVerifyMutate:
     def test_no_run_record_and_dry_run(self, app, capsys, tmp_path):
         code, out = self._run(["register", "--platform", "web", "--dry-run", "--json"], capsys)
         doc = json.loads(out.out)
-        assert code == 3 or code == 0
+        assert code == 0
         assert doc["pairs"][0]["state"] == "skipped" and doc["pairs"][0]["reason"] == "no-run-record"
-        assert "verify mutate: register [web] skipped — no run record (run `jsonui-test verify run register "
-        "--platform web` first)" in out.err
+        assert ("verify mutate: register [web] skipped — no run record (run `jsonui-test verify run register "
+                "--platform web` first)") in out.err
         assert not (tmp_path / "work").exists()
+
+    def _drop_web_config(self, app):
+        cfg = json.loads((app / "jui.config.json").read_text())
+        del cfg["test"]["verify"]["web"]
+        (app / "jui.config.json").write_text(json.dumps(cfg))
+
+    def test_not_configured_named_and_not_named(self, app, capsys):
+        self._drop_web_config(app)
+        code, out = self._run(["register", "--platform", "web", "--json"], capsys)
+        pair = json.loads(out.out)["pairs"][0]
+        assert code == 2 and (pair["state"], pair["reason"], pair["exit"]) == ("failed", "not-configured", 2)
+        assert "verify mutate: register [web] failed — test.verify.web is not set in jui.config.json" in out.err
+        code, out = self._run(["register", "--json"], capsys)
+        web = next(p for p in json.loads(out.out)["pairs"] if p["platform"] == "web")
+        assert (web["state"], web["reason"], web["exit"]) == ("skipped", "not-configured", 3)
+
+    def test_bad_budgets(self, app, capsys):
+        for flag in ("--budget", "--screen-budget"):
+            for value in ("-1", "nan", "inf"):
+                code, out = self._run(["register", flag, value], capsys)
+                assert code == 2 and f"verify mutate: cannot start — {flag} must be 0 or more" in out.err
+
+    def test_an_unusable_work_directory(self, app, capsys, monkeypatch):
+        monkeypatch.setenv("JSONUI_TEST_VERIFY_WORK_DIR", str(app / "work"))
+        code, out = self._run(["register", "--platform", "web"], capsys)
+        assert code == 2
+        assert (f"verify mutate: cannot start — JSONUI_TEST_VERIFY_WORK_DIR {app / 'work'} cannot be used as the "
+                "work directory (inside the app or cloneRoot)") in out.err
+        assert not (app / "work").exists()
