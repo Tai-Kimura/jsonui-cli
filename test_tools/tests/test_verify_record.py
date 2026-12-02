@@ -368,6 +368,139 @@ def test_endpoint_path_with_other_line_breaks_is_valid(good):
         assert vr.validate_record(doc, file_name=name) is None, (where, repr(good))
 
 
+# --- 01 §8.1 steps 2 and 3, §3.3 limits (design 1b12ec9) -----------------------
+
+def _min_run_text() -> str:
+    return (SAMPLES / "valid/min.web.run.json").read_text("utf-8")
+
+
+def _read_text(tmp_path: Path, text: str, name: str = "min.web.run.json"):
+    folder = tmp_path / f"case{len(list(tmp_path.iterdir()))}"
+    folder.mkdir()
+    path = folder / name
+    path.write_bytes(text.encode("utf-8"))
+    return vr.read_record(path)
+
+
+def test_number_word_over_64_characters_is_not_json(tmp_path):
+    text = _min_run_text()
+    assert '"durationMs": 10,' in text
+    with_unknown = lambda value: text.replace('"format": "jsonui-verify-record",',  # noqa: E731
+                                              f'"format": "jsonui-verify-record", "x": {value},', 1)
+    # 64 characters still read (here under an unknown key, so the record stays good).
+    for word in ("1" * 64, "-" + "1" * 63, "1." + "0" * 62, "1e" + "0" * 62, "-1.5E+" + "0" * 58):
+        assert len(word) == 64
+        assert _read_text(tmp_path, with_unknown(word))[1] is None, word
+    # 65 characters: not-json, in a known place and under an unknown key alike,
+    # integers, fractions and exponent-only words alike.
+    for word in ("1" * 65, "-" + "1" * 64, "1." + "0" * 63, "1e" + "0" * 63, "-1.5E+" + "0" * 59, "1" * 5000):
+        assert _read_text(tmp_path, with_unknown(word)) == (None, "not-json"), word[:20]
+    assert _read_text(tmp_path, text.replace('"durationMs": 10,', f'"durationMs": {"1" * 65},')) == \
+        (None, "not-json")
+
+
+def test_a_fifo_or_a_directory_is_unreadable_and_not_opened(tmp_path):
+    fifo = tmp_path / "f" / "min.web.run.json"
+    fifo.parent.mkdir()
+    os.mkfifo(fifo)
+    # Opening a FIFO with no writer would block this test forever: the check comes first.
+    assert vr.read_record(fifo) == (None, "unreadable")
+    folder = tmp_path / "d" / "min.web.run.json"
+    folder.mkdir(parents=True)
+    assert vr.read_record(folder) == (None, "unreadable")
+    link = tmp_path / "l" / "min.web.run.json"
+    link.parent.mkdir()
+    link.symlink_to(SAMPLES / "valid/min.web.run.json")
+    assert vr.read_record(link)[1] is None  # a link is judged by what it points at
+
+
+def test_test_name_limits():
+    # 4,096 characters at most (web: the title), checked before the pattern.
+    name = "onSubmit branch 1 also 500"
+    longest = "a" * (4096 - len(name) + len("onSubmit")) + name[len("onSubmit"):]
+    assert len(longest) == 4096
+    assert vr.parse_test_name("android", longest) is not None
+    assert vr.parse_test_name("android", "a" + longest) is None
+    ios = "test_" + "a" * (4096 - len("test__branch_1()")) + "_branch_1()"
+    assert len(ios) == 4096 and vr.parse_test_name("ios", ios) is not None
+    assert vr.parse_test_name("ios", "test_a" + ios[5:]) is None
+    title = "branch 1: " + "x" * (4096 - len("branch 1: "))
+    assert vr.parse_web_title(title) is not None
+    assert vr.parse_web_title(title + "x") is None
+    # Many "[control: " in a long title: refused at once by length, not by a slow match.
+    slow = "branch 1: " + " [control: x" * 400
+    assert len(slow) > 4096
+    started = time.monotonic()
+    assert vr.parse_web_title(slow) is None
+    assert time.monotonic() - started < 0.5
+    # Branch numbers above 2**53 - 1 are not branch test names.
+    top, over = "9007199254740991", "9007199254740992"
+    assert vr.parse_test_name("android", f"onSubmit branch {top}")[1] == 9007199254740991
+    assert vr.parse_test_name("android", f"onSubmit branch {over}") is None
+    assert vr.parse_test_name("ios", f"test_onSubmit_branch_{over}()") is None
+    assert vr.parse_test_name("ios", f"test_onSubmit_branch_{top}")[1] == 9007199254740991
+    assert vr.parse_web_title(f"branch {over}: data.x=1") is None
+    assert vr.parse_web_title(f"branch {top}: data.x=1")[0] == 9007199254740991
+    assert vr.parse_test_name("android", "onSubmit branch " + "9" * 40) is None
+
+
+# --- confirmations (01 §8.1, design 1b12ec9) ----------------------------------
+
+def test_keys_and_names_compare_by_code_points(tmp_path):
+    nfc, nfd = "\u00e9", "e\u0301"
+    # Two keys that differ only in normalisation are two keys, not a duplicate.
+    text = _min_run_text().replace('"format": "jsonui-verify-record",',
+                                   f'"format": "jsonui-verify-record", "{nfc}": 1, "{nfd}": 2,', 1)
+    assert _read_text(tmp_path, text)[1] is None
+    # The file-name screen and the record's screen: NFC against NFD is a different name.
+    doc = json.loads(_min_run_text())
+    doc["screen"] = nfd
+    assert vr.validate_record(doc, file_name=f"{nfc}.web.run.json") == "name"
+    assert vr.validate_record(doc, file_name=f"{nfd}.web.run.json") is None
+    # Input paths that differ only in normalisation are not duplicates.
+    files = [{"path": nfc, "role": "spec", "sha256": "0" * 64}, {"path": nfd, "role": "spec", "sha256": "0" * 64}]
+    doc = json.loads(_min_run_text())
+    doc["inputs"] = {"hash": vr.combined_hash(files), "files": files}
+    doc["scope"]["real"] = []
+    assert vr.validate_record(doc, file_name="min.web.run.json") is None
+
+
+def test_paths_split_on_slash_by_code_point():
+    # A combining mark right after "/" does not hide the segment boundary.
+    assert vr.is_valid_record_path("a/\u0301b")
+    assert not vr.is_valid_record_path("a/./\u0301b")
+    assert not vr.is_valid_record_path("a//\u0301")
+    assert not vr.is_valid_record_path("a/\u0301/../b")
+    assert vr.is_valid_record_path(".\u0301/a")      # ".\u0301" is a name, not "."
+    for path in ("a/\u0301b", "a/./\u0301b", "a//\u0301", ".\u0301/a"):
+        assert vr.pattern_matches("repoPath", path) is vr.is_valid_record_path(path), repr(path)
+
+
+def test_duplicate_key_places(tmp_path):
+    assert _read_text(tmp_path, '{"a": 1, "a": 2}') == (None, "shape:$")
+    assert _read_text(tmp_path, '[{"a": 1, "a": 2}]') == (None, "shape:[0]")
+    assert _read_text(tmp_path, '[{"k": {"a": 1, "a": 2}}]') == (None, "shape:[0].k")
+    assert _read_text(tmp_path, '[1, [{"a": 1, "a": 2}]]') == (None, "shape:[1][0]")
+    assert _read_text(tmp_path, '{"x": [{"y": {"a": 1, "a": 2}}]}') == (None, "shape:x[0].y")
+
+
+def test_run_at_leap_rule_for_every_year():
+    for year in range(0, 10000):
+        leap = year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)
+        assert vr._valid_utc_second(f"{year:04d}-02-29T00:00:00Z") is leap, year
+        assert vr._valid_utc_second(f"{year:04d}-02-28T23:59:59Z")
+        assert not vr._valid_utc_second(f"{year:04d}-02-30T00:00:00Z")
+    doc = json.loads(_min_run_text())
+    for at, ok in (("0000-02-29T00:00:00Z", True), ("1500-02-29T00:00:00Z", False),
+                   ("1600-02-29T00:00:00Z", True), ("1900-02-29T00:00:00Z", False),
+                   ("2000-02-29T00:00:00Z", True), ("9999-12-31T23:59:59Z", True),
+                   ("2026-12-02T24:00:00Z", False), ("2026-12-02T00:60:00Z", False),
+                   ("2026-12-02T00:00:60Z", False), ("2026-00-02T00:00:00Z", False),
+                   ("2026-04-31T00:00:00Z", False)):
+        doc["run"]["at"] = at
+        assert (vr.validate_record(doc, file_name="min.web.run.json") is None) is ok, at
+
+
 def test_locate_store_app_not_under_the_root(tmp_path, monkeypatch):
     app = tmp_path / "app"
     app.mkdir()
