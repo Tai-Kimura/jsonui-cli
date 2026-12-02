@@ -234,3 +234,78 @@ def test_recover_step1_follows_the_identifier_of_a_lost_smart_cast():
     got = board.recover([CompileError(path, 4, col, "only safe calls", "/x")], 1, set())
     conds = {k for k, s in board.by_k.items() if s.operator in M.CONDITION_OPERATORS}
     assert got == conds and conds
+
+
+# --- review fixes (07 §5.2, §5.3.2, §5.7) ---
+
+def test_b1_a_ternary_whose_condition_goes_on_from_the_line_before_is_no_site():
+    body = ('    const t = this.data.a.length > 0 &&\n      this.data.b === "weak" ? "danger" : "ok";\n'
+            '    this.data.t = t;')
+    source, mutants = F.small("web", body)
+    assert [op for _l, op, _e in F.described(source, mutants)] == ["field_drop"]
+    lead = '    const u = this.data.a\n      ? "x" : "y";\n    this.data.u = u;'
+    source, mutants = F.small("web", lead)
+    assert [op for _l, op, _e in F.described(source, mutants)] == ["field_drop"]
+    # on one line it is a site
+    source, mutants = F.small("web", '    const t = this.data.b === "weak" ? "danger" : "ok";\n    this.data.t = t;')
+    assert [op for _l, op, _e in F.described(source, mutants)] == ["cond_negate", "field_drop"]
+
+
+def test_b1_a_swift_closure_parameter_ends_the_ternary_condition():
+    source, mutants = F.small("ios", "        let f = items.map { x in x > 1 ? 1 : 2 }\n        data.f = f")
+    cn = [m for m in mutants if m.operator == "cond_negate"]
+    assert [m.site.before for m in cn] == ["x > 1 ? 1 : 2"]
+
+
+@pytest.mark.parametrize("platform,body,expected", [
+    ("web", "    switch (this.data.k) {\n      case 1:\n        this.go();\n        break;\n"
+            "      default:\n        this.stop();\n    }",
+     [("this.go();", "call_drop"), ("this.stop();", "call_drop")]),
+    ("ios", "        switch data.k {\n        case 1:\n            go()\n        default:\n            stop()\n        }",
+     [("go()", "call_drop"), ("stop()", "call_drop")]),
+    ("android", "        items.forEach { item ->\n            go(item)\n        }\n"
+                "        result.onSuccess { user: User ->\n            data.name = user.name\n        }",
+     [("go(item)", "call_drop"), ("data.name = user.name", "field_drop")]),
+])
+def test_m2_statements_after_a_case_label_or_a_lambda_header_are_sites(platform, body, expected):
+    source, mutants = F.small(platform, body)
+    assert [(line, op) for line, op, _e in F.described(source, mutants)] == expected
+
+
+def test_m3_a_line_with_two_statements_gets_no_statement_operator():
+    source, mutants = F.small("web", "    this.data.a = true; const y = 2;\n    if (this.data.b) { this.go(); this.stop(); }")
+    ops = [(line, op) for line, op, _e in F.described(source, mutants)]
+    assert ("this.data.a = true; const y = 2;", "field_drop") not in ops
+    assert all(op != "literal" for _l, op in ops)
+    assert ("if (this.data.b) { this.go(); this.stop(); }", "cond_negate") in ops
+    source, mutants = F.small("android", "        data = data.copy(a = true); val y = 2")
+    assert F.described(source, mutants) == []
+
+
+def test_m1_an_arrow_inside_a_parameter_type_is_not_a_return_type():
+    members = "    func apply(_ f: (Int) -> Int) {\n        go()\n    }\n"
+    source, mutants = F.small("ios", "        apply { $0 }", members)
+    from jsonui_test_cli.verify import mutator as MM
+    plan = MM.plan_scopes(F.job("ios", {"metadata": {"name": "X"}, "branchContracts": {"methods": {"run": {}}}},
+                                [F.SMALL["ios"][0]]), sources={F.SMALL["ios"][0]: source})
+    sf = plan.files[F.SMALL["ios"][0]]
+    f = next(f for f in sf.functions if f.name == "apply")
+    assert not MM._returns_value(f, sf)
+
+
+def test_m3_render_plain_keeps_the_line_breaks_of_a_range_over_lines():
+    body = '    this.data.msg =\n      "gone";'
+    source, mutants = F.small("web", body)
+    fd = next(m for m in mutants if m.operator == "field_drop")
+    out = M.render_plain(source, fd.site)
+    assert out.count("\n") == source.count("\n")
+
+
+# --- t2: every field of every fixture mutant (position, end, id, owner, before, after) ---
+
+@pytest.mark.parametrize("platform,name", [("web", "typescript"), ("android", "kotlin"), ("ios", "swift")])
+def test_every_fixture_mutant_as_recorded(platform, name):
+    import json
+    expected = json.loads((F.SOURCES.parent / "expected" / f"{name}.json").read_text(encoding="utf-8"))
+    _plan, _sites, mutants = F.mutate(platform)
+    assert [{**m.as_record(), "status": m.status or "pending"} for m in mutants] == expected

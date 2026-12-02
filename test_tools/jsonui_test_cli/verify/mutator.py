@@ -117,9 +117,14 @@ def _excluded_function(f: FunctionExtent, sf: "SourceFile") -> bool:
 
 
 def _returns_value(f: FunctionExtent, sf: "SourceFile") -> bool:
+    """A `->` after the parameter list's closing ")" (one inside a parameter's type does not count)."""
     head = sf.code[f.decl_start:f.body_open]
-    name_at = head.find(f.name)
-    return "->" in head[max(0, name_at):]
+    name_at = max(0, head.find(f.name))
+    paren = head.find("(", name_at)
+    if paren < 0:
+        return "->" in head[name_at:]
+    close = matching(head, paren)
+    return close >= 0 and "->" in head[close + 1:]
 
 
 def _entry_ok(f: FunctionExtent, sf: "SourceFile") -> bool:
@@ -286,6 +291,7 @@ class Statement:
     start: int        # first character
     end: int          # exclusive; no trailing ";" and no trailing comment
     semi_end: int     # end, or past the ";" right after it
+    multi: bool = False   # another statement follows on the same line (a depth-0 ";" with code after it, §5.2)
 
 
 @dataclass
@@ -541,11 +547,30 @@ def _starts_lead(sf: SourceFile, p: int) -> bool:
     return rest.startswith(_LEAD)
 
 
+_LAMBDA_HEAD = re.compile(r"^[\w\s,:<>?.()]*->$")
+
+
 def _ends_trail(sf: SourceFile, j: int, line_start: int) -> bool:
+    """The code line ending at j ends with a continuation symbol (§5.2), unless it is a `case` / `default` label
+    or a Kotlin lambda's parameter line (`items.forEach { item ->`): those lines start no continuation."""
     if sf.flags[j]:
         return False
     text = sf.code[line_start:j + 1].rstrip()
-    return text.endswith(_TRAIL)
+    if not text.endswith(_TRAIL):
+        return False
+    stripped = text.strip()
+    if sf.language in ("ts", "swift") and stripped.endswith(":") and re.match(r"(?:case|default)\b", stripped):
+        return False
+    if sf.language == "kotlin" and stripped.endswith("->"):
+        opens = []
+        for i, ch in enumerate(text):
+            if ch == "{":
+                opens.append(i)
+            elif ch == "}" and opens:
+                opens.pop()
+        if opens and _LAMBDA_HEAD.match(text[opens[-1] + 1:].strip()):
+            return False
+    return True
 
 
 def _statements(sf: SourceFile) -> list[Statement]:
@@ -584,9 +609,26 @@ def _statements(sf: SourceFile) -> list[Statement]:
                 else:
                     end = last + 1
                 if end > p:
-                    out.append(Statement(p, end, semi_end))
+                    out.append(Statement(p, end, semi_end, _more_on_line(sf, p, end)))
         prev_last, prev_line_start = _last_solid(sf, ls, le), ls
     return out
+
+
+def _more_on_line(sf: SourceFile, a: int, b: int) -> bool:
+    """A depth-0 ";" in code[a:b] with more code after it on the same line."""
+    code = sf.code
+    depth = 0
+    for i in range(a, b):
+        ch = code[i]
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+        elif ch == ";" and depth == 0:
+            e = _line_end(code, i)
+            if _first_solid(sf, i + 1, min(e, b)) >= 0:
+                return True
+    return False
 
 
 def _statement_end(sf: SourceFile, p: int) -> int | None:
@@ -741,6 +783,8 @@ class _Finder:
             if self.text(st.start, st.end).startswith(_LOG_PREFIXES):
                 self.excluded.append((st.start, st.semi_end))
         stmts = [st for st in stmts if self.in_area(st.start)]
+        self.multi_lines = {ln for st in stmts if st.multi
+                            for ln in range(sf.line_of(st.start), sf.line_of(max(st.start, st.end - 1)) + 1)}
         self._ternaries()
         self._conditions()
         for st in stmts:
@@ -1094,12 +1138,12 @@ class _Finder:
             p = _first_solid(sf, b_span[1], len(code))
             if p >= 0 and code[p] not in ";),]}" and sf.line_of(p) == sf.line_of(b_span[1]):
                 continue
-            t_start = self._ternary_head(q)
-            if t_start is None:
-                continue
+            t_start, at_line_head = self._ternary_head(q)
             ts, te = self.trim(t_start, q)
             if ts >= te:
-                continue
+                continue                  # T empty: "?" is the line's first code
+            if at_line_head and self._continues_previous(ts):
+                continue                  # §5.3.2: the condition goes on from the line before
             if sf.language == "swift" and re.search(r"\b(?:await|try)\b", code[ts:te]):
                 continue
             if re.search(r" \? ", code[ts:te]):
@@ -1128,8 +1172,10 @@ class _Finder:
                 return (i, m.end())
         return None
 
-    def _ternary_head(self, q: int) -> int | None:
+    def _ternary_head(self, q: int) -> tuple[int, bool]:
+        """Where T starts (§5.3.2) and whether that is the head of a line."""
         code = self.sf.code
+        swift = self.sf.language == "swift"
         depth = 0
         i = q
         while i > 0:
@@ -1138,19 +1184,36 @@ class _Finder:
                 depth += 1
             elif ch in "([{":
                 if depth == 0:
-                    return i
+                    return i, False
                 depth -= 1
             elif depth == 0:
-                if ch in ",;:\n":
-                    return i
+                if ch == "\n":
+                    return i, True
+                if ch in ",;:":
+                    return i, False
                 if ch == "=" and code[i - 2:i] != "==" and code[i:i + 1] != "=" and code[i - 2:i - 1] not in "!<>=":
-                    return i
+                    return i, False
                 if code[i - 2:i] == "=>":
-                    return i
+                    return i, False
                 if code[max(0, i - 6):i] == "return" and (i - 6 == 0 or not code[i - 7].isalnum()):
-                    return i
+                    return i, False
+                if swift and code[max(0, i - 4):i] == " in " and i >= 4:
+                    return i, False       # a closure's parameters end at the word `in`
             i -= 1
-        return 0
+        return 0, True
+
+    def _continues_previous(self, p: int) -> bool:
+        """The code line holding p goes on from the line before (§5.2's continuation rules)."""
+        sf = self.sf
+        line = sf.line_of(p)
+        if _starts_lead(sf, p):
+            return True
+        for ln in range(line - 1, 0, -1):
+            ls = sf.line_starts[ln - 1]
+            last = _last_solid(sf, ls, _line_end(sf.source, ls))
+            if last >= 0:
+                return _ends_trail(sf, last, ls)
+        return False
 
     # -- statements (§5.3.5, §5.3.7, §5.3.8) --
 
@@ -1160,6 +1223,8 @@ class _Finder:
         text = code[st.start:st.end]
         if any(a <= st.start < b for a, b in self.excluded):
             return
+        if st.multi:
+            return              # §5.2: no statement-unit operator on a line holding two statements
         if sf.language == "ts":
             m = re.match(r"this\.updateData\(\s*\{", text)
             if m:
@@ -1361,7 +1426,7 @@ class _Finder:
             return
         code = sf.code
         for m in re.finditer(r"(?<![\w.])(it|[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\.copy\(", code):
-            if not self.in_area(m.start()):
+            if not self.in_area(m.start()) or sf.line_of(m.start()) in self.multi_lines:
                 continue
             paren = m.end() - 1
             close = matching(code, paren)
@@ -1382,7 +1447,7 @@ class _Finder:
     def _returns(self) -> None:
         sf = self.sf
         for m in re.finditer(r"\breturn\s+(true|false)\b(?=\s*(?:;|\}|\n|$))", sf.code):
-            if self.in_area(m.start(1)):
+            if self.in_area(m.start(1)) and sf.line_of(m.start(1)) not in self.multi_lines:
                 self._bool_literal(m.start(1), m.end(1))
 
     def _swift_patterns(self) -> None:
@@ -1723,10 +1788,13 @@ def render_plain(source: str, site: Site) -> str:
     """The source with only this site replaced by its after (§5.7, last paragraph): a dropped element takes the
     comma after it, a dropped statement the ";" right after it; line breaks stay."""
     if site.shape in ("elem_ts", "elem_kt") and site.operator == "field_drop":
-        return source[:site.start] + source[max(site.end, site.elem_end):]
-    if site.shape == "stmt":
-        return source[:site.start] + site.after + source[site.semi_end:]
-    return source[:site.start] + site.after + source[site.end:]
+        end = max(site.end, site.elem_end)
+    elif site.shape == "stmt":
+        end = site.semi_end
+    else:
+        end = site.end
+    breaks = source.count("\n", site.start, end) - site.after.count("\n")
+    return source[:site.start] + site.after + "\n" * max(0, breaks) + source[end:]
 
 
 # --- one prepare: the sites of every pair, the numbers, the render and the recovery (§6.1, §7.6) ---
