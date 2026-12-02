@@ -331,7 +331,7 @@ def test_verify_starts_processes_only_in_proc():
     spec.loader.exec_module(census)
 
     folder = repo / "test_tools/jsonui_test_cli/verify"
-    files = sorted(folder.glob("*.py"))
+    files = sorted(folder.rglob("*.py"))
     assert folder / "proc.py" in files and folder / "record.py" in files
     sites = []
     for path in files:
