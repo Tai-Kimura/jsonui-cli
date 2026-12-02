@@ -224,3 +224,36 @@ def test_a_when_entry_and_its_line_arm(entry, total, unexecuted, shown):
     assert e["armsUnexecuted"] <= e["armsTotal"]
     assert [(b["kind"], b["precision"], (b["suppressed"] or {}).get("rule")) for b in branches] == shown
     assert notes == []
+
+
+# --- the recheck: one file name in two packages is told apart by the report's package (06 §8.2 step 3) ---
+
+def test_a_file_name_in_two_packages_goes_to_the_reports_package(tmp_path):
+    src = tmp_path / "android/app/src/main/java"
+    for pkg in ("a", "b"):
+        f = src / "com/example" / pkg / "RegisterViewModel.kt"
+        f.parent.mkdir(parents=True)
+        f.write_text(f"package com.example.{pkg}\n\nclass RegisterViewModel {{\n    fun f() = {pkg!r}\n}}\n",
+                     encoding="utf-8")
+    ctx = coverage.CoverageContext(str(tmp_path.resolve()), (src.resolve(),), [], True)
+    out = tmp_path / "out"
+    out.mkdir()
+
+    def report(package: str) -> str:
+        return ('<report name="r"><package name="%s"><sourcefile name="RegisterViewModel.kt">'
+                '<line nr="4" mi="0" ci="3" mb="0" cb="0"/></sourcefile></package></report>' % package)
+
+    (out / "jacoco.xml").write_text(report("com/example/b"), encoding="utf-8")
+    got = coverage.read_android(out, ctx)
+    assert [fc.path for fc in got.files.values()] == ["android/app/src/main/java/com/example/b/RegisterViewModel.kt"]
+    assert got.files[next(iter(got.files))].raw == {4: (0, 3, 0, 0)} and not getattr(got, "notes", [])
+
+    # a package that holds neither: not resolved (and counted), the report's other files still are
+    other = src / "com/example/b/Other.kt"
+    other.write_text("package com.example.b\n\nclass Other {\n    fun g() = 1\n}\n", encoding="utf-8")
+    (out / "jacoco.xml").write_text(report("com/example/c").replace(
+        "</report>", '<package name="com/example/b"><sourcefile name="Other.kt"><line nr="4" mi="0" ci="1" mb="0" '
+                     'cb="0"/></sourcefile></package></report>'), encoding="utf-8")
+    got = coverage.read_android(out, ctx)
+    assert [fc.path for fc in got.files.values()] == ["android/app/src/main/java/com/example/b/Other.kt"]
+    assert got.notes == ["jacoco: 1 source file(s) could not be resolved"]

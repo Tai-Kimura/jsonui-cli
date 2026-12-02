@@ -185,3 +185,68 @@ def test_an_interrupt_inside_new_run_dir_leaves_no_directory(app, base, monkeypa
     summary = _verify(app)
     assert fired and summary.exit == 130
     assert _left(base) == []
+
+
+# --- the recheck's N4: a command of one pair that cannot be started is that pair's cannot_start ---
+
+def test_a_pair_whose_command_cannot_start(app, base):
+    def nope(job):
+        raise runners.PairCannotStart("cannot start ./gradlew: Permission denied")
+
+    runners.RUNNERS["web"].on_execute = nope
+    summary = _verify(app)
+    (plat,) = summary.platforms
+    (pair,) = plat.screens
+    assert (pair.verdict, pair.notes) == ("cannot_start", ["cannot start ./gradlew: Permission denied"])
+    assert _left(base) == []
+
+
+@pytest.mark.parametrize("cls", ["AndroidRunner", "IosRunner"])
+def test_native_execute_makes_a_tool_that_cannot_start_the_pairs(monkeypatch, cls):
+    runner = getattr(runners, cls)()
+
+    def boom(job):
+        raise runners.PlatformCannotStart("cannot start xcrun: No such file or directory")
+
+    monkeypatch.setattr(runner, "_execute", boom)
+    with pytest.raises(runners.PairCannotStart) as e:
+        runner.execute(object())
+    assert e.value.args[0] == "cannot start xcrun: No such file or directory"
+
+
+# --- the recheck's N3: the simulator's shutdown holds SIGINT, SIGTERM and SIGHUP, and releases them ---
+
+@pytest.mark.parametrize("fails", [None, OSError("no xcrun"), RuntimeError("x")])
+def test_the_shutdown_holds_the_three_signals(monkeypatch, fails):
+    seen = {}
+
+    def capture(argv, **kw):
+        seen["argv"] = argv
+        seen["blocked"] = signal.pthread_sigmask(signal.SIG_BLOCK, [])
+        if fails is not None:
+            raise fails
+        return 0, "", ""
+
+    monkeypatch.setattr(runners, "_capture", capture)
+    before = signal.pthread_sigmask(signal.SIG_BLOCK, [])
+    runners._shutdown_uninterrupted("U1")
+    assert seen["argv"] == ["xcrun", "simctl", "shutdown", "U1"]
+    assert {signal.SIGINT, signal.SIGTERM, signal.SIGHUP} <= set(seen["blocked"])
+    assert signal.pthread_sigmask(signal.SIG_BLOCK, []) == before
+    assert signal.getsignal(signal.SIGINT) is not signal.SIG_IGN
+
+
+def test_a_signal_during_the_shutdown_is_not_lost(monkeypatch):
+    got = []
+    previous = signal.signal(signal.SIGHUP, lambda *a: got.append("hup"))
+    try:
+        def capture(argv, **kw):
+            os.kill(os.getpid(), signal.SIGHUP)   # comes while held: pending, the shutdown goes on
+            got.append("shutdown done")
+            return 0, "", ""
+
+        monkeypatch.setattr(runners, "_capture", capture)
+        runners._shutdown_uninterrupted("U1")
+        assert got == ["shutdown done", "hup"]
+    finally:
+        signal.signal(signal.SIGHUP, previous)

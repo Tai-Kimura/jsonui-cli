@@ -1,6 +1,7 @@
 """`test.verify` in jui.config.json: the strict reader and the lenient one (06 §3)."""
 from __future__ import annotations
 
+import getpass
 import json
 from pathlib import Path
 
@@ -114,7 +115,7 @@ def test_android_task_shape(tmp_path):
     assert msg.startswith("test.verify.android.task: ")
 
 
-@pytest.mark.parametrize("value", ["pkgs", "./pkgs", "../pkgs", "~user/pkgs"])
+@pytest.mark.parametrize("value", ["pkgs", "./pkgs", "../pkgs", "~jsonui-no-such-user/pkgs"])
 def test_ios_packages_dir_must_be_absolute_or_from_home(tmp_path, value):
     """A relative value would put xcodebuild's package copies inside the project (06 §3.1)."""
     ios = {"scheme": "S", "testTarget": "T", "module": "M", "destination": {"name": "n"}, "clonedPackagesDir": value}
@@ -122,7 +123,7 @@ def test_ios_packages_dir_must_be_absolute_or_from_home(tmp_path, value):
         "test.verify.ios.clonedPackagesDir: expected an absolute path or a path starting with ~")
 
 
-@pytest.mark.parametrize("value", ["~/Library/Caches/pkgs", "/tmp/pkgs"])
+@pytest.mark.parametrize("value", ["~/Library/Caches/pkgs", "/tmp/pkgs", f"~{getpass.getuser()}/pkgs"])
 def test_ios_packages_dir_accepted(tmp_path, value):
     ios = {"scheme": "S", "testTarget": "T", "module": "M", "destination": {"name": "n"}, "clonedPackagesDir": value}
     app = _app(tmp_path, {"ios": ios}, extra={"platforms": {"ios": {"root": "."}}})
