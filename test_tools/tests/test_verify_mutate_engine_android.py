@@ -21,6 +21,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests import _verify_mutate_safety as _safety
 from jsonui_test_cli.verify import engine_android as ea
 from jsonui_test_cli.verify.mutate_types import CompileError, Job, JobFailed, TestRef
 
@@ -174,7 +175,7 @@ class FakeWorkdir:
     signals anything by name or marker."""
     path: Path
     token: str = field(default_factory=lambda: secrets.token_hex(3))
-    pid: int = 1
+    pid: int = field(default_factory=lambda: _safety.FAKE + secrets.randbelow(100_000))   # above macOS's pid range
     killed: int = 0
 
     @property
@@ -183,25 +184,16 @@ class FakeWorkdir:
 
     @property
     def simulator_name(self) -> str:
-        return f"jsonui-verify-mutate-test-{self.token}"
+        return f"jsonui-verify-mutate-{self.pid}-{self.token}"
 
     def kill_marked(self):
         self.killed += 1
 
     def delete_simulator(self, udid):
-        """workdir.Workdir.delete_simulator's stand-in: only ever the stand-in xcrun (the test's PATH), by the checked
-        UDID or, without one, by this run's name."""
-        from jsonui_test_cli.verify import proc
-        if udid is None:
-            code, out, _ = proc.capture(["xcrun", "simctl", "list", "devices", "-j"])
-            listed = json.loads(out or "{}") if code == 0 else {}
-            udid = next((d["udid"] for g in (listed.get("devices") or {}).values() for d in g
-                         if d.get("name") == self.simulator_name), None)
-        if udid is None or not re.fullmatch(r"[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}", udid):
-            return False
-        proc.capture(["xcrun", "simctl", "shutdown", udid])
-        proc.capture(["xcrun", "simctl", "delete", udid])
-        return True
+        """workdir.Workdir.delete_simulator's path: the real delete_simulator_guarded (its UDID form and name checks),
+        whose device list and deletion are the safety net's (tests/_verify_mutate_safety.py)."""
+        from jsonui_test_cli.verify import workdir as wd
+        return wd.delete_simulator_guarded(udid, self.simulator_name)
 
 
 class FakeCopyMap:
@@ -211,7 +203,7 @@ class FakeCopyMap:
     def to_copy(self, record_path):
         a = os.path.normpath(self.repo_root / record_path)
         rel = os.path.relpath(a, self.src)
-        return None if rel.startswith("..") else self.clone / rel
+        return None if rel == os.pardir or rel.startswith(os.pardir + os.sep) else self.clone / rel
 
 
 def fake_workdir_module(changed=()):
@@ -523,3 +515,42 @@ def test_a_shared_file_out_of_the_copy_fails_every_pair_that_rendered_it(tmp_pat
     with pytest.raises(JobFailed) as e:
         engine(w, lambda job, dropped: {SRC: "class A\n"}).prepare([w.job, other])
     assert e.value.code == "unsupported-config" and e.value.screens == ("register", "login")
+
+
+def test_a_shared_test_file_out_of_the_copy_fails_every_pair_that_uses_it(tmp_path):
+    """The designer's e-1: two pairs use one test file; the failure names both, in one preparation."""
+    w = make_world(tmp_path)
+    outside = tmp_path / "shared" / "ABranchesTest.kt"
+    outside.parent.mkdir()
+    outside.write_text(BRANCHES, encoding="utf-8")
+    f = w.app / w.rows[0].file
+    f.unlink()
+    f.symlink_to(outside)
+    other = Job("login", "android", w.job.cfg, {}, {"inputs": {"files": []}}, rows=list(w.rows))
+    with pytest.raises(JobFailed) as e:
+        engine(w, lambda job, dropped: {SRC: "class A\n"}).prepare([w.job, other])
+    assert e.value.code == "unsupported-config" and e.value.screens == ("register", "login")
+
+
+def test_every_pair_whose_inputs_changed_is_named_in_one_failure(tmp_path):
+    """The designer's e-1: the input check gathers every changed pair before it fails."""
+    w = make_world(tmp_path)
+    other = Job("login", "android", w.job.cfg, {}, {"inputs": {"files": []}}, rows=[])
+    with pytest.raises(JobFailed) as e:
+        engine(w, lambda job, dropped: {SRC: "x"}, changed=[SRC]).prepare([w.job, other])
+    assert e.value.code == "inputs-changed" and e.value.screens == ("register", "login")
+    assert "register: " in e.value.text and "login: " in e.value.text
+
+
+def test_a_folder_whose_name_starts_with_two_dots_is_inside(tmp_path):
+    """The designer's f-1: "..mobile" is a folder of the copy, not its parent."""
+    w = make_world(tmp_path)
+    (w.app / "android").rename(w.app / "..mobile")
+    w.job.cfg.cwd = w.app / "..mobile"
+    rows = [TestRef(r.key, r.unit, r.file.replace("android/", "..mobile/", 1), r.titles, r.container, r.name)
+            for r in w.rows]
+    job = Job("register", "android", w.job.cfg, {}, {"inputs": {"files": []}}, rows=rows)
+    e = engine(w, lambda job, dropped: {"..mobile/app/src/main/java/A.kt": "class A { fun f() = 1 }\n"})
+    e.prepare([job])
+    assert e.cwd == w.work.path / "clone" / "..mobile"
+    e.close()

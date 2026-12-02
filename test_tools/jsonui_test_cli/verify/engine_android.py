@@ -300,7 +300,7 @@ class AndroidEngine:
         clone_root = Path(os.path.realpath(self.app_dir / (getattr(mc, "clone_root", None) or ".")))
         clone = self._work() / "clone"
         cwd_rel = os.path.relpath(os.path.realpath(cfg.cwd), clone_root)
-        if cwd_rel.startswith(".."):
+        if cwd_rel == os.pardir or cwd_rel.startswith(os.pardir + os.sep):   # not a folder named "..x"
             raise JobFailed(None, "unsupported-config",
                             f"test.verify.android.cwd {cfg.cwd} is outside test.verify.mutate.cloneRoot ({clone_root})"
                             " — widen cloneRoot")
@@ -324,10 +324,12 @@ class AndroidEngine:
             if "node_modules" in settings:   # node_modules is a link to the original: the build would write there
                 raise JobFailed(None, "unsupported-config", "the Gradle build includes modules under node_modules — "
                                                             "verify mutate cannot run it without writing there")
-        for job in self.jobs:
-            changed = self.wd.check_inputs(job.run, self.copy_map)
-            if changed:
-                raise JobFailed(job.screen, "inputs-changed", f"{changed[0]} changed after the run record")
+        stale = [(job.screen, changed[0]) for job in self.jobs
+                 for changed in [self.wd.check_inputs(job.run, self.copy_map)] if changed]
+        if stale:   # every pair whose inputs changed, in one failure (the others still run)
+            raise JobFailed(stale[0][0], "inputs-changed",
+                            "; ".join(f"{sc}: {f} changed after the run record" for sc, f in stale),
+                            screens=tuple(sc for sc, _ in stale))
         raw = cfg.raw
         self.task = raw["task"]
         self.results = config_path(cfg.cwd, raw["resultsDir"], clone_root, clone, "android", "resultsDir")
@@ -403,11 +405,21 @@ class AndroidEngine:
         from .runners import _kotlin_nested, kotlin_package
         repo = os.path.realpath(self.store.repo_root)
         done: set[str] = set()
+        users: dict[str, list[str]] = {}   # record path -> every pair (screen) that uses the file
+
+        def unit_rec(file: str) -> str:
+            return os.path.relpath(os.path.realpath(file), repo).replace(os.sep, "/")
+
+        for job in self.jobs:
+            recs = [t.file for t in job.rows] + [unit_rec(f) for u in job.unit_sites if u.implemented for f, _ in u.sites]
+            for rec in recs:
+                if job.screen not in users.setdefault(rec, []):
+                    users[rec].append(job.screen)
         for job in self.jobs:
             for t in job.rows:
                 if t.file in done:
                     continue
-                target = self._in_copy(t.file, job.screen)
+                target = self._in_copy(t.file, tuple(users[t.file]))
                 text = target.read_text(encoding="utf-8")
                 marked, got = ms.mark_generated_tests(text, "kotlin", t.file)
                 target.write_text(marked, encoding="utf-8")
@@ -418,7 +430,7 @@ class AndroidEngine:
                 if not u.implemented:
                     continue
                 for file, container in u.sites:
-                    rec = os.path.relpath(os.path.realpath(file), repo).replace(os.sep, "/")
+                    rec = unit_rec(file)
                     if container is not None:
                         pkg = kotlin_package(file)
                         prefix = f"{pkg}." if pkg else ""
@@ -427,7 +439,7 @@ class AndroidEngine:
                             classes.append(value)
                     if rec in done:
                         continue
-                    target = self._in_copy(rec, job.screen)
+                    target = self._in_copy(rec, tuple(users[rec]))
                     text = target.read_text(encoding="utf-8")
                     marked, got = ms.mark_unit_tests(text, "kotlin", rec)
                     target.write_text(marked, encoding="utf-8")
