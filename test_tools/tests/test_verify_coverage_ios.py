@@ -43,6 +43,18 @@ def test_the_arms_of_the_acceptance_input():
     assert sorted(map(_key, ios_arms(SW_PATH, SWIFT, regions()))) == sorted(map(_key, expected_arms()))
 
 
+def test_an_autoclosure_argument_is_no_arm():
+    """fatalError("unexpected")'s message is an @autoclosure: llvm-cov gives it a record of its own (…fu_), which
+    makes no arm (06 §12.4 after the I2 trial); the arms of the acceptance input stay the same."""
+    msg = SWIFT.index('"unexpected"')
+    extra = Region(msg, msg + len('"unexpected"'), 0, CLOSURE[:-1] + "SSyXEfu_", True)
+    assert sorted(map(_key, ios_arms(SW_PATH, SWIFT, regions() + [extra]))) == sorted(map(_key, expected_arms()))
+    s = "func f(a: Bool, b: Bool) -> Bool {\n    return a && b\n}\n"
+    rhs = s.index("b\n")
+    (arm,) = ios_arms("x.swift", s, [Region(rhs, rhs + 1, 0, "$s1x1fSbyXEfu_", True)])
+    assert (arm.kind, arm.count) == ("logical-rhs", 0)
+
+
 def test_the_implicit_else_follows_the_then_count():
     assert sorted(map(_key, ios_arms(SW_PATH, SWIFT, regions(3)))) == sorted(map(_key, expected_arms(then_count=3)))
 
