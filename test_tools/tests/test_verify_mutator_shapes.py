@@ -309,3 +309,56 @@ def test_every_fixture_mutant_as_recorded(platform, name):
     expected = json.loads((F.SOURCES.parent / "expected" / f"{name}.json").read_text(encoding="utf-8"))
     _plan, _sites, mutants = F.mutate(platform)
     assert [{**m.as_record(), "status": m.status or "pending"} for m in mutants] == expected
+
+
+# --- recheck 1: r1-r4 ---
+
+@pytest.mark.parametrize("head", ["    const t =", "    this.data.t = f(", "    this.data.t = [", "    this.data.t = g(1,",
+                                  "    const f = () =>"])
+def test_r1_a_ternary_after_a_line_that_ends_with_a_t_delimiter_is_a_site(head):
+    close = {"(": ")", "[": "]", ",": ")"}.get(head.rstrip()[-1], "")
+    body = f'{head}\n      this.data.b === "weak" ? "danger" : "ok"{close};'
+    source, mutants = F.small("web", body)
+    assert any(m.operator == "cond_negate" and m.site.before.startswith('this.data.b === "weak" ?') for m in mutants), \
+        F.described(source, mutants)
+
+
+def test_r1_a_ternary_after_a_line_that_continues_the_condition_is_not():
+    for tail in ("&&", "||", "+", "."):
+        body = f'    const t = this.data.a {tail}\n      this.data.b === "weak" ? "danger" : "ok";'
+        source, mutants = F.small("web", body)
+        assert not any(m.operator == "cond_negate" for m in mutants), (tail, F.described(source, mutants))
+
+
+def test_r2_a_newline_inside_a_multi_line_string_is_no_line_break():
+    body = '    const s = `a\n? "x" : "y"\nb`;\n    this.data.s = s;'
+    source, mutants = F.small("web", body)
+    assert [(line, op) for line, op, _e in F.described(source, mutants)] == [("this.data.s = s;", "field_drop")]
+    kt = '        val s = """\n        go()\n        """\n        data.s = s'
+    source, mutants = F.small("android", kt)
+    assert [(line, op) for line, op, _e in F.described(source, mutants)] == [("data.s = s", "field_drop")]
+    sw = '        let s = """\n        go()\n        """\n        data.s = s'
+    source, mutants = F.small("ios", sw)
+    assert [(line, op) for line, op, _e in F.described(source, mutants)] == [("data.s = s", "field_drop")]
+
+
+def test_r3_an_element_over_two_lines_keeps_its_lines(tmp_path):
+    for platform, body in (("web", "    this.updateData({ a:\n      true });"),
+                           ("android", "        data = data.copy(a =\n            true)")):
+        path = F.SMALL[platform][0]
+        source, _m = F.small(platform, body)
+        spec = {"metadata": {"name": "X"}, "branchContracts": {"methods": {"run": {}}}}
+        plan = M.plan_scopes(F.job(platform, spec, [path]), sources={path: source})
+        board = M.Board({"x": plan}, {"x": ["run"]}, work=tmp_path)
+        out = board.render()[path]
+        body_lines = out.split("\n")[:source.count("\n")]
+        assert len(out.split("\n")) >= source.count("\n")
+        assert body_lines[-2].strip() == "}" or body_lines[-1].strip() == "}"
+        assert [i for i, ln in enumerate(source.split("\n")) if ln.strip() == "}"] == \
+            [i for i, ln in enumerate(out.split("\n")[:len(source.split("\n"))]) if ln.strip() == "}"]
+
+
+def test_r4_an_object_key_named_default_is_no_label():
+    body = '    const o = {\n      default:\n        this.make(),\n    };\n    this.data.o = o;'
+    source, mutants = F.small("web", body)
+    assert [(line, op) for line, op, _e in F.described(source, mutants)] == [("this.data.o = o;", "field_drop")]
