@@ -879,3 +879,23 @@ def test_a_side_route_adds_nothing_the_screen_must_cover(tmp_path):
     # the side route exists (before P2e(d) it resolved to nothing on this screen).
     assert with_rule.info["side_calls_admitted"] == 1
     assert without.info["side_calls_admitted"] == 0
+
+
+# ------------------------------------------------- status_items (06 §13.1) ---
+
+def test_status_items_hold_the_partition_status_by_status(tmp_path):
+    report = _run(_project(tmp_path))
+    s = _screen_result(report)
+    with_status = [i for i in s.status_items if i["status"] is not None]
+    required = [i for i in with_status
+                if i["state"] != "unmeasured" and not (i["state"] == "excluded" and i["by"] is None)]
+    # `default` and the statuses no scenario returns are outside what is required.
+    assert len(required) == s.statuses_required
+    assert sum(1 for i in with_status if i["state"] == "unmeasured") == s.outside_required["na_no_scenario"]
+    assert sum(1 for i in required if i["state"] == "uncovered") == s.breakdown["uncovered"]
+    assert sum(1 for i in required if i["state"] == "covered") == s.breakdown["row"]
+    assert all(i["status"] != "default" for i in s.status_items)
+    assert {i["reason"] for i in required if i["state"] == "uncovered"} <= {"partial", "default-only", "unattributed"}
+    data = cc.to_json(report)
+    web = next(p for p in data["platforms"] if p["platform"] == "web")
+    assert web["screens"][0]["statuses"] == [dict(i) for i in s.status_items]

@@ -1024,6 +1024,9 @@ class UnitContractReport:
     pair_status: dict[str, dict[tuple[str, str], str]] = field(default_factory=dict)
     #: platform -> (target, case) -> the files of the tests that implement it
     pair_files: dict[str, dict[tuple[str, str], list[str]]] = field(default_factory=dict)
+    #: platform -> (target, case) -> [(file, class or outermost describe)] of the
+    #: tests that implement it — the sites `_resolve_pairs` placed there
+    pair_sites: dict[str, dict[tuple[str, str], list[tuple[str, str | None]]]] = field(default_factory=dict)
     #: platform -> case name -> (targets no test of their own implements it
     #: for, the tests that implement it but that no target's name places):
     #: the names whose tests cannot be told apart
@@ -1795,6 +1798,7 @@ def _resolve_pairs(report: "UnitContractReport", platform: str) -> None:
     for target, name in pairs:
         declarers.setdefault(name, set()).add(target)
     placed: dict[tuple[str, str], list[str]] = {}
+    sites: dict[tuple[str, str], list[tuple[str, str | None]]] = {}
     loose: dict[str, list[tuple[str, str | None]]] = {}
     misplaced: set[tuple[str, str]] = set()
     for name, found in report.implemented_sites.get(platform, {}).items():
@@ -1803,10 +1807,12 @@ def _resolve_pairs(report: "UnitContractReport", platform: str) -> None:
             owner = _owner(platform, path, container, targets)
             if owner is not None and owner in declaring:
                 placed.setdefault((owner, name), []).append(path)
+                sites.setdefault((owner, name), []).append((path, container))
             elif owner is not None and declaring:
                 misplaced.add((owner, name))
             elif len(declaring) == 1:
                 placed.setdefault((next(iter(declaring)), name), []).append(path)
+                sites.setdefault((next(iter(declaring)), name), []).append((path, container))
             elif declaring:
                 loose.setdefault(name, []).append((path, container))
             # A name no target declares is `undeclared` by name, as before.
@@ -1828,6 +1834,8 @@ def _resolve_pairs(report: "UnitContractReport", platform: str) -> None:
                 report.short.setdefault(platform, {})[name] = len(rest) - len(free)
     report.pair_status[platform] = status
     report.pair_files[platform] = files
+    report.pair_sites[platform] = {pair: sorted(set(v), key=lambda s: (s[0], s[1] or ""))
+                                   for pair, v in sites.items()}
     if misplaced:
         report.misplaced[platform] = sorted(misplaced)
 
