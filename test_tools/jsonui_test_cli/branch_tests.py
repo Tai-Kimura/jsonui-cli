@@ -3968,6 +3968,16 @@ def render_kotlin_test_file(
     return "\n".join(lines) + "\n", report
 
 
+def kotlin_test_name(row: "Row") -> str:
+    """The Kotlin test function name of a row (without the backticks)."""
+    name = f"{row.method} branch {row.number}"
+    if row.also is not None:
+        name += f" also {row.also[0]}"
+    if row.control_of:
+        name += " control"
+    return name
+
+
 def _render_kotlin_branch(
     pascal: str, method_name: str, params: list[str], contract: dict,
     row: "Row", conditions: dict, *, screen: str,
@@ -3986,11 +3996,7 @@ def _render_kotlin_branch(
     while args and args[-1] == "null":
         args.pop()
     data_refs = _collect_data_refs(then)
-    name = f"{method_name} branch {number}"
-    if row.also is not None:
-        name += f" also {row.also[0]}"
-    if row.control_of:
-        name += " control"
+    name = kotlin_test_name(row)
 
     out: list[str] = []
     out.append("")
@@ -5190,6 +5196,16 @@ def render_swift_test_file(
     return "\n".join(lines) + "\n", report
 
 
+def swift_test_name(row: "Row") -> str:
+    """The Swift test function name of a row (without the "()")."""
+    name = f"test_{row.method}_branch_{row.number}"
+    if row.also is not None:
+        name += f"_also_{row.also[0]}"
+    if row.control_of:
+        name += "_control"
+    return name
+
+
 def _render_swift_branch(
     pascal: str, method_name: str, params: list[str], contract: dict,
     row: "Row", conditions: dict, *, screen: str,
@@ -5209,11 +5225,7 @@ def _render_swift_branch(
         args.pop()
     data_refs = _collect_data_refs(then)
 
-    name = f"test_{method_name}_branch_{number}"
-    if row.also is not None:
-        name += f"_also_{row.also[0]}"
-    if row.control_of:
-        name += "_control"
+    name = swift_test_name(row)
 
     out: list[str] = []
     out.append("")
@@ -6588,30 +6600,29 @@ HARNESS_SKELETON = _splice(
                       sample=_TS_HARNESS_SAMPLE))
 
 
-def generate_branch_tests(
-    screen: str,
-    project_root: Path,
-    spec_path: str | None = None,
-    out_dir: str = "tests/unit/generated",
-    harness_dir: str = "tests/unit/branch-harness",
-    mocks_dir: str = "tests/mocks",
-    platform: str = "web",
-    package: str | None = None,
-    module: str | None = None,
-    check: bool = False,
-    config_platforms: list | None = None,
-    app_rules: "AppRules | None" = None,
-    condition_controls: bool = False,
-) -> GenerationReport:
-    """Generate (or, with ``check``, compare) one screen's branch tests.
+@dataclass
+class BoundScreen:
+    """One screen's spec bound for one platform: what generation and
+    `jsonui-test verify` both start from (`bind_screen`)."""
+    screen: str
+    spec_file: Path
+    spec: dict                       # parent and subSpecs merged
+    declarations: object             # contract_declarations.Declarations
+    applicable: bool                 # False: platform is not in effective_platforms
+    app_rules: "AppRules | None" = None
+    routes: list = field(default_factory=list)     # list[Route] (side routes included)
+    rows: list = field(default_factory=list)       # list[Row], conditions arranged, control copies added
+    overlaps: list = field(default_factory=list)   # list[str]
 
-    ``config_platforms`` is `jui.config.json`'s `platforms` (None: not
-    declared). A platform outside the screen's effective platforms
-    (`effective_platforms`) produces nothing and expects nothing, and a file
-    generated there before is retired. ``app_rules`` is the project's
-    `find_app_contract_spec` result, read once by a caller generating many
-    screens; None reads it here.
-    """
+
+def bind_screen(
+    screen: str, project_root: Path, spec_path: str | None = None,
+    mocks_dir: str = "tests/mocks", platform: str = "web",
+    package: str | None = None, module: str | None = None,
+    config_platforms: list | None = None, app_rules: "AppRules | None" = None,
+    condition_controls: bool = False,
+) -> BoundScreen:
+    """Raises BranchTestGenerationError exactly where generate_branch_tests did."""
     from .contract_declarations import (
         arranged_conditions, check_condition_uses, parse_declarations)
 
@@ -6663,8 +6674,7 @@ def generate_branch_tests(
     # Decided BEFORE binding: a platform the screen does not exist on must not
     # fail generation over a binding error it would never have used.
     if platform not in effective_platforms(config_platforms, declarations.platforms):
-        return _retire_excluded_platform(
-            screen, project_root, out_dir, platform, package, check)
+        return BoundScreen(screen, spec_file, spec, declarations, applicable=False)
 
     if app_rules is None:
         app_rules = _app_rules_for_generation(project_root)
@@ -6692,6 +6702,40 @@ def generate_branch_tests(
     if condition_controls:
         rows = with_condition_controls(rows, app_rules.conditions)
     overlaps = [describe_overlap(a, b) for a, b in bindings.overlaps]
+    return BoundScreen(screen, spec_file, spec, declarations, applicable=True,
+                       app_rules=app_rules, routes=routes, rows=rows, overlaps=overlaps)
+
+
+def generate_branch_tests(
+    screen: str,
+    project_root: Path,
+    spec_path: str | None = None,
+    out_dir: str = "tests/unit/generated",
+    harness_dir: str = "tests/unit/branch-harness",
+    mocks_dir: str = "tests/mocks",
+    platform: str = "web",
+    package: str | None = None,
+    module: str | None = None,
+    check: bool = False,
+    config_platforms: list | None = None,
+    app_rules: "AppRules | None" = None,
+    condition_controls: bool = False,
+) -> GenerationReport:
+    """Generate (or, with ``check``, compare) one screen's branch tests.
+
+    ``config_platforms`` is `jui.config.json`'s `platforms` (None: not
+    declared). A platform outside the screen's effective platforms
+    (`effective_platforms`) produces nothing and expects nothing, and a file
+    generated there before is retired. ``app_rules`` is the project's
+    `find_app_contract_spec` result, read once by a caller generating many
+    screens; None reads it here.
+    """
+    bound = bind_screen(screen, project_root, spec_path, mocks_dir, platform, package, module,
+                        config_platforms, app_rules, condition_controls)
+    if not bound.applicable:
+        return _retire_excluded_platform(screen, project_root, out_dir, platform, package, check)
+    spec, routes, rows = bound.spec, bound.routes, bound.rows
+    app_rules, overlaps = bound.app_rules, bound.overlaps
 
     if platform == "android":
         report = _emit_android(
