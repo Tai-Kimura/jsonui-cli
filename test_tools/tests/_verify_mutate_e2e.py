@@ -38,7 +38,16 @@ def check_register(app: Path, work: Path, monkeypatch, platform: str, vm: str, g
                    comment: str, left_behind) -> None:
     """Steps 2-3 and expectations 1-9 of 07 §17.4. `vm`: the ViewModel's path in the app; `guard`: the `before` of
     the isSubmitting condition; `anchor`: onPasswordChanged's head line; `comment`: the line put after it (8);
-    left_behind(): what of this run is still running or still exists (marked JVMs, simulators) — must be empty."""
+    left_behind(tokens): what of this test's runs is still running or still exists (marked JVMs, simulators) — must
+    be empty. Only this test's tokens are looked at: another verify mutate on the machine is not this test's."""
+    tokens: set[str] = set()
+    real_acquire = workdir.acquire
+
+    def recording(*a, **kw):
+        w = real_acquire(*a, **kw)
+        tokens.add(w.token)
+        return w
+    monkeypatch.setattr(workdir, "acquire", recording)
     run_doc = verify_run(app, platform)
     before = workdir.tree_digest(app)
 
@@ -86,7 +95,7 @@ def check_register(app: Path, work: Path, monkeypatch, platform: str, vm: str, g
     # 6: S1, S2, S7 (and nothing of the run left running or existing)
     assert workdir.tree_digest(app) == before
     assert not list(work.rglob("lock.json"))
-    assert left_behind() == []
+    assert tokens and left_behind(tokens) == []
     first_rows, first_unit = _detected(doc)
 
     # 7: cached, and only locate_store's git ran
@@ -128,4 +137,4 @@ def check_register(app: Path, work: Path, monkeypatch, platform: str, vm: str, g
     rows, unit = _detected(_record(fourth))
     assert [r[:3] for r in rows] == [r[:3] for r in first_rows] and [u[:3] for u in unit] == [u[:3] for u in first_unit]
     assert workdir.tree_digest(app) != before   # (the comment commit) — and still nothing left behind
-    assert not list(work.rglob("lock.json")) and left_behind() == []
+    assert not list(work.rglob("lock.json")) and left_behind(tokens) == []

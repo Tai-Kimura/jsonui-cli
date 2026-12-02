@@ -44,11 +44,11 @@ def app(tmp_path, monkeypatch):
     return root
 
 
-def _own_simulators() -> list[str]:
-    """Devices verify mutate made for itself (07 §7.5.1): none may outlive the run."""
+def _own_simulators(tokens: set[str]) -> list[str]:
+    """Devices this test's runs made for themselves (07 §7.5.1, named jsonui-verify-mutate-<pid>-<token>)."""
     listed = json.loads(sims.xcrun("simctl", "list", "devices", "-j").stdout or "{}")
     return [d["name"] for group in listed.get("devices", {}).values() for d in group
-            if d.get("name", "").startswith("jsonui-verify-mutate-")]
+            if d.get("name", "").startswith("jsonui-verify-mutate-") and d["name"].rsplit("-", 1)[-1] in tokens]
 
 
 def test_register_ios(app, device, tmp_path, monkeypatch):   # app first: isolate() clears the UDID

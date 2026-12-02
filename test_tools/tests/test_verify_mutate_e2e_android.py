@@ -34,10 +34,10 @@ def app(tmp_path, monkeypatch):
     return root
 
 
-def _marked_jvms() -> list[str]:
-    """Processes carrying a verify mutate run's marker (07 §7.4.1): none may outlive the run."""
+def _marked_jvms(tokens: set[str]) -> list[str]:
+    """Processes carrying this test's runs' marker (07 §7.4.1): none may outlive the run."""
     out = subprocess.run(["ps", "-axo", "command="], capture_output=True, text=True).stdout
-    return [line for line in out.splitlines() if "-Djui.verify.mutate.run=" in line]
+    return [line for line in out.splitlines() if any(f"-Djui.verify.mutate.run={t}" in line for t in tokens)]
 
 
 def test_register_android(app, tmp_path, monkeypatch):
