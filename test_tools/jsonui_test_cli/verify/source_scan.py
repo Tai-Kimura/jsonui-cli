@@ -243,16 +243,51 @@ _TYPE_DECL = {
     "ts": re.compile(r"\b(?:class|interface|enum|namespace)\s+(\w+)"),
 }
 _COMPANION = re.compile(r"\bcompanion\s+object\b")
-_IF_HEAD = re.compile(r"(?:^|[=(,]\s*|\breturn\s+)if\b", re.DOTALL)
-_KOTLIN_WHEN = re.compile(r"(?:^|[=(,]\s*|\breturn\s+)when\b", re.DOTALL)
+_IF_HEAD = re.compile(r"(?:^|[=(,]\s*|\breturn\s+|->\s*|\bcase\b[^:]*:\s*|\bdefault\s*:\s*)if\b", re.DOTALL)
+_KOTLIN_WHEN = re.compile(r"(?:^|[=(,]\s*|\breturn\s+|->\s*)when\b", re.DOTALL)
+_SWITCH_HEAD = re.compile(r"(?:^|\bcase\b[^:]*:\s*|\bdefault\s*:\s*)switch\b", re.DOTALL)
 
 
-def _head_start(code: str, open_pos: int) -> int:
+def _matching_open(code: str, close_pos: int) -> int | None:
+    depth = 0
+    for k in range(close_pos, -1, -1):
+        if code[k] == "}":
+            depth += 1
+        elif code[k] == "{":
+            depth -= 1
+            if depth == 0:
+                return k
+    return None
+
+
+def _ts_type_braces(code: str, open_pos: int, close_pos: int, classifying: int | None = None) -> bool:
+    """Are these braces a TypeScript type literal (06 §11.2 step 2, the ts rule)? The next
+    character after "}" is one of > ) , | & [ (or the "{" being classified), and the one
+    before "{" is one of : < , | & ( or the word extends."""
+    k = close_pos + 1
+    while k < len(code) and code[k].isspace():
+        k += 1
+    if not (k < len(code) and (code[k] in ">),|&[" or (classifying is not None and k == classifying))):
+        return False
+    j = open_pos - 1
+    while j >= 0 and code[j].isspace():
+        j -= 1
+    if j >= 0 and code[j] in ":<,|&(":
+        return True
+    return j >= 6 and code[j - 6:j + 1] == "extends" and (j < 7 or not (code[j - 7].isalnum() or code[j - 7] == "_"))
+
+
+def _head_start(code: str, open_pos: int, language: str | None = None) -> int:
     """Where the statement before the "{" at open_pos starts (06 §11.2 step 2)."""
     depth = 0
     pos = open_pos - 1
     while pos >= 0:
         ch = code[pos]
+        if language == "ts" and depth == 0 and ch == "}":
+            match = _matching_open(code, pos)
+            if match is not None and _ts_type_braces(code, match, pos, open_pos):
+                pos = match - 1
+                continue
         if ch in ")]":
             depth += 1
         elif ch in "([":
@@ -313,7 +348,7 @@ def _classify(text: str, language: str, parent_kind: str | None) -> tuple[str, s
         return ("switch-default" if has(r"^else\s*->$") else "switch-case"), None
     if _IF_HEAD.search(text):
         return "if-then", None
-    if (language == "kotlin" and _KOTLIN_WHEN.search(text)) or (language != "kotlin" and has(r"^switch\b")):
+    if (language == "kotlin" and _KOTLIN_WHEN.search(text)) or (language != "kotlin" and _SWITCH_HEAD.search(text)):
         return "switch-body", None
     if has(r"^(?:for|while)\b") or (language == "swift" and has(r"^repeat$")) \
             or (language != "swift" and has(r"^do$")):
@@ -355,11 +390,17 @@ def blocks(code: str, language: str) -> list[Block]:
         while open_stack and out[open_stack[-1]].close < open_pos:
             open_stack.pop()
         parent = open_stack[-1] if open_stack else None
-        start = _head_start(code, open_pos)
+        start = _head_start(code, open_pos, language)
         while start < open_pos and code[start].isspace():
             start += 1
         text = code[start:open_pos].strip()
-        kind, name = _classify(text, language, out[parent].kind if parent is not None else None)
+        k = close_pos + 1
+        while k < len(code) and code[k].isspace():
+            k += 1
+        if language == "ts" and _ts_type_braces(code, open_pos, close_pos, k if code[k:k + 1] == "{" else None):
+            kind, name = "member", None   # a type literal's braces
+        else:
+            kind, name = _classify(text, language, out[parent].kind if parent is not None else None)
         out.append(Block(open_pos, close_pos, parent, start if text else open_pos, kind, name))
         open_stack.append(len(out) - 1)
     return out

@@ -310,3 +310,51 @@ def test_kotlin_init_and_constructor_are_not_members():
               "    fun y() {\n    }\n}\n")
     _code, _bl, members = _members(source, "kotlin", "A")
     assert [m.name for m in members] == ["y"]
+
+
+# --- TypeScript type literals in a signature (amended §11.2 step 2) ---
+
+
+def _methods(source):
+    code = mask(source, "ts")
+    bl = blocks(code, "ts")
+    return [(m.name, m.start_line, m.end_line) for m in member_functions(source, code, bl, "A", "ts")], bl
+
+
+@pytest.mark.parametrize("head", [
+    "async load(): Promise<{ ok: boolean }> {",
+    "load(): { ok: boolean } {",
+    "pick<T extends { id: string }>(x: T): void {",
+    "load(): Promise<Array<{ ok: boolean } | null>> {",
+])
+def test_type_literal_in_a_signature(head):
+    source = f"class A {{\n  {head}\n    if (x) {{\n      y();\n    }}\n  }}\n}}\n"
+    members, bl = _methods(source)
+    name = head.split("(")[0].split("<")[0].split()[-1]
+    assert members == [(name, 2, 6)]
+    literal = [b for b in bl if b.open > source.index(head) and b.close < source.index(head) + len(head)]
+    assert literal and all(b.kind == "member" for b in literal)
+
+
+def test_a_property_type_literal_stops_at_the_line():
+    source = "class A {\n  opts: { a: number }\n  run() {\n  }\n}\n"
+    members, _bl = _methods(source)
+    assert members == [("run", 3, 4)]
+
+
+# --- rules 6 and 7 (amended §11.2) ---
+
+
+@pytest.mark.parametrize("language,line,kind", [
+    ("kotlin", "1 -> if (a) {", "if-then"),
+    ("kotlin", "else -> when (y) {", "switch-body"),
+    ("swift", "case .a: if x {", "if-then"),
+    ("swift", "default: switch y {", "switch-body"),
+    ("ts", "case 1: if (x) {", "if-then"),
+    ("ts", "default: switch (y) {", "switch-body"),
+])
+def test_if_and_switch_after_an_entry(language, line, kind):
+    source = f"x {{\n{line}\n}}\n}}\n"
+    code = mask(source, language)
+    got = [b.kind for b in blocks(code, language)]
+    assert got[1] == kind
