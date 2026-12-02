@@ -17,6 +17,12 @@ from tests._verify_mutate_e2e import check_register
 from tests._verify_project import isolate
 from tests.test_verify_run_executes_android import GRADLE_ARGS
 
+# Out of the safety net (tests/conftest.py): this test runs the real Gradle / simulators, and verify mutate's real
+# clean-up must run for what it checks. That clean-up goes only through the work directory's guarded functions (the
+# run's own marked JVMs and recorded children; simulators through Workdir.delete_simulator, by checked UDID and this
+# run's name) and the engine; what is left behind is checked only by this test's own run tokens (_verify_mutate_e2e).
+pytestmark = pytest.mark.real_processes
+
 VM = "android/app/src/main/java/com/example/verifyapp/RegisterViewModel.kt"
 
 
