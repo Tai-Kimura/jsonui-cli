@@ -563,8 +563,10 @@ def _role_rank(role: str) -> int:
 
 
 class _JsonObject(dict):
-    """A JSON object as read; `duplicate` is set when a key was written twice (the first value is kept)."""
+    """A JSON object as read; `duplicate` is set when a key was written twice (the first value is kept),
+    `lone_surrogate` when a dropped key or value held an unpaired surrogate."""
     duplicate = False
+    lone_surrogate = False
 
 
 def _pairs(pairs):
@@ -572,6 +574,10 @@ def _pairs(pairs):
     for k, v in pairs:
         if k in obj:
             obj.duplicate = True
+            # The dropped key and value are looked at before they go: a lone
+            # surrogate in them is not-json, as it is anywhere else (01 §8.1 step 5).
+            if _has_lone_surrogate(k) or _has_lone_surrogate(v):
+                obj.lone_surrogate = True
             continue
         obj[k] = v
     return obj
@@ -597,18 +603,32 @@ def _parse_float(token: str) -> float:
     return float(_number_word(token))
 
 
-_DEPTH_TOKENS = re.compile(r'"(?:[^"\\]|\\.)*"|[\[\]{}]', re.DOTALL)
-
-
 def _too_deep(text: str) -> bool:
+    """Nesting over MAX_DEPTH, counted in one pass, one character at a time.
+
+    Outside a string `[` and `{` open a level and `]` and `}` close one; `"`
+    enters a string, where the character after a backslash is skipped and the
+    next `"` leaves it. Linear in the length whatever the text (a pattern that
+    looks for whole strings is quadratic on an unterminated one).
+    """
     depth = 0
-    for m in _DEPTH_TOKENS.finditer(text):
-        tok = m.group(0)
-        if tok in ("[", "{"):
+    in_string = False
+    escaped = False
+    for ch in text:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+        elif ch == '"':
+            in_string = True
+        elif ch == "[" or ch == "{":
             depth += 1
             if depth > MAX_DEPTH:
                 return True
-        elif tok in ("]", "}"):
+        elif ch == "]" or ch == "}":
             depth -= 1
     return False
 
@@ -623,6 +643,8 @@ def _has_lone_surrogate(doc) -> bool:
             except UnicodeEncodeError:
                 return True
         elif isinstance(v, dict):
+            if getattr(v, "lone_surrogate", False):
+                return True
             for k, x in v.items():
                 stack.append(k)
                 stack.append(x)
@@ -916,7 +938,12 @@ def _first_repeat(items: list, key) -> int | None:
 def validate_record(doc: object, *, file_name: str | None = None, strict: bool = False) -> str | None:
     """None when the record is good; otherwise the reason code ("shape:tests[3].status": the code,
     ":" and the place; too-large, unreadable, not-json, format, version, name and inputs-hash carry
-    no place). Steps 1-3 of 01 §8.1 belong to read_record; without file_name step 8 is skipped."""
+    no place). Steps 1-3 of 01 §8.1 belong to read_record (the unpaired-surrogate check of
+    step 5 is repeated here first); without file_name step 8 is skipped."""
+    # A string no reader can read back (an unpaired surrogate, keys included) comes
+    # first, strict or not: write_record then refuses it instead of failing to encode.
+    if _has_lone_surrogate(doc):
+        return "not-json"
     try:
         _validate(doc, file_name, strict)
     except _Bad as bad:
