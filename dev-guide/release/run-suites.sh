@@ -206,6 +206,38 @@ say "   exit=$rc"
 [ "$rc" = 0 ] || bad "verify run (web): exit $rc — $(printf '%s' "$out" | grep -E '^(FAILED|ERROR)' | head -3 | tr '\n' ' ')(full log: $(keep_out verify-run-web "$out"))"
 rm -f "$_x"
 
+# `verify run` EXECUTED on the shared app's Android side (06 §19.4): register,
+# twice, through Gradle --offline with the native files _verify_native writes
+# (Gradle, AGP and Kotlin pinned; Robolectric's android-all resolved by Gradle).
+# The copy's gradleArgs carry --no-daemon and in-process Kotlin, so no daemon
+# is left. A Gradle cache that lacks a coordinate FAILS here, naming it and how
+# to fill the cache once (JSONUI_VERIFY_NATIVE_ONLINE=1, by a person).
+say "== verify run (Android) EXECUTED (shared app, Gradle --offline, Robolectric)"
+_x="$(mktemp -t verify-run-android).xml"
+out=$( cd "$C/test_tools" && JSONUI_REQUIRE_ANDROID_GRADLE=1 python3 -m pytest -q -p no:cacheprovider \
+         tests/test_verify_run_executes_android.py --junitxml="$_x" 2>&1 )
+rc=$?
+say "   $(cd "$C/test_tools" && python3 -c 'from tests._verify_native import GRADLE, AGP, KOTLIN, ROBOLECTRIC; print(f"gradle:{GRADLE} agp:{AGP} kotlin:{KOTLIN} robolectric:{ROBOLECTRIC}")' 2>&1 | tail -1)"
+say "   $(python3 "$C/dev-guide/ci/executed-or-skipped.py" "$_x" 2>&1 | tail -1)"
+say "   exit=$rc"
+[ "$rc" = 0 ] || bad "verify run (Android): exit $rc — $(printf '%s' "$out" | grep -E '^(FAILED|ERROR)' | head -3 | tr '\n' ' ')(full log: $(keep_out verify-run-android "$out"))"
+rm -f "$_x"
+
+# `verify run` EXECUTED on the shared app's iOS side (06 §19.4): register on a
+# simulator the test makes and deletes (tests/_ios_simulators.RunDevices),
+# handed over by JSONUI_TEST_VERIFY_IOS_UDID; ios/Package.swift from
+# _verify_native. A missing xcrun or iOS runtime FAILS here.
+say "== verify run (iOS) EXECUTED (shared app, xcodebuild + llvm-cov)"
+_x="$(mktemp -t verify-run-ios).xml"
+out=$( cd "$C/test_tools" && JSONUI_REQUIRE_IOS_SIMULATORS=1 python3 -m pytest -q -p no:cacheprovider \
+         tests/test_verify_run_executes_ios.py --junitxml="$_x" 2>&1 )
+rc=$?
+say "   $(cd "$C/test_tools" && python3 -c 'from tests._verify_native import SWIFT_TOOLS; print(f"swift-tools:{SWIFT_TOOLS}")' 2>&1 | tail -1) — $(xcodebuild -version 2>&1 | head -1)"
+say "   $(python3 "$C/dev-guide/ci/executed-or-skipped.py" "$_x" 2>&1 | tail -1)"
+say "   exit=$rc"
+[ "$rc" = 0 ] || bad "verify run (iOS): exit $rc — $(printf '%s' "$out" | grep -E '^(FAILED|ERROR)' | head -3 | tr '\n' ' ')(full log: $(keep_out verify-run-ios "$out"))"
+rm -f "$_x"
+
 # ⚠️ THE GATE RUNS IN A DETACHED WORKTREE, AND THAT MOVES WHAT IS BESIDE IT.
 #
 # `jui_tools/tests/test_component_metadata_platform_truth.py` asks the two
