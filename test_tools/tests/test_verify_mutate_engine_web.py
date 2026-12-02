@@ -191,3 +191,31 @@ def test_m12_load_errors_are_found_by_the_switched_files_real_paths(tmp_path):
     assert [(e.path, e.line, e.col) for e in errs] == [("web/src/a (1).ts", 3, 9)]
     other = ew.load_errors(doc, {"/elsewhere/b.ts": "web/src/b.ts"})
     assert [(e.path, e.real) for e in other] == [(None, "/t/x.test.ts")]
+
+
+def test_r9_concurrent_true_counts_as_concurrent(tmp_path, monkeypatch):
+    w = World(tmp_path, monkeypatch, [])
+    (w.web / "tests" / "a.test.ts").write_text('describe("s", { concurrent: true }, () => {});\n', encoding="utf-8")
+    w.engine._concurrency.clear()
+    assert w.engine.unmarked_refs(w.rows) == frozenset(w.rows)
+
+
+def test_s5_the_unknown_reach_of_a_concurrent_file_reaches_the_baseline(tmp_path, monkeypatch):
+    real_test = os.path.realpath(tmp_path / "repo" / "web" / "tests" / "a.test.ts")
+    w = World(tmp_path, monkeypatch, [(_doc([_a("branch 1: a.b", "passed"), _a("branch 2 (x)", "passed")], real_test),
+                                       False, "")])
+    (w.web / "tests" / "a.test.ts").write_text("describe.concurrent('s', () => {});\n", encoding="utf-8")
+    w.engine._concurrency.clear()
+    res = w.engine.run(w.job, w.rows, 0, True, 10)
+    assert res.reach == {r: None for r in w.rows}
+
+
+def test_r10_a_longer_path_ending_like_a_switched_one_is_not_it(tmp_path):
+    real = "/p/web/src/a.ts"
+    for message, expected in ((f"{real}:1:2 x", "web/src/a.ts"), (f"at ({real}:1:2)", "web/src/a.ts"),
+                              (f"'{real}:1:2'", "web/src/a.ts"), (f"file://{real}:1:2", "web/src/a.ts"),
+                              (f"/other{real}:1:2", None), (f"x{real}:1:2", None)):
+        doc = {"testResults": [{"name": "/t/x.test.ts", "status": "failed", "assertionResults": [],
+                                "message": message}]}
+        errs = ew.load_errors(doc, {real: "web/src/a.ts"})
+        assert [e.path for e in errs] == [expected], message
