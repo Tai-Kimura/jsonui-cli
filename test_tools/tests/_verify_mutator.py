@@ -76,3 +76,26 @@ def render_all(platform: str, work: Path, swiftc_version: str = "", sources: dic
             sf.source, sf.language, [(s, ks[id(s)]) for s in kept.get(path, []) if id(s) in ks],
             [(f, ns[(path, f.decl_start)]) for f in M.entry_functions(sf)], M.Switch(path, work, swiftc_version))
     return out
+
+
+SMALL = {
+    "web": ("src/XViewModel.ts", "export class XViewModel {{\n  data = {{ a: 1 }};\n  run(): void {{\n{body}\n  }}\n{members}}}\n"),
+    "android": ("app/src/main/java/x/XViewModel.kt",
+                "package x\n\nclass XViewModel {{\n    fun run() {{\n{body}\n    }}\n{members}}}\n"),
+    "ios": ("Sources/X/XViewModel.swift", "final class XViewModel {{\n    func run() {{\n{body}\n    }}\n{members}}}\n"),
+}
+
+
+def small(platform: str, body: str, members: str = ""):
+    """(source, mutants) of a one-method ViewModel `XViewModel.run` with this body."""
+    path, shape = SMALL[platform]
+    source = shape.format(body=body, members=members)
+    spec = {"metadata": {"name": "X"}, "branchContracts": {"methods": {"run": {"branches": []}}}}
+    _plan, _sites, mutants = mutate(platform, {path: source}, spec, paths=[path])
+    return source, mutants
+
+
+def described(source: str, mutants) -> list[tuple[str, str, bool]]:
+    """(the site's line, stripped; operator; skipped_equivalent) of each mutant."""
+    lines = source.split("\n")
+    return [(lines[m.line - 1].strip(), m.operator, m.status == "skipped_equivalent") for m in mutants]
