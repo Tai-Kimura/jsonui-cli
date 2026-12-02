@@ -578,3 +578,50 @@ def test_real_case_c(app, web, capsys):
     assert record.validate_record(doc, strict=True) is None
     assert doc["responses"] == {"measured": False, "openapi": [], "ops": []}
     assert [(b["start"]["line"], b["kind"]) for b in doc["unexecuted"]["branches"]] == [(3, "ternary-else")]
+
+
+def test_real_a_class_the_run_did_not_execute_gets_no_extent(app, web, capsys):
+    """§11.5: a spec-named class whose file has no executed line (an interface-only repository) is
+    no implementation input, so it gets no extent and the record is written."""
+    _coverage_package(app)
+    repo = app / "src/repositories/UserRepository.ts"
+    write(repo, "export class UserRepository {\n  createUser(): void {\n    if (x) {\n      y();\n    }\n  }\n}\n")
+    cov = _coverage_doc(app)
+    cov[str(repo)] = {"path": str(repo), "statementMap": {"0": {"start": {"line": 3, "column": 4},
+                                                              "end": {"line": 5, "column": 5}}},
+                      "fnMap": {}, "branchMap": {}, "s": {"0": 0}, "f": {}, "b": {}}
+    web(vitest=_vitest_doc(app, statuses={}), coverage=cov, exit_code=0)
+    summary, _out, _err = _verify(app, capsys)
+    assert summary.exit == 0
+    doc = _record(summary)
+    assert not any(e["path"] == "src/repositories/UserRepository.ts" for e in doc["extents"])
+    assert not any(f["path"] == "src/repositories/UserRepository.ts" for f in doc["inputs"]["files"])
+
+
+def test_real_third_party_folders_are_no_implementation(app, web, capsys):
+    """§8 / §9.4: a covered file under a folder §9.3 skips (node_modules, .cache …) is not an
+    implementation input, so it never reads as changed during the run."""
+    _coverage_package(app)
+    vendored = app / "src/node_modules/lib/x.ts"
+    write(vendored, "export const x = 1;\n")
+    cov = _coverage_doc(app)
+    cov[str(vendored)] = {"path": str(vendored), "statementMap": {"0": {"start": {"line": 1, "column": 0},
+                                                                      "end": {"line": 1, "column": 19}}},
+                          "fnMap": {}, "branchMap": {}, "s": {"0": 1}, "f": {}, "b": {}}
+    web(vitest=_vitest_doc(app, statuses={}), coverage=cov, exit_code=0)
+    summary, _out, err = _verify(app, capsys)
+    assert summary.exit == 0, err
+    assert all("node_modules" not in r["path"] for r in _record(summary)["scope"]["real"])
+
+
+def test_real_related_files_outside_the_source_roots_do_not_read_as_changed(app, web, capsys):
+    """§9.4 step 1: relatedFiles outside sourceRoots are stat'ed into the snapshot."""
+    spec = json.loads((app / "docs/screens/json/register.spec.json").read_text())
+    spec["relatedFiles"] = [{"type": "Model", "path": "lib/Member.ts"}]
+    write(app / "docs/screens/json/register.spec.json", spec)
+    write(app / "lib/Member.ts", "export class Member {}\n")
+    regenerate(app)
+    web(vitest=_vitest_doc(app))      # no coverage package: §9.3's list, relatedFiles included
+    summary, _out, err = _verify(app, capsys)
+    assert summary.exit == 1 and not any("inputs changed" in line for line in err)
+    assert {"path": "lib/Member.ts", "executedLines": None} in _record(summary)["scope"]["real"]

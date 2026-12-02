@@ -260,3 +260,12 @@ def test_a_typescript_constructor_is_no_member_range(tmp_path):
     rows, _branches, _notes = _extents(root, web, read_web(out, ctx))
     assert not any(r["owner"]["name"] == "constructor" for r in rows)
     assert (VM, "method", "onSubmit") in _owner(rows)
+
+
+def test_a_spec_named_class_without_executed_lines_gets_no_extent(tmp_path):
+    """§11.5: extents only inside this run's implementation files."""
+    root, web, out, ctx = _setup(tmp_path, sources={
+        "src/repositories/UserRepository.ts": "export class UserRepository {\n  createUser(): void {}\n}\n"})
+    cov = read_web(out, ctx)
+    rows, _b, _n = _extents(root, web, cov)
+    assert not any(r["owner"]["name"] == "UserRepository" for r in rows)
