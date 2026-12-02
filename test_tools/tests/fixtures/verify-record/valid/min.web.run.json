@@ -1,0 +1,84 @@
+{
+  "format": "jsonui-verify-record",
+  "version": 1,
+  "kind": "run",
+  "screen": "min",
+  "platform": "web",
+  "tool": {
+    "name": "jsonui-test",
+    "version": "0.0.0"
+  },
+  "run": {
+    "at": "2026-12-02T01:14:00Z",
+    "durationMs": 10,
+    "command": [
+      "node",
+      "node_modules/vitest/vitest.mjs",
+      "run",
+      "tests/unit/generated/min.branches.test.ts",
+      "--reporter=json",
+      "--outputFile=<run>/web/min/vitest.json"
+    ],
+    "exit": 0
+  },
+  "inputs": {
+    "hash": "ff1662d942cb5388fbd58d24a7fca0bb42a6bfd988b1ee584a470dcb3bca3ef9",
+    "files": [
+      {
+        "path": "B.txt",
+        "role": "harness",
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      {
+        "path": "a.txt",
+        "role": "spec",
+        "sha256": "5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03"
+      },
+      {
+        "path": "src/あ.ts",
+        "role": "implementation",
+        "sha256": "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881"
+      }
+    ]
+  },
+  "tests": [
+    {
+      "method": "onTap",
+      "branch": 1,
+      "also": null,
+      "name": "min.onTap branch 1: (empty when)",
+      "status": "passed",
+      "durationMs": 1,
+      "failure": null
+    }
+  ],
+  "expected": [
+    {
+      "method": "onTap",
+      "branch": 1,
+      "also": null
+    }
+  ],
+  "unit": [],
+  "scope": {
+    "measured": false,
+    "real": [
+      {
+        "path": "src/あ.ts",
+        "executedLines": null
+      }
+    ],
+    "mocked": []
+  },
+  "extents": [],
+  "unexecuted": {
+    "measured": false,
+    "reason": "@vitest/coverage-v8 is not installed",
+    "branches": []
+  },
+  "responses": {
+    "measured": false,
+    "openapi": [],
+    "ops": []
+  }
+}

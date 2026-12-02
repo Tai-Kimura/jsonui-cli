@@ -1,0 +1,274 @@
+{
+  "format": "jsonui-verify-record",
+  "version": 1,
+  "kind": "mutation",
+  "screen": "all_values",
+  "platform": "ios",
+  "tool": {
+    "name": "jsonui-test",
+    "version": "0.0.0"
+  },
+  "run": {
+    "at": "2026-12-02T02:10:00Z",
+    "durationMs": 600000,
+    "command": [
+      "jsonui-test",
+      "verify",
+      "mutate",
+      "all_values",
+      "--platform",
+      "ios"
+    ],
+    "exit": 1
+  },
+  "inputs": {
+    "hash": "61d67909539a37e6891116833e1e95bfb65928227143754c0c57a5e7cfbcac64",
+    "files": [
+      {
+        "path": "docs/screens/json/all_values.spec.json",
+        "role": "spec",
+        "sha256": "6c9fc135254485683badfe6bc66ae14f8d1553026ce97b0650d0b10ea8ef0dc0"
+      },
+      {
+        "path": "ios/App/Helpers/Money.swift",
+        "role": "implementation",
+        "sha256": "abe3d08f3acf0a3c31644c964e0e67c9e6c2077ad791214e50c8f9f7762464b1"
+      },
+      {
+        "path": "ios/App/ViewModels/AllValuesViewModel.swift",
+        "role": "implementation",
+        "sha256": "31c0666536f6cac7503472f1e31b074c24b09c81580388138d376a5619f4add9"
+      },
+      {
+        "path": "ios/AppTests/BranchTests/AllValuesBranchHarness.swift",
+        "role": "harness",
+        "sha256": "d2738d301fe7acd997049f18097981dbc7d604fec7663671a323d917f51b6179"
+      },
+      {
+        "path": "ios/AppTests/BranchTests/AllValuesBranchesTest.swift",
+        "role": "generated-test",
+        "sha256": "c836af39435d2118641b4c21e22ce1c68bb99b69f24c9c519e2e5e5503525d69"
+      },
+      {
+        "path": "ios/AppTests/BranchTests/JsonuiBranchRuntime.swift",
+        "role": "runtime",
+        "sha256": "826464d68cd5cf72da2e86866ff8be9dcb08434882973021834df58404f12c78"
+      },
+      {
+        "path": "ios/AppTests/ContractTests/MoneyContractTests.swift",
+        "role": "unit-test",
+        "sha256": "146b194d35f4c652c4d6d020f52ecbf62e71ccde81b7409dde5f03945d543180"
+      }
+    ]
+  },
+  "complete": false,
+  "mutants": [
+    {
+      "id": "23d55a477e4755e51763b821292a4b125312730f",
+      "path": "ios/App/Helpers/Money.swift",
+      "line": 9,
+      "column": 22,
+      "endLine": 9,
+      "endColumn": 26,
+      "owner": {
+        "kind": "helper",
+        "name": "Money"
+      },
+      "operator": "literal",
+      "before": "true",
+      "after": "false",
+      "status": "build_error",
+      "killedBy": []
+    },
+    {
+      "id": "555e90082abc0a8681a0363c9c2849f9adb0a1b3",
+      "path": "ios/App/ViewModels/AllValuesViewModel.swift",
+      "line": 21,
+      "column": 15,
+      "endLine": 21,
+      "endColumn": 33,
+      "owner": {
+        "kind": "method",
+        "name": "onLoad"
+      },
+      "operator": "guard_off",
+      "before": "data.items.isEmpty",
+      "after": "false",
+      "status": "killed",
+      "killedBy": [
+        {
+          "method": "onLoad",
+          "branch": 1,
+          "also": null
+        }
+      ]
+    },
+    {
+      "id": "25b1ca7ab332e6231a86eac3aa4f286557490183",
+      "path": "ios/App/ViewModels/AllValuesViewModel.swift",
+      "line": 24,
+      "column": 12,
+      "endLine": 24,
+      "endColumn": 20,
+      "owner": {
+        "kind": "method",
+        "name": "onLoad"
+      },
+      "operator": "cond_negate",
+      "before": "page > 1",
+      "after": "!(page > 1)",
+      "status": "killed",
+      "killedBy": [
+        {
+          "method": "onLoad",
+          "branch": 2,
+          "also": "503"
+        },
+        {
+          "target": "Money",
+          "case": "formats_yen"
+        }
+      ]
+    },
+    {
+      "id": "d563e8d8e4613b8b3cf38017d9dc54f9e2011c9a",
+      "path": "ios/App/ViewModels/AllValuesViewModel.swift",
+      "line": 27,
+      "column": 20,
+      "endLine": 27,
+      "endColumn": 22,
+      "owner": {
+        "kind": "method",
+        "name": "onLoad"
+      },
+      "operator": "rel_swap",
+      "before": "==",
+      "after": "!=",
+      "status": "survived",
+      "killedBy": []
+    },
+    {
+      "id": "55613f8b3b85bb634a6fb60a84289229df43de12",
+      "path": "ios/App/ViewModels/AllValuesViewModel.swift",
+      "line": 30,
+      "column": 24,
+      "endLine": 30,
+      "endColumn": 26,
+      "owner": {
+        "kind": "method",
+        "name": "onLoad"
+      },
+      "operator": "logic_swap",
+      "before": "||",
+      "after": "&&",
+      "status": "no_coverage",
+      "killedBy": []
+    },
+    {
+      "id": "003fefb04bc9de220a3006604de322ad9dddc0d9",
+      "path": "ios/App/ViewModels/AllValuesViewModel.swift",
+      "line": 33,
+      "column": 9,
+      "endLine": 33,
+      "endColumn": 41,
+      "owner": {
+        "kind": "method",
+        "name": "onLoad"
+      },
+      "operator": "field_drop",
+      "before": "data.errorVisibility = \"visible\"",
+      "after": "",
+      "status": "timeout",
+      "killedBy": []
+    },
+    {
+      "id": "bb291ca4b68bb3430f7e506ae9c7be01998318a6",
+      "path": "ios/App/ViewModels/AllValuesViewModel.swift",
+      "line": 36,
+      "column": 9,
+      "endLine": 36,
+      "endColumn": 27,
+      "owner": {
+        "kind": "method",
+        "name": "onLoad"
+      },
+      "operator": "call_drop",
+      "before": "navigateToDetail()",
+      "after": "",
+      "status": "skipped_equivalent",
+      "killedBy": []
+    }
+  ],
+  "rows": [
+    {
+      "method": "onLoad",
+      "branch": 1,
+      "also": null,
+      "detected": "yes",
+      "killer": "555e90082abc0a8681a0363c9c2849f9adb0a1b3",
+      "mutantsTried": 1
+    },
+    {
+      "method": "onLoad",
+      "branch": 2,
+      "also": null,
+      "detected": "no",
+      "killer": null,
+      "mutantsTried": 2
+    },
+    {
+      "method": "onLoad",
+      "branch": 2,
+      "also": "503",
+      "detected": "yes",
+      "killer": "25b1ca7ab332e6231a86eac3aa4f286557490183",
+      "mutantsTried": 2
+    },
+    {
+      "method": "onLoad",
+      "branch": 3,
+      "also": null,
+      "detected": "unknown",
+      "killer": null,
+      "mutantsTried": 0
+    },
+    {
+      "method": "onLoad",
+      "branch": 4,
+      "also": null,
+      "detected": "not_applicable",
+      "killer": null,
+      "mutantsTried": 0
+    }
+  ],
+  "unit": [
+    {
+      "target": "Money",
+      "case": "formats_yen",
+      "detected": "yes",
+      "killer": "25b1ca7ab332e6231a86eac3aa4f286557490183",
+      "mutantsTried": 1
+    },
+    {
+      "target": "Money",
+      "case": "rejects_negative",
+      "detected": "no",
+      "killer": null,
+      "mutantsTried": 1
+    },
+    {
+      "target": "Money",
+      "case": "rounds_half_up",
+      "detected": "unknown",
+      "killer": null,
+      "mutantsTried": 0
+    },
+    {
+      "target": "Money",
+      "case": "parses_comma",
+      "detected": "not_applicable",
+      "killer": null,
+      "mutantsTried": 0
+    }
+  ]
+}

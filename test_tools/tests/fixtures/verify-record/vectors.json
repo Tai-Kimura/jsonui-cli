@@ -1,0 +1,458 @@
+{
+  "storeKey": [
+    {
+      "commonDir": "/work/shop/.git",
+      "appRel": ".",
+      "key": "ef5f398d8a83af45"
+    },
+    {
+      "commonDir": "/work/shop/.git",
+      "appRel": "mobile",
+      "key": "a9ecd40c4acffe28"
+    },
+    {
+      "commonDir": "/work/shop/.git",
+      "appRel": "apps/admin",
+      "key": "0e7d747698a9a5d4"
+    },
+    {
+      "commonDir": "/work/shop/.git/modules/web",
+      "appRel": ".",
+      "key": "86025acbb9a2545f"
+    },
+    {
+      "commonDir": "/work/shop/.git/worktrees/fix-409/modules/web",
+      "appRel": ".",
+      "key": "b9d53ba4e3d12f58"
+    },
+    {
+      "commonDir": "/work/店/.git",
+      "appRel": "アプリ",
+      "key": "12c054012adbbb36"
+    }
+  ],
+  "combinedHash": [
+    {
+      "files": [
+        {
+          "path": "a.txt",
+          "sha256": "5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03"
+        },
+        {
+          "path": "src/あ.ts",
+          "sha256": "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881"
+        },
+        {
+          "path": "B.txt",
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+      ],
+      "hash": "ff1662d942cb5388fbd58d24a7fca0bb42a6bfd988b1ee584a470dcb3bca3ef9"
+    },
+    {
+      "files": [
+        {
+          "path": "😀.txt",
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        {
+          "path": "Ａ.txt",
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        {
+          "path": "a/b.txt",
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        {
+          "path": "a.txt",
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        {
+          "path": "a-b.txt",
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+      ],
+      "hash": "3b34cb1f47f196b34028938497335474d14e4c7ab730b9ef1c038ef0faa673b2"
+    },
+    {
+      "files": [],
+      "hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  ],
+  "names": [
+    {
+      "platform": "web",
+      "screen": "register",
+      "describe": "register.onSubmit",
+      "title": "branch 3: data.isSubmitting=true",
+      "key": {
+        "method": "onSubmit",
+        "branch": 3,
+        "also": null
+      },
+      "control": false
+    },
+    {
+      "platform": "web",
+      "screen": "register",
+      "describe": "register.onSubmit",
+      "title": "branch 7: api.createUser=\"error_503\"",
+      "key": {
+        "method": "onSubmit",
+        "branch": 7,
+        "also": null
+      },
+      "control": false
+    },
+    {
+      "platform": "web",
+      "screen": "register",
+      "describe": "register.onSubmit",
+      "title": "branch 2: api.createUser=\"default\" [+500 via error_500]",
+      "key": {
+        "method": "onSubmit",
+        "branch": 2,
+        "also": "500"
+      },
+      "control": false
+    },
+    {
+      "platform": "web",
+      "screen": "register",
+      "describe": "register.onSubmit",
+      "title": "branch 2: harness.session=\"absent\" [control: session=present instead of absent]",
+      "key": {
+        "method": "onSubmit",
+        "branch": 2,
+        "also": null
+      },
+      "control": true
+    },
+    {
+      "platform": "web",
+      "screen": "register",
+      "describe": "register.onSubmit",
+      "title": "branch 2: api.createUser=\"default\" [+500 via error_500] [control: session=present instead of absent]",
+      "key": {
+        "method": "onSubmit",
+        "branch": 2,
+        "also": "500"
+      },
+      "control": true
+    },
+    {
+      "platform": "web",
+      "screen": "register",
+      "describe": "register.onSubmit",
+      "title": "branch 12: (empty when)",
+      "key": {
+        "method": "onSubmit",
+        "branch": 12,
+        "also": null
+      },
+      "control": false
+    },
+    {
+      "platform": "web",
+      "screen": "register",
+      "describe": "register.onSubmit",
+      "title": "branch 0: data.x=1",
+      "key": null,
+      "control": false
+    },
+    {
+      "platform": "web",
+      "screen": "register",
+      "describe": "register.onSubmit",
+      "title": "renders the form",
+      "key": null,
+      "control": false
+    },
+    {
+      "platform": "web",
+      "screen": "register",
+      "describe": "login.onSubmit",
+      "title": "branch 1: (empty when)",
+      "key": null,
+      "control": false
+    },
+    {
+      "platform": "android",
+      "name": "onSubmit branch 1",
+      "key": {
+        "method": "onSubmit",
+        "branch": 1,
+        "also": null
+      },
+      "control": false
+    },
+    {
+      "platform": "android",
+      "name": "onSubmit branch 2 also 500",
+      "key": {
+        "method": "onSubmit",
+        "branch": 2,
+        "also": "500"
+      },
+      "control": false
+    },
+    {
+      "platform": "android",
+      "name": "onSubmit branch 2 control",
+      "key": {
+        "method": "onSubmit",
+        "branch": 2,
+        "also": null
+      },
+      "control": true
+    },
+    {
+      "platform": "android",
+      "name": "on_submit branch 10 also 503 control",
+      "key": {
+        "method": "on_submit",
+        "branch": 10,
+        "also": "503"
+      },
+      "control": true
+    },
+    {
+      "platform": "android",
+      "name": "onSubmit branch 01",
+      "key": null,
+      "control": false
+    },
+    {
+      "platform": "android",
+      "name": "empty_is_none",
+      "key": null,
+      "control": false
+    },
+    {
+      "platform": "ios",
+      "name": "test_onSubmit_branch_1()",
+      "key": {
+        "method": "onSubmit",
+        "branch": 1,
+        "also": null
+      },
+      "control": false
+    },
+    {
+      "platform": "ios",
+      "name": "test_onSubmit_branch_2_also_500()",
+      "key": {
+        "method": "onSubmit",
+        "branch": 2,
+        "also": "500"
+      },
+      "control": false
+    },
+    {
+      "platform": "ios",
+      "name": "test_onSubmit_branch_2_control",
+      "key": {
+        "method": "onSubmit",
+        "branch": 2,
+        "also": null
+      },
+      "control": true
+    },
+    {
+      "platform": "ios",
+      "name": "test_select_branch_2_branch_1()",
+      "key": {
+        "method": "select_branch_2",
+        "branch": 1,
+        "also": null
+      },
+      "control": false
+    },
+    {
+      "platform": "ios",
+      "name": "test_a_branch_1_also_500_branch_2()",
+      "key": {
+        "method": "a_branch_1_also_500",
+        "branch": 2,
+        "also": null
+      },
+      "control": false
+    },
+    {
+      "platform": "ios",
+      "name": "test_empty_is_none()",
+      "key": null,
+      "control": false
+    },
+    {
+      "platform": "android",
+      "name": "送信 branch 1",
+      "key": null,
+      "control": false
+    },
+    {
+      "platform": "ios",
+      "name": "test_送信_branch_1()",
+      "key": null,
+      "control": false
+    },
+    {
+      "platform": "android",
+      "name": "onSubmit branch 1\n",
+      "key": null,
+      "control": false
+    },
+    {
+      "platform": "web",
+      "screen": "register",
+      "describe": "register.onSubmit",
+      "title": "branch 1: data.x=1\n",
+      "key": null,
+      "control": false
+    }
+  ],
+  "paths": [
+    {
+      "path": "a.txt",
+      "valid": true
+    },
+    {
+      "path": "web/src/a.ts",
+      "valid": true
+    },
+    {
+      "path": "../docs/x.json",
+      "valid": true
+    },
+    {
+      "path": "../../x",
+      "valid": true
+    },
+    {
+      "path": ".gitignore",
+      "valid": true
+    },
+    {
+      "path": "a/..b/c",
+      "valid": true
+    },
+    {
+      "path": "..a",
+      "valid": true
+    },
+    {
+      "path": "src/あ.ts",
+      "valid": true
+    },
+    {
+      "path": "",
+      "valid": false
+    },
+    {
+      "path": "/a",
+      "valid": false
+    },
+    {
+      "path": "a/",
+      "valid": false
+    },
+    {
+      "path": "a//b",
+      "valid": false
+    },
+    {
+      "path": "./a",
+      "valid": false
+    },
+    {
+      "path": "a/./b",
+      "valid": false
+    },
+    {
+      "path": "a/../b",
+      "valid": false
+    },
+    {
+      "path": "..",
+      "valid": false
+    },
+    {
+      "path": "../..",
+      "valid": false
+    },
+    {
+      "path": "a/..",
+      "valid": false
+    },
+    {
+      "path": "a\u0000b",
+      "valid": false
+    },
+    {
+      "path": "a\nb",
+      "valid": false
+    },
+    {
+      "path": "a.txt\n",
+      "valid": false
+    }
+  ],
+  "recordNames": [
+    {
+      "name": "register.web.run.json",
+      "parts": [
+        "register",
+        "web",
+        "run"
+      ]
+    },
+    {
+      "name": "a.b.web.run.json",
+      "parts": [
+        "a.b",
+        "web",
+        "run"
+      ]
+    },
+    {
+      "name": "_app.ios.mutation.json",
+      "parts": [
+        "_app",
+        "ios",
+        "mutation"
+      ]
+    },
+    {
+      "name": "店.android.run.json",
+      "parts": [
+        "店",
+        "android",
+        "run"
+      ]
+    },
+    {
+      "name": ".web.run.json",
+      "parts": null
+    },
+    {
+      "name": ".x.web.run.json",
+      "parts": null
+    },
+    {
+      "name": "x.tvos.run.json",
+      "parts": null
+    },
+    {
+      "name": ".x.web.run.json.1.ab.tmp",
+      "parts": null
+    },
+    {
+      "name": "x.web.run.json\n",
+      "parts": null
+    },
+    {
+      "name": "x.web.RUN.json",
+      "parts": null
+    }
+  ]
+}
