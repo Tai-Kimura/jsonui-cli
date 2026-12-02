@@ -78,6 +78,7 @@ pyenv local 3.11.0
 | `contracts baseline` | — | Record today's coverage entries once in `contracts_coverage_baseline.json`, then only shrink the file as they close — the gate passes on what it holds |
 | `verify run` | — | Run each screen's generated branch tests and unit-contract tests natively with coverage, and write the record `<screen>.<platform>.run.json` outside the project |
 | `verify status` | — | Summarise the verify records against the current tree (runs nothing); exit 0 / 1 / 2 / 3 for agents and CI |
+| `verify mutate` | — | Mutation-test the generated branch tests and unit-contract tests (one inserted bug at a time) and write `<screen>.<platform>.mutation.json` next to the run records |
 
 ### validate (v)
 
@@ -836,6 +837,65 @@ generates exactly what it did before. `verify run` and `verify status` take no
 such flags and read the config only, so a script that passes flags the config
 does not repeat makes `verify run` report the generated files as missing —
 move the values into `test.verify` and drop the flags.
+
+### verify mutate
+
+```
+jsonui-test verify mutate [SCREEN ...] [--platform web|android|ios ...] [--method M ...] [--target T ...]
+                          [--budget MIN] [--screen-budget MIN] [--lock-wait SEC]
+                          [--rows-only] [--force] [--dry-run] [--keep-work] [--json]
+```
+
+Run from the app directory, after `verify run`: `verify mutate` reads each pair's
+`<screen>.<platform>.run.json`, checks that the inputs it lists are unchanged,
+and skips the pair (naming the `verify run` command to run) when the record is
+missing or stale. It then inserts one small bug at a time into the code the
+branch tests and unit-contract tests reach (an early return that no longer
+returns, a negated condition, a swapped comparison or `&&`/`||`, a changed
+literal, a dropped state write, a dropped call), runs only the tests that reach
+it, and records for every row and unit case whether some bug made it fail
+(`detected`), in `<screen>.<platform>.mutation.json` next to the run record.
+Per row it tries the bugs only that row reaches first and stops at the first
+one the row catches. A mutant that only made a test time out does not count as
+detected.
+
+The user's working tree is not written: web runs vitest with a config kept
+outside the project that serves the changed sources; Android and iOS run in a
+throwaway copy of the project (`test.verify.mutate.cloneRoot`) under the work
+directory. Run `verify run` first. The work directory is
+`$JSONUI_TEST_VERIFY_WORK_DIR` when it is an absolute path, otherwise
+`~/.local/state/jsonui-test/verify-work`; a run removes what an earlier run
+that was killed left there. Results of units whose code and tests did not
+change carry over to the next run (`--force` starts again; with `--method` /
+`--target`, only the chosen units start again). `--dry-run` lists the mutants
+and runs nothing.
+
+**Configuration: `test.verify.mutate` in `jui.config.json`.** All keys are
+optional (keys starting with `_` are notes).
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `budgetMinutes` | number ≥ 0 | 60 | Time budget of a whole run, in minutes; 0 = no limit (`--budget` overrides) |
+| `screenBudgetMinutes` | `{web, android, ios}`, each a number ≥ 0 | `{"web": 10, "android": 20, "ios": 30}` | Time budget of one screen and platform, in minutes; 0 = no limit; a platform left out keeps its default (`--screen-budget` overrides for every platform) |
+| `cloneRoot` | string | `"."` | The directory copied for Android / iOS, relative to the app directory; it may go above the app with `..` but not outside the repository |
+| `cloneExclude` | array of strings | `[]` | Names or relative paths left out of the copy, in addition to the built-in list (`.git`, build outputs, `DerivedData`, …) |
+
+When a budget runs out, the pair is written with `complete: false` (rows not
+yet decided stay `unknown`) and the next run continues it; pairs not started
+are skipped.
+
+**Exit codes** (per screen and platform, composed 2 > 1 > 3 > 0):
+
+| Code | When |
+|---|---|
+| 2 | Cannot start or cannot go on: wrong arguments or `test.verify.mutate`, no such screen, a named platform not configured, the tree locked by another `verify`, a tool missing, the copy or the build failed, the tests did not pass with every mutant off |
+| 1 | A row or unit case not detected (`detected: "no"`) |
+| 3 | Unmeasured: a pair skipped (no or stale run record, nothing passed in it, not configured, budget, inputs changed during the run), a row or unit case `unknown`, or the closing run with every mutant off failed |
+| 0 | Otherwise. A row with no applicable mutation (`not_applicable`) does not make it 3 |
+
+`--dry-run` exits 0 or 2. An interrupted run (SIGINT, SIGTERM, SIGHUP) cleans
+up and exits with 128 + the signal number; the pair that was running writes
+nothing.
 
 ### Generated branch tests: the act window
 
