@@ -68,3 +68,13 @@ def test_a_pair_without_any_scope(tmp_path):
         assert r["detected"] == want and r["mutantsTried"] == 0 and r["killer"] is None
     assert [r["method"] for r in doc["rows"]] == [e["method"] for e in run["expected"]]
     assert pair.report.exit == 3 and doc["run"]["exit"] == 3
+
+
+def test_the_record_order_breaks_a_tie_by_operator_name_then_id():
+    source, mutants = F.small("web", "    if (this.data.a) return;")
+    assert [m.operator for m in mutants] == ["guard_off", "cond_negate"]          # the mutator's rank order
+    recs = [m.as_record() for m in mutants]
+    assert (recs[0]["line"], recs[0]["column"]) == (recs[1]["line"], recs[1]["column"])
+    assert [r["operator"] for r in sorted(recs, key=mt.record_order)] == ["cond_negate", "guard_off"]
+    a, b = dict(recs[0], operator="literal", id="b" * 40), dict(recs[0], operator="literal", id="a" * 40)
+    assert [r["id"] for r in sorted([a, b], key=mt.record_order)] == ["a" * 40, "b" * 40]
