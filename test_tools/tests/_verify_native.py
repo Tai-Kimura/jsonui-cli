@@ -1,0 +1,191 @@
+"""The native parts that make the shared verify app (fixtures/verify-app) run on Android and iOS.
+
+The fixture holds no build files (nor does its source of truth in the viewer's repository): this module copies the
+app into a throwaway git repository and writes Gradle's files or ios/Package.swift there, with pinned versions, the
+same "code writes the files" way as _android_runtime.py and _ios_simulators.py. L1's and L2's native tests use it.
+A missing tool skips, or fails when CI or the platform's JSONUI_REQUIRE_* variable is set (_android_runtime._missing).
+"""
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from tests import _android_runtime
+
+HERE = Path(__file__).resolve().parent
+APP = HERE / "fixtures" / "verify-app"
+
+#: The pinned versions. run-suites.sh prints them on one line (as it does _android_runtime.PINNED).
+GRADLE = "8.14"            # ~/.gradle/wrapper/dists/gradle-8.14-all/*/gradle-8.14/bin/gradle
+AGP = "8.13.2"             # com.android.tools.build:gradle (from Gradle's cache; --offline)
+KOTLIN = "2.2.20"          # org.jetbrains.kotlin.android
+SWIFT_TOOLS = "6.2"        # ios/Package.swift's swift-tools-version (.defaultIsolation needs 6.2)
+COMPILE_SDK = 36           # <Android SDK>/platforms/android-36
+TEST_LIBS = _android_runtime.PINNED   # the jars the generated tests' runtime uses
+#: The app's own code (ApiClient.kt) calls okhttp, okio and coroutines (implementation); the generated tests'
+#: harness uses kotlin.reflect.full (kotlin-reflect of KOTLIN). 06 section 19.3.
+MAIN_LIBS = [(a, v) for a, v in TEST_LIBS
+             if a in ("com.squareup.okhttp3/okhttp", "com.squareup.okio/okio-jvm", "org.jetbrains.kotlinx/kotlinx-coroutines-core-jvm")]
+REFLECT = ("org.jetbrains.kotlin/kotlin-reflect", KOTLIN)
+#: With this variable set (by a person, once, never by a test or run-suites.sh), gradlew goes without --offline and
+#: fills Gradle's cache from google() and mavenCentral() (06 section 19.3, "filling the cache").
+ONLINE = "JSONUI_VERIFY_NATIVE_ONLINE"
+
+GRADLE_CACHE = Path.home() / ".gradle" / "caches" / "modules-2" / "files-2.1"
+#: git without the user's configuration, hooks or signing, at a fixed date (00 section 7.1)
+GIT_ENV = {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null",
+           "GIT_AUTHOR_DATE": "2026-01-15T00:00:00+0000", "GIT_COMMITTER_DATE": "2026-01-15T00:00:00+0000"}
+GIT_ARGS = ["-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false",
+            "-c", "core.hooksPath=/dev/null", "-c", "init.defaultBranch=main"]
+IGNORE = "build/\n.gradle/\n.kotlin/\nlocal.properties\n.swiftpm/\n.build/\n"
+
+
+def _missing(why: str, require: str) -> None:
+    if os.environ.get("CI") or os.environ.get(require):
+        pytest.fail(why)
+    pytest.skip(why)
+
+
+def _git(cwd: Path, *args: str) -> None:
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(GIT_ENV)
+    subprocess.run(["git", *GIT_ARGS, *args], cwd=cwd, env=env, check=True, capture_output=True)
+
+
+def copy_app(dst: Path) -> Path:
+    """fixtures/verify-app copied to dst, made a git repository with one commit (no user settings, hooks or
+    signing; a fixed date). Returns dst."""
+    shutil.copytree(APP, dst)
+    _git(dst, "init", "-q")
+    _git(dst, "add", "-A")
+    _git(dst, "commit", "-q", "-m", "verify-app")
+    return dst
+
+
+def android_sdk() -> Path | None:
+    for v in (os.environ.get("ANDROID_HOME"), os.environ.get("ANDROID_SDK_ROOT")):
+        if v and Path(v).is_dir():
+            return Path(v)
+    home = Path.home() / "Library" / "Android" / "sdk"
+    return home if home.is_dir() else None
+
+
+def gradle_dist() -> Path | None:
+    found = sorted((Path.home() / ".gradle" / "wrapper" / "dists" / f"gradle-{GRADLE}-all").glob(f"*/gradle-{GRADLE}"))
+    found = [d for d in found if (d / "bin" / "gradle").is_file()]
+    return found[0] if found else None
+
+
+def _cached(group_artifact: str, version: str) -> bool:
+    return (GRADLE_CACHE / group_artifact / version).is_dir()
+
+
+def jdk17() -> Path | None:
+    """The JDK run-suites.sh uses: JAVA_HOME, else Homebrew's openjdk@17."""
+    for v in (os.environ.get("JAVA_HOME"), "/opt/homebrew/opt/openjdk@17"):
+        if v and (Path(v) / "bin" / "java").is_file():
+            return Path(v)
+    return None
+
+
+def android_project(app: Path) -> None:
+    """Gradle's files in app/android (06 section 19.3). A missing Android SDK, Gradle distribution, JDK 17, AGP,
+    Kotlin or TEST_LIBS jar skips or fails (JSONUI_REQUIRE_ANDROID_GRADLE). With JSONUI_VERIFY_NATIVE_ONLINE=1 the
+    cache is not checked and gradlew goes without --offline (the one run that fills the cache)."""
+    need = "JSONUI_REQUIRE_ANDROID_GRADLE"
+    online = os.environ.get(ONLINE) == "1"
+    check_cache = not online
+    sdk = android_sdk()
+    if sdk is None or not (sdk / "platforms" / f"android-{COMPILE_SDK}").is_dir():
+        _missing(f"no Android SDK with platforms/android-{COMPILE_SDK}", need)
+    dist = gradle_dist()
+    if dist is None:
+        _missing(f"no Gradle {GRADLE} distribution under ~/.gradle/wrapper/dists", need)
+    java = jdk17()
+    if java is None:
+        _missing("no JDK 17 (JAVA_HOME, or /opt/homebrew/opt/openjdk@17)", need)
+    for artifact, version in (() if not check_cache else (("com.android.tools.build/gradle", AGP),
+                              ("com.android.application/com.android.application.gradle.plugin", AGP))):
+        if not _cached(artifact, version):
+            _missing(f"{artifact.split('/')[1]}:{version} is not in the Gradle cache", need)
+    if check_cache and not any((GRADLE_CACHE / "com.android.tools.build" / "aapt2").glob(f"{AGP}-*")):
+        _missing(f"aapt2 {AGP} is not in the Gradle cache", need)
+    if check_cache and not _cached("org.jetbrains.kotlin/kotlin-gradle-plugin", KOTLIN):
+        _missing(f"org.jetbrains.kotlin:kotlin-gradle-plugin:{KOTLIN} is not in the Gradle cache", need)
+    for artifact, version in ([*TEST_LIBS, *MAIN_LIBS, REFLECT] if check_cache else []):
+        if not _cached(artifact, version):
+            _missing(f"{artifact}:{version} is not in the Gradle cache", need)
+    a = app / "android"
+    (a / "app").mkdir(parents=True, exist_ok=True)
+    (a / "settings.gradle.kts").write_text(
+        "pluginManagement { repositories { google(); mavenCentral() } }\n"
+        "dependencyResolutionManagement { repositories { google(); mavenCentral() } }\n"
+        'rootProject.name = "verify-app"\n'
+        'include(":app")\n', encoding="utf-8")
+    (a / "build.gradle.kts").write_text(
+        "plugins {\n"
+        f'    id("com.android.application") version "{AGP}" apply false\n'
+        f'    id("org.jetbrains.kotlin.android") version "{KOTLIN}" apply false\n'
+        "}\n", encoding="utf-8")
+    libs = ("".join(f'    implementation("{ga.replace("/", ":")}:{v}")\n' for ga, v in MAIN_LIBS)
+            + "".join(f'    testImplementation("{ga.replace("/", ":")}:{v}")\n' for ga, v in [*TEST_LIBS, REFLECT]))
+    (a / "app" / "build.gradle.kts").write_text(
+        "plugins {\n"
+        '    id("com.android.application")\n'
+        '    id("org.jetbrains.kotlin.android")\n'
+        "    jacoco\n"
+        "}\n"
+        "android {\n"
+        '    namespace = "com.example.verifyapp"\n'
+        f"    compileSdk = {COMPILE_SDK}\n"
+        "    defaultConfig { minSdk = 24 }\n"
+        "    buildTypes { debug { enableUnitTestCoverage = true } }\n"
+        # Java's target must match Kotlin's (17, the JDK the legs run on), or compileDebugKotlin stops
+        "    compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }\n"
+        "}\n"
+        "tasks.withType<Test> {\n"
+        "    configure<JacocoTaskExtension> {\n"
+        "        isIncludeNoLocationClasses = true\n"
+        '        excludes = listOf("jdk.internal.*")\n'
+        "    }\n"
+        "}\n"
+        "dependencies {\n" + libs + "}\n", encoding="utf-8")
+    # an application module needs a main manifest; the fixture has none (the namespace comes from Gradle)
+    manifest = a / "app" / "src" / "main" / "AndroidManifest.xml"
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    manifest.write_text('<?xml version="1.0" encoding="utf-8"?>\n'
+                        '<manifest xmlns:android="http://schemas.android.com/apk/res/android" />\n', encoding="utf-8")
+    (a / "gradle.properties").write_text("android.useAndroidX=true\norg.gradle.jvmargs=-Xmx2g\n", encoding="utf-8")
+    (a / "local.properties").write_text(f"sdk.dir={sdk}\n", encoding="utf-8")
+    gradlew = a / "gradlew"
+    offline = "" if online else " --offline"
+    gradlew.write_text(f'#!/bin/sh\nexport JAVA_HOME="{java}"\nexec "{dist}/bin/gradle"{offline} "$@"\n', encoding="utf-8")
+    gradlew.chmod(0o755)
+    (a / ".gitignore").write_text(IGNORE, encoding="utf-8")
+
+
+def ios_package(app: Path) -> None:
+    """ios/Package.swift (06 section 19.3). No xcrun skips or fails (JSONUI_REQUIRE_IOS_SIMULATORS)."""
+    if shutil.which("xcrun") is None:
+        _missing("no xcrun", "JSONUI_REQUIRE_IOS_SIMULATORS")
+    i = app / "ios"
+    i.mkdir(parents=True, exist_ok=True)
+    (i / "Package.swift").write_text(
+        f"// swift-tools-version:{SWIFT_TOOLS}\n"
+        "import PackageDescription\n"
+        "\n"
+        "let package = Package(\n"
+        '    name: "VerifyApp",\n'
+        "    platforms: [.iOS(.v17)],\n"
+        '    products: [.library(name: "VerifyApp", targets: ["VerifyApp"])],\n'
+        "    targets: [\n"
+        '        .target(name: "VerifyApp", path: "Sources/VerifyApp", swiftSettings: [.defaultIsolation(MainActor.self)]),\n'
+        '        .testTarget(name: "VerifyAppTests", dependencies: ["VerifyApp"], path: "Tests", sources: ["Generated", "Unit"],\n'
+        "                    swiftSettings: [.defaultIsolation(MainActor.self)]),\n"
+        "    ]\n"
+        ")\n", encoding="utf-8")
+    (i / ".gitignore").write_text(IGNORE, encoding="utf-8")
