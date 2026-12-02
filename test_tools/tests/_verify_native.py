@@ -31,6 +31,11 @@ TEST_LIBS = _android_runtime.PINNED   # the jars the generated tests' runtime us
 MAIN_LIBS = [(a, v) for a, v in TEST_LIBS
              if a in ("com.squareup.okhttp3/okhttp", "com.squareup.okio/okio-jvm", "org.jetbrains.kotlinx/kotlinx-coroutines-core-jvm")]
 REFLECT = ("org.jetbrains.kotlin/kotlin-reflect", KOTLIN)
+#: The generated tests run under RobolectricTestRunner, on Android 35 (not compileSdk). android-all is resolved by
+#: Gradle and handed to Robolectric offline (it never fetches, never writes ~/.m2). 06 section 19.3.
+ROBOLECTRIC = "4.18.1"
+ROBOLECTRIC_SDK = 35
+ANDROID_ALL = "15-robolectric-14663667-2-i7"   # robolectric 4.18.1's DefaultSdkProvider entry for SDK 35
 #: With this variable set (by a person, once, never by a test or run-suites.sh), gradlew goes without --offline and
 #: fills Gradle's cache from google() and mavenCentral() (06 section 19.3, "filling the cache").
 ONLINE = "JSONUI_VERIFY_NATIVE_ONLINE"
@@ -84,10 +89,23 @@ def _cached(group_artifact: str, version: str) -> bool:
     return (GRADLE_CACHE / group_artifact / version).is_dir()
 
 
+def _jdk_major(home: Path) -> str:
+    try:
+        for line in (home / "release").read_text(encoding="utf-8").splitlines():
+            if line.startswith("JAVA_VERSION="):
+                return line.split("=", 1)[1].strip().strip('"').split(".")[0]
+    except OSError:
+        pass
+    return ""
+
+
 def jdk17() -> Path | None:
-    """The JDK run-suites.sh uses: JAVA_HOME, else Homebrew's openjdk@17."""
-    for v in (os.environ.get("JAVA_HOME"), "/opt/homebrew/opt/openjdk@17"):
-        if v and (Path(v) / "bin" / "java").is_file():
+    """A JDK 17 (Gradle 8.14 does not run on 25): JAVA_HOME when it is 17 (as run-suites.sh exports it), else
+    Homebrew's openjdk@17, else what /usr/libexec/java_home -v 17 names."""
+    found = subprocess.run(["/usr/libexec/java_home", "-v", "17"], capture_output=True, text=True).stdout.strip() \
+        if Path("/usr/libexec/java_home").exists() else ""
+    for v in (os.environ.get("JAVA_HOME"), "/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home", found):
+        if v and (Path(v) / "bin" / "java").is_file() and _jdk_major(Path(v)) == "17":
             return Path(v)
     return None
 
@@ -116,7 +134,8 @@ def android_project(app: Path) -> None:
         _missing(f"aapt2 {AGP} is not in the Gradle cache", need)
     if check_cache and not _cached("org.jetbrains.kotlin/kotlin-gradle-plugin", KOTLIN):
         _missing(f"org.jetbrains.kotlin:kotlin-gradle-plugin:{KOTLIN} is not in the Gradle cache", need)
-    for artifact, version in ([*TEST_LIBS, *MAIN_LIBS, REFLECT] if check_cache else []):
+    for artifact, version in ([*TEST_LIBS, *MAIN_LIBS, REFLECT, ("org.robolectric/robolectric", ROBOLECTRIC),
+                               ("org.robolectric/android-all-instrumented", ANDROID_ALL)] if check_cache else []):
         if not _cached(artifact, version):
             _missing(f"{artifact}:{version} is not in the Gradle cache", need)
     a = app / "android"
@@ -132,7 +151,9 @@ def android_project(app: Path) -> None:
         f'    id("org.jetbrains.kotlin.android") version "{KOTLIN}" apply false\n'
         "}\n", encoding="utf-8")
     libs = ("".join(f'    implementation("{ga.replace("/", ":")}:{v}")\n' for ga, v in MAIN_LIBS)
-            + "".join(f'    testImplementation("{ga.replace("/", ":")}:{v}")\n' for ga, v in [*TEST_LIBS, REFLECT]))
+            + "".join(f'    testImplementation("{ga.replace("/", ":")}:{v}")\n' for ga, v in [*TEST_LIBS, REFLECT])
+            + f'    testImplementation("org.robolectric:robolectric:{ROBOLECTRIC}")\n'
+            + f'    robolectricRuntime("org.robolectric:android-all-instrumented:{ANDROID_ALL}")\n')
     (a / "app" / "build.gradle.kts").write_text(
         "plugins {\n"
         '    id("com.android.application")\n'
@@ -147,7 +168,15 @@ def android_project(app: Path) -> None:
         # Java's target must match Kotlin's (17, the JDK the legs run on), or compileDebugKotlin stops
         "    compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }\n"
         "}\n"
+        "val robolectricRuntime by configurations.creating\n"
+        "val robolectricDeps by tasks.registering(Copy::class) {\n"
+        "    from(robolectricRuntime)\n"
+        '    into(layout.buildDirectory.dir("robolectric-deps"))\n'
+        "}\n"
         "tasks.withType<Test> {\n"
+        '    dependsOn("robolectricDeps")\n'
+        '    systemProperty("robolectric.offline", "true")\n'
+        '    systemProperty("robolectric.dependency.dir", layout.buildDirectory.dir("robolectric-deps").get().asFile.absolutePath)\n'
         "    configure<JacocoTaskExtension> {\n"
         "        isIncludeNoLocationClasses = true\n"
         '        excludes = listOf("jdk.internal.*")\n'
@@ -159,6 +188,9 @@ def android_project(app: Path) -> None:
     manifest.parent.mkdir(parents=True, exist_ok=True)
     manifest.write_text('<?xml version="1.0" encoding="utf-8"?>\n'
                         '<manifest xmlns:android="http://schemas.android.com/apk/res/android" />\n', encoding="utf-8")
+    props = a / "app" / "src" / "test" / "resources" / "robolectric.properties"
+    props.parent.mkdir(parents=True, exist_ok=True)
+    props.write_text(f"sdk={ROBOLECTRIC_SDK}\n", encoding="utf-8")
     (a / "gradle.properties").write_text("android.useAndroidX=true\norg.gradle.jvmargs=-Xmx2g\n", encoding="utf-8")
     (a / "local.properties").write_text(f"sdk.dir={sdk}\n", encoding="utf-8")
     gradlew = a / "gradlew"
