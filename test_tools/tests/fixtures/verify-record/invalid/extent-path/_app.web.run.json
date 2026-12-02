@@ -1,0 +1,110 @@
+{
+  "format": "jsonui-verify-record",
+  "version": 1,
+  "kind": "run",
+  "screen": "_app",
+  "platform": "web",
+  "tool": {
+    "name": "jsonui-test",
+    "version": "0.0.0"
+  },
+  "run": {
+    "at": "2026-12-02T01:14:08Z",
+    "durationMs": 1830,
+    "command": [
+      "node",
+      "node_modules/vitest/vitest.mjs",
+      "run",
+      "tests/unit/contracts/ApiClient.contract.test.ts",
+      "--reporter=json",
+      "--outputFile=<run>/web/_app/vitest.json",
+      "--coverage.enabled=true",
+      "--coverage.provider=v8",
+      "--coverage.reporter=json",
+      "--coverage.reportsDirectory=<run>/web/_app/coverage",
+      "--coverage.reportOnFailure=true",
+      "--coverage.include=src/**/*.ts",
+      "--coverage.include=src/**/*.tsx",
+      "--coverage.thresholds.lines=0",
+      "--coverage.thresholds.statements=0",
+      "--coverage.thresholds.branches=0",
+      "--coverage.thresholds.functions=0",
+      "--coverage.thresholds.autoUpdate=false"
+    ],
+    "exit": 0
+  },
+  "inputs": {
+    "hash": "95c7b708eae3d73067036a3a83c4ae41f333d304522ee021c71901f53f403f62",
+    "files": [
+      {
+        "path": "docs/screens/json/app_contracts.spec.json",
+        "role": "spec",
+        "sha256": "e76f5f173111161294c1f2510627dc9f7638c929167b81c96c5ac15abe6063fe"
+      },
+      {
+        "path": "web/src/api/client.ts",
+        "role": "implementation",
+        "sha256": "b41edea0506294b40710cc7607325dd2ebec5f7a3f90ea32ca33d99ccf44899c"
+      },
+      {
+        "path": "web/tests/unit/contracts/ApiClient.contract.test.ts",
+        "role": "unit-test",
+        "sha256": "205b8a328c7d8da3f0a80d2ab5a41033d03e384a683cea6d5dc48d156db31653"
+      }
+    ]
+  },
+  "tests": [],
+  "expected": [],
+  "unit": [
+    {
+      "target": "ApiClient",
+      "case": "unauthorized_logs_out",
+      "name": "ApiClient unauthorized_logs_out",
+      "status": "passed",
+      "durationMs": 9,
+      "failure": null
+    },
+    {
+      "target": "ApiClient",
+      "case": "upgrade_required_shows_notice",
+      "name": "ApiClient upgrade_required_shows_notice",
+      "status": "passed",
+      "durationMs": 6,
+      "failure": null
+    }
+  ],
+  "scope": {
+    "measured": true,
+    "real": [
+      {
+        "path": "web/src/api/client.ts",
+        "executedLines": 31
+      }
+    ],
+    "mocked": []
+  },
+  "extents": [
+    {
+      "path": "a/../b",
+      "owner": {
+        "kind": "helper",
+        "name": "ApiClient"
+      },
+      "startLine": 1,
+      "endLine": 72,
+      "contracted": true,
+      "armsTotal": 8,
+      "armsUnexecuted": 0
+    }
+  ],
+  "unexecuted": {
+    "measured": true,
+    "reason": null,
+    "branches": []
+  },
+  "responses": {
+    "measured": false,
+    "openapi": [],
+    "ops": []
+  }
+}

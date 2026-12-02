@@ -1,0 +1,593 @@
+{
+  "format": "jsonui-verify-record",
+  "version": 1,
+  "kind": "run",
+  "screen": "register",
+  "platform": "web",
+  "tool": {
+    "name": "jsonui-test",
+    "version": "0.0.0"
+  },
+  "run": {
+    "at": "2026-12-02T01:14:00Z",
+    "durationMs": 6240,
+    "command": [
+      "node",
+      "node_modules/vitest/vitest.mjs",
+      "run",
+      "tests/unit/generated/register.branches.test.ts",
+      "tests/unit/contracts/PasswordStrength.contract.test.ts",
+      "--reporter=json",
+      "--outputFile=<run>/web/register/vitest.json",
+      "--coverage.enabled=true",
+      "--coverage.provider=v8",
+      "--coverage.reporter=json",
+      "--coverage.reportsDirectory=<run>/web/register/coverage",
+      "--coverage.reportOnFailure=true",
+      "--coverage.include=src/**/*.ts",
+      "--coverage.include=src/**/*.tsx",
+      "--coverage.thresholds.lines=0",
+      "--coverage.thresholds.statements=0",
+      "--coverage.thresholds.branches=0",
+      "--coverage.thresholds.functions=0",
+      "--coverage.thresholds.autoUpdate=false"
+    ],
+    "exit": 0
+  },
+  "inputs": {
+    "hash": "25e9879e7879dda533f64d3581405427641aa2ffbd9e53dfb9335d94aaa8f171",
+    "files": [
+      {
+        "path": "docs/screens/json/register.spec.json",
+        "role": "spec",
+        "sha256": "65f8a63bf8ef2241b3b55cac70e1e6648b8c7e1948583a89b0bab134d7c4511e"
+      },
+      {
+        "path": "tests/mocks/generated/members/createUser.mock.json",
+        "role": "mock",
+        "sha256": "38e7bda89671e09542d29f2ed3363e4f1a0eb62608ca34793bd3229c360cf26b"
+      },
+      {
+        "path": "web/src/api/client.ts",
+        "role": "implementation",
+        "sha256": "b41edea0506294b40710cc7607325dd2ebec5f7a3f90ea32ca33d99ccf44899c"
+      },
+      {
+        "path": "web/src/helpers/EmailNormalizer.ts",
+        "role": "implementation",
+        "sha256": "636c6f44e865e6fe9d63b8d88c5cd025f40715f691662713f36cf3a283a23ca6"
+      },
+      {
+        "path": "web/src/helpers/PasswordStrength.ts",
+        "role": "implementation",
+        "sha256": "07afa396b08e450ce373a53abc90dd6d158946155ea13523a2132d9c195c3510"
+      },
+      {
+        "path": "web/src/repositories/UserRepository.ts",
+        "role": "implementation",
+        "sha256": "90727202b18bbb35d4715cea929a2bda450a04fa201ec3b3b60ed265604b949f"
+      },
+      {
+        "path": "web/src/usecases/RegisterUseCase.ts",
+        "role": "implementation",
+        "sha256": "51035d2146b03884de866935089a03e3a41992f343b17d46746dac5a0aa4ac4c"
+      },
+      {
+        "path": "web/src/viewmodels/RegisterViewModel.ts",
+        "role": "implementation",
+        "sha256": "846efeb892c4ab47b3bd257db149a0520413cdc961d4e1b3e2863afc5f0270b4"
+      },
+      {
+        "path": "web/tests/unit/branch-harness/register.ts",
+        "role": "harness",
+        "sha256": "2cd7e9d1c109ae2d001f83cf30e128e2f10d4bfab16c988e50211ec0c660f6ac"
+      },
+      {
+        "path": "web/tests/unit/contracts/PasswordStrength.contract.test.ts",
+        "role": "unit-test",
+        "sha256": "45b8491aabf454921433675574c09153bcfd73b7f4d007836b472688a7cd8eb2"
+      },
+      {
+        "path": "web/tests/unit/generated/jsonui-branch-runtime.ts",
+        "role": "runtime",
+        "sha256": "1173786d45a8b5547de3f05091825d6b9c4eebb900c52ee31b32bfe89a4a5640"
+      },
+      {
+        "path": "web/tests/unit/generated/register.branches.test.ts",
+        "role": "generated-test",
+        "sha256": "170bfdefa41a36ee4b61ba27ec7803cd19e22f43769615ca11e206a81edd434b"
+      }
+    ]
+  },
+  "tests": [
+    {
+      "method": "onSubmit",
+      "branch": 1,
+      "also": null,
+      "name": "register.onSubmit branch 1: data.email=\"\"",
+      "status": "passed",
+      "durationMs": 14,
+      "failure": null
+    },
+    {
+      "method": "onSubmit",
+      "branch": 2,
+      "also": null,
+      "name": "register.onSubmit branch 2: data.passwordStrength=\"weak\"",
+      "status": "passed",
+      "durationMs": 12,
+      "failure": null
+    },
+    {
+      "method": "onSubmit",
+      "branch": 3,
+      "also": null,
+      "name": "register.onSubmit branch 3: data.isSubmitting=true",
+      "status": "passed",
+      "durationMs": 11,
+      "failure": null
+    },
+    {
+      "method": "onSubmit",
+      "branch": 4,
+      "also": null,
+      "name": "register.onSubmit branch 4: api.createUser=\"default\"",
+      "status": "passed",
+      "durationMs": 23,
+      "failure": null
+    },
+    {
+      "method": "onSubmit",
+      "branch": 5,
+      "also": null,
+      "name": "register.onSubmit branch 5: api.createUser=\"error_409\"",
+      "status": "passed",
+      "durationMs": 21,
+      "failure": null
+    },
+    {
+      "method": "onSubmit",
+      "branch": 6,
+      "also": null,
+      "name": "register.onSubmit branch 6: api.createUser=\"error_422\"",
+      "status": "passed",
+      "durationMs": 19,
+      "failure": null
+    },
+    {
+      "method": "onSubmit",
+      "branch": 7,
+      "also": null,
+      "name": "register.onSubmit branch 7: api.createUser=\"error_503\"",
+      "status": "passed",
+      "durationMs": 20,
+      "failure": null
+    },
+    {
+      "method": "onEmailChanged",
+      "branch": 1,
+      "also": null,
+      "name": "register.onEmailChanged branch 1: arg.value=\"\"",
+      "status": "passed",
+      "durationMs": 9,
+      "failure": null
+    },
+    {
+      "method": "onEmailChanged",
+      "branch": 2,
+      "also": null,
+      "name": "register.onEmailChanged branch 2: arg.value=\"abc\"",
+      "status": "passed",
+      "durationMs": 10,
+      "failure": null
+    },
+    {
+      "method": "onEmailChanged",
+      "branch": 3,
+      "also": null,
+      "name": "register.onEmailChanged branch 3: arg.value=\"abc@example.com\"",
+      "status": "passed",
+      "durationMs": 10,
+      "failure": null
+    },
+    {
+      "method": "onEmailChanged",
+      "branch": 4,
+      "also": null,
+      "name": "register.onEmailChanged branch 4: arg.value=\"ａｂｃ@example.com\"",
+      "status": "passed",
+      "durationMs": 11,
+      "failure": null
+    },
+    {
+      "method": "onPasswordChanged",
+      "branch": 1,
+      "also": null,
+      "name": "register.onPasswordChanged branch 1: arg.value=\"abc\"",
+      "status": "passed",
+      "durationMs": 9,
+      "failure": null
+    },
+    {
+      "method": "onPasswordChanged",
+      "branch": 2,
+      "also": null,
+      "name": "register.onPasswordChanged branch 2: arg.value=\"abcdefgh\"",
+      "status": "passed",
+      "durationMs": 10,
+      "failure": null
+    },
+    {
+      "method": "onPasswordChanged",
+      "branch": 3,
+      "also": null,
+      "name": "register.onPasswordChanged branch 3: arg.value=\"abc123!?wxyz\"",
+      "status": "passed",
+      "durationMs": 10,
+      "failure": null
+    }
+  ],
+  "expected": [
+    {
+      "method": "onSubmit",
+      "branch": 1,
+      "also": null
+    },
+    {
+      "method": "onSubmit",
+      "branch": 2,
+      "also": null
+    },
+    {
+      "method": "onSubmit",
+      "branch": 3,
+      "also": null
+    },
+    {
+      "method": "onSubmit",
+      "branch": 4,
+      "also": null
+    },
+    {
+      "method": "onSubmit",
+      "branch": 5,
+      "also": null
+    },
+    {
+      "method": "onSubmit",
+      "branch": 6,
+      "also": null
+    },
+    {
+      "method": "onSubmit",
+      "branch": 7,
+      "also": null
+    },
+    {
+      "method": "onEmailChanged",
+      "branch": 1,
+      "also": null
+    },
+    {
+      "method": "onEmailChanged",
+      "branch": 2,
+      "also": null
+    },
+    {
+      "method": "onEmailChanged",
+      "branch": 3,
+      "also": null
+    },
+    {
+      "method": "onEmailChanged",
+      "branch": 4,
+      "also": null
+    },
+    {
+      "method": "onPasswordChanged",
+      "branch": 1,
+      "also": null
+    },
+    {
+      "method": "onPasswordChanged",
+      "branch": 2,
+      "also": null
+    },
+    {
+      "method": "onPasswordChanged",
+      "branch": 3,
+      "also": null
+    }
+  ],
+  "unit": [
+    {
+      "target": "PasswordStrength",
+      "case": "empty_is_none",
+      "name": "PasswordStrength empty_is_none",
+      "status": "passed",
+      "durationMs": 3,
+      "failure": null
+    },
+    {
+      "target": "PasswordStrength",
+      "case": "letters_only_is_weak",
+      "name": "PasswordStrength letters_only_is_weak",
+      "status": "passed",
+      "durationMs": 2,
+      "failure": null
+    },
+    {
+      "target": "PasswordStrength",
+      "case": "letters_and_digits_is_medium",
+      "name": "PasswordStrength letters_and_digits_is_medium",
+      "status": "passed",
+      "durationMs": 2,
+      "failure": null
+    },
+    {
+      "target": "PasswordStrength",
+      "case": "with_symbol_is_strong",
+      "name": "PasswordStrength with_symbol_is_strong",
+      "status": "passed",
+      "durationMs": 2,
+      "failure": null
+    }
+  ],
+  "scope": {
+    "measured": true,
+    "real": [
+      {
+        "path": "web/src/api/client.ts",
+        "executedLines": 18
+      },
+      {
+        "path": "web/src/helpers/EmailNormalizer.ts",
+        "executedLines": 9
+      },
+      {
+        "path": "web/src/helpers/PasswordStrength.ts",
+        "executedLines": 7
+      },
+      {
+        "path": "web/src/repositories/UserRepository.ts",
+        "executedLines": 3
+      },
+      {
+        "path": "web/src/usecases/RegisterUseCase.ts",
+        "executedLines": 3
+      },
+      {
+        "path": "web/src/viewmodels/RegisterViewModel.ts",
+        "executedLines": 41
+      }
+    ],
+    "mocked": [
+      {
+        "op": "createUser",
+        "method": "POST",
+        "path": "/members",
+        "scenarios": [
+          "default",
+          "error_409",
+          "error_422",
+          "error_500",
+          "error_503"
+        ]
+      }
+    ]
+  },
+  "extents": [
+    {
+      "path": "web/src/helpers/EmailNormalizer.ts",
+      "owner": {
+        "kind": "helper",
+        "name": "EmailNormalizer"
+      },
+      "startLine": 1,
+      "endLine": 19,
+      "contracted": false,
+      "armsTotal": 6,
+      "armsUnexecuted": 2
+    },
+    {
+      "path": "web/src/helpers/PasswordStrength.ts",
+      "owner": {
+        "kind": "helper",
+        "name": "PasswordStrength"
+      },
+      "startLine": 1,
+      "endLine": 10,
+      "contracted": true,
+      "armsTotal": 9,
+      "armsUnexecuted": 0
+    },
+    {
+      "path": "web/src/repositories/UserRepository.ts",
+      "owner": {
+        "kind": "helper",
+        "name": "UserRepository"
+      },
+      "startLine": 1,
+      "endLine": 6,
+      "contracted": false,
+      "armsTotal": 0,
+      "armsUnexecuted": 0
+    },
+    {
+      "path": "web/src/usecases/RegisterUseCase.ts",
+      "owner": {
+        "kind": "helper",
+        "name": "RegisterUseCase"
+      },
+      "startLine": 1,
+      "endLine": 6,
+      "contracted": false,
+      "armsTotal": 0,
+      "armsUnexecuted": 0
+    },
+    {
+      "path": "web/src/viewmodels/RegisterViewModel.ts",
+      "owner": {
+        "kind": "method",
+        "name": "onSubmit"
+      },
+      "startLine": 51,
+      "endLine": 78,
+      "contracted": true,
+      "armsTotal": 12,
+      "armsUnexecuted": 0
+    },
+    {
+      "path": "web/src/viewmodels/RegisterViewModel.ts",
+      "owner": {
+        "kind": "method",
+        "name": "onEmailChanged"
+      },
+      "startLine": 80,
+      "endLine": 91,
+      "contracted": true,
+      "armsTotal": 4,
+      "armsUnexecuted": 0
+    },
+    {
+      "path": "web/src/viewmodels/RegisterViewModel.ts",
+      "owner": {
+        "kind": "method",
+        "name": "onPasswordChanged"
+      },
+      "startLine": 93,
+      "endLine": 99,
+      "contracted": true,
+      "armsTotal": 2,
+      "armsUnexecuted": 0
+    }
+  ],
+  "unexecuted": {
+    "measured": true,
+    "reason": null,
+    "branches": [
+      {
+        "id": "abae5a2ae965756f2a82acae1e327b1fc7e162a4",
+        "path": "web/src/helpers/EmailNormalizer.ts",
+        "start": {
+          "line": 8,
+          "column": 14
+        },
+        "end": {
+          "line": 12,
+          "column": 8
+        },
+        "kind": "if-then",
+        "precision": "arm",
+        "excerpt": "} else if (ch === \"＠\") {",
+        "owner": {
+          "kind": "helper",
+          "name": "EmailNormalizer"
+        },
+        "tags": [],
+        "suppressed": null
+      },
+      {
+        "id": "1d0af8d2c9edcb1f1b914f855541cb2916592720",
+        "path": "web/src/helpers/EmailNormalizer.ts",
+        "start": {
+          "line": 14,
+          "column": 5
+        },
+        "end": {
+          "line": 16,
+          "column": 6
+        },
+        "kind": "if-then",
+        "precision": "arm",
+        "excerpt": "if (out !== out.trim()) {",
+        "owner": {
+          "kind": "helper",
+          "name": "EmailNormalizer"
+        },
+        "tags": [],
+        "suppressed": null
+      },
+      {
+        "id": "254c1b16e37433e83d1239bf1e418890dd5cf2ee",
+        "path": "web/src/viewmodels/RegisterViewModel.ts",
+        "start": {
+          "line": 68,
+          "column": 7
+        },
+        "end": {
+          "line": 68,
+          "column": 69
+        },
+        "kind": "if-then",
+        "precision": "arm",
+        "excerpt": "if (import.meta.env.DEV) console.warn(\"submit failed\", error);",
+        "owner": {
+          "kind": "method",
+          "name": "onSubmit"
+        },
+        "tags": [
+          "logging"
+        ],
+        "suppressed": {
+          "rule": "logging",
+          "reason": "the arm only logs"
+        }
+      }
+    ]
+  },
+  "responses": {
+    "measured": true,
+    "openapi": [
+      {
+        "path": "docs/api/openapi.yaml",
+        "sha256": "6e8f41e20dedc6fbb3912f68e77ed960144064634a0d0f26102d737f4642fd31"
+      }
+    ],
+    "ops": [
+      {
+        "op": "createUser",
+        "method": "POST",
+        "path": "/members",
+        "viewModelMethod": "onSubmit",
+        "statuses": [
+          {
+            "status": "201",
+            "state": "covered",
+            "by": null,
+            "reason": null,
+            "branch": 4
+          },
+          {
+            "status": "409",
+            "state": "covered",
+            "by": null,
+            "reason": null,
+            "branch": 5
+          },
+          {
+            "status": "422",
+            "state": "covered",
+            "by": null,
+            "reason": null,
+            "branch": 6
+          },
+          {
+            "status": "500",
+            "state": "excluded",
+            "by": "unreachable",
+            "reason": "サーバーは 500 を返さない",
+            "branch": null
+          },
+          {
+            "status": "503",
+            "state": "covered",
+            "by": null,
+            "reason": null,
+            "branch": 7
+          }
+        ]
+      }
+    ]
+  }
+}

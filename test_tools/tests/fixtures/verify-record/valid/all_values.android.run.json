@@ -1,0 +1,727 @@
+{
+  "format": "jsonui-verify-record",
+  "version": 1,
+  "kind": "run",
+  "screen": "all_values",
+  "platform": "android",
+  "tool": {
+    "name": "jsonui-test",
+    "version": "0.0.0"
+  },
+  "run": {
+    "at": "2026-12-02T02:00:00Z",
+    "durationMs": 95000,
+    "command": [
+      "./gradlew",
+      "--continue",
+      ":app:testDevDebugUnitTest",
+      "--tests",
+      "com.example.app.branchtests.AllValuesBranchesTest",
+      "--tests",
+      "com.example.app.unittests.MoneyContractTest"
+    ],
+    "exit": 1
+  },
+  "inputs": {
+    "hash": "235a926dc917af6d80f0d7f8ffdc56bcaa7283def4bfe5a95555108b0fe00fac",
+    "files": [
+      {
+        "path": "../shared/Money.kt",
+        "role": "implementation",
+        "sha256": "cf8de4f555a49f0587510da7f2e1fcae565b9736ce1cfded882bfd7ea8bc5ff1"
+      },
+      {
+        "path": "android/app/src/main/java/com/example/app/viewmodels/AllValuesViewModel.kt",
+        "role": "implementation",
+        "sha256": "73340d85eb855d76ee2d1e30a82d6a3eda2c49bb8a975f13bcfa228fa905b09b"
+      },
+      {
+        "path": "android/app/src/test/java/com/example/app/branchtests/AllValuesBranchHarness.kt",
+        "role": "harness",
+        "sha256": "567a18a98f53f2dc4e81625a3e09c84e7d764d8a7e7d9aa93e1c79d19cc8df01"
+      },
+      {
+        "path": "android/app/src/test/java/com/example/app/branchtests/AllValuesBranchesTest.kt",
+        "role": "generated-test",
+        "sha256": "1900b9ea8270b457dface70edd8d2b9e026d826f839c445b08fa9800eaabdf27"
+      },
+      {
+        "path": "android/app/src/test/java/com/example/app/branchtests/JsonuiBranchRuntime.kt",
+        "role": "runtime",
+        "sha256": "97cdbbe556ee52d02e2912a757aff2adbd7ecbc4bd1cb11157035cf206320c89"
+      },
+      {
+        "path": "android/app/src/test/java/com/example/app/unittests/MoneyContractTest.kt",
+        "role": "unit-test",
+        "sha256": "fdf9be057cee0a0b7601cafed170009e9ac93994b5ee4b48a570332b42aaee82"
+      },
+      {
+        "path": "docs/screens/json/all_values.spec.json",
+        "role": "spec",
+        "sha256": "6c9fc135254485683badfe6bc66ae14f8d1553026ce97b0650d0b10ea8ef0dc0"
+      },
+      {
+        "path": "tests/mocks/generated/items/listItems.mock.json",
+        "role": "mock",
+        "sha256": "4451412001ababdd3e7f7f40dd817e1575eb28f9404f50fc3f3055ae8221fe47"
+      }
+    ]
+  },
+  "tests": [
+    {
+      "method": "onLoad",
+      "branch": 1,
+      "also": null,
+      "name": "onLoad branch 1",
+      "status": "passed",
+      "durationMs": 823,
+      "failure": null
+    },
+    {
+      "method": "onLoad",
+      "branch": 2,
+      "also": null,
+      "name": "onLoad branch 2",
+      "status": "failed",
+      "durationMs": 1204,
+      "failure": {
+        "message": "expected:<visible> but was:<gone>"
+      }
+    },
+    {
+      "method": "onLoad",
+      "branch": 2,
+      "also": "503",
+      "name": "onLoad branch 2 also 503",
+      "status": "skipped",
+      "durationMs": null,
+      "failure": null
+    }
+  ],
+  "expected": [
+    {
+      "method": "onLoad",
+      "branch": 1,
+      "also": null
+    },
+    {
+      "method": "onLoad",
+      "branch": 2,
+      "also": null
+    },
+    {
+      "method": "onLoad",
+      "branch": 2,
+      "also": "503"
+    },
+    {
+      "method": "onLoad",
+      "branch": 3,
+      "also": null
+    }
+  ],
+  "unit": [
+    {
+      "target": "Money",
+      "case": "formats_yen",
+      "name": "formats_yen",
+      "status": "passed",
+      "durationMs": 12,
+      "failure": null
+    },
+    {
+      "target": "Money",
+      "case": "rejects_negative",
+      "name": "rejects_negative",
+      "status": "failed",
+      "durationMs": 8,
+      "failure": {
+        "message": "java.lang.AssertionError"
+      }
+    },
+    {
+      "target": "Money",
+      "case": "rounds_half_up",
+      "name": "rounds_half_up",
+      "status": "skipped",
+      "durationMs": null,
+      "failure": null
+    },
+    {
+      "target": "Money",
+      "case": "parses_comma",
+      "name": null,
+      "status": "missing",
+      "durationMs": null,
+      "failure": null
+    }
+  ],
+  "scope": {
+    "measured": true,
+    "real": [
+      {
+        "path": "../shared/Money.kt",
+        "executedLines": 5
+      },
+      {
+        "path": "android/app/src/main/java/com/example/app/viewmodels/AllValuesViewModel.kt",
+        "executedLines": 37
+      }
+    ],
+    "mocked": [
+      {
+        "op": "listItems",
+        "method": "GET",
+        "path": "/items",
+        "scenarios": [
+          "default",
+          "error_503"
+        ]
+      },
+      {
+        "op": "ItemRepository.deleteItem",
+        "method": "DELETE",
+        "path": "/items/{id}",
+        "scenarios": [
+          "default"
+        ]
+      }
+    ]
+  },
+  "extents": [
+    {
+      "path": "../shared/Money.kt",
+      "owner": {
+        "kind": "helper",
+        "name": "Money"
+      },
+      "startLine": 1,
+      "endLine": 40,
+      "contracted": true,
+      "armsTotal": 6,
+      "armsUnexecuted": 1
+    },
+    {
+      "path": "android/app/src/main/java/com/example/app/viewmodels/AllValuesViewModel.kt",
+      "owner": {
+        "kind": "method",
+        "name": "onLoad"
+      },
+      "startLine": 20,
+      "endLine": 64,
+      "contracted": true,
+      "armsTotal": 16,
+      "armsUnexecuted": 11
+    },
+    {
+      "path": "android/app/src/main/java/com/example/app/viewmodels/AllValuesViewModel.kt",
+      "owner": {
+        "kind": "method",
+        "name": "onRetry"
+      },
+      "startLine": 66,
+      "endLine": 70,
+      "contracted": false,
+      "armsTotal": 0,
+      "armsUnexecuted": 0
+    }
+  ],
+  "unexecuted": {
+    "measured": true,
+    "reason": null,
+    "branches": [
+      {
+        "id": "38ca8a98f76071a65d967484539ac4c187bb353a",
+        "path": "../shared/Money.kt",
+        "start": {
+          "line": 12,
+          "column": 5
+        },
+        "end": {
+          "line": 12,
+          "column": 39
+        },
+        "kind": "if-then",
+        "precision": "arm",
+        "excerpt": "if (amount < 0) return \"-\" + abs()",
+        "owner": {
+          "kind": "helper",
+          "name": "Money"
+        },
+        "tags": [],
+        "suppressed": {
+          "rule": "generated",
+          "reason": "inside a GENERATED_CODE marker region"
+        }
+      },
+      {
+        "id": "86a6bd2fe622bd2c3aaa2d0a28a6c9452feb7cc7",
+        "path": "../shared/Money.kt",
+        "start": {
+          "line": 18,
+          "column": 5
+        },
+        "end": {
+          "line": 20,
+          "column": 6
+        },
+        "kind": "if-then",
+        "precision": "arm",
+        "excerpt": "if (scale > 2) {",
+        "owner": {
+          "kind": "helper",
+          "name": "Money"
+        },
+        "tags": [],
+        "suppressed": null
+      },
+      {
+        "id": "7f5f738d573259c690289eff70c5dc9c6adc5e20",
+        "path": "android/app/src/main/java/com/example/app/viewmodels/AllValuesViewModel.kt",
+        "start": {
+          "line": 22,
+          "column": 9
+        },
+        "end": {
+          "line": 24,
+          "column": 10
+        },
+        "kind": "if-then",
+        "precision": "arm",
+        "excerpt": "if (items.isEmpty()) {",
+        "owner": {
+          "kind": "method",
+          "name": "onLoad"
+        },
+        "tags": [
+          "early-exit"
+        ],
+        "suppressed": null
+      },
+      {
+        "id": "6fd6e8a67ff7df8ade4b60247129a4a8d3ce9d7d",
+        "path": "android/app/src/main/java/com/example/app/viewmodels/AllValuesViewModel.kt",
+        "start": {
+          "line": 26,
+          "column": 16
+        },
+        "end": {
+          "line": 28,
+          "column": 10
+        },
+        "kind": "if-else",
+        "precision": "arm",
+        "excerpt": "} else {",
+        "owner": {
+          "kind": "method",
+          "name": "onLoad"
+        },
+        "tags": [
+          "marker-without-reason"
+        ],
+        "suppressed": null
+      },
+      {
+        "id": "4ee47c1148b98b81d6287a96adff604cf8f040d7",
+        "path": "android/app/src/main/java/com/example/app/viewmodels/AllValuesViewModel.kt",
+        "start": {
+          "line": 30,
+          "column": 9
+        },
+        "end": {
+          "line": 30,
+          "column": 40
+        },
+        "kind": "if-implicit-else",
+        "precision": "arm",
+        "excerpt": "if (page > 1) appendPage(items)",
+        "owner": {
+          "kind": "method",
+          "name": "onLoad"
+        },
+        "tags": [],
+        "suppressed": null
+      },
+      {
+        "id": "bc3f9f0ce8d6d22fe58d721da225cdcbf21d9301",
+        "path": "android/app/src/main/java/com/example/app/viewmodels/AllValuesViewModel.kt",
+        "start": {
+          "line": 34,
+          "column": 13
+        },
+        "end": {
+          "line": 34,
+          "column": 52
+        },
+        "kind": "switch-case",
+        "precision": "arm",
+        "excerpt": "is HttpException -> showError(e.code())",
+        "owner": {
+          "kind": "method",
+          "name": "onLoad"
+        },
+        "tags": [],
+        "suppressed": null
+      },
+      {
+        "id": "8c1238c253944971826da8235686106fa822cb4e",
+        "path": "android/app/src/main/java/com/example/app/viewmodels/AllValuesViewModel.kt",
+        "start": {
+          "line": 35,
+          "column": 13
+        },
+        "end": {
+          "line": 35,
+          "column": 34
+        },
+        "kind": "switch-default",
+        "precision": "arm",
+        "excerpt": "else -> showUnknown()",
+        "owner": {
+          "kind": "method",
+          "name": "onLoad"
+        },
+        "tags": [],
+        "suppressed": null
+      },
+      {
+        "id": "5876d5dff22aae66a0dfcb9bde9320f954908ca5",
+        "path": "android/app/src/main/java/com/example/app/viewmodels/AllValuesViewModel.kt",
+        "start": {
+          "line": 38,
+          "column": 31
+        },
+        "end": {
+          "line": 38,
+          "column": 37
+        },
+        "kind": "guard-else",
+        "precision": "arm",
+        "excerpt": "val id = selectedId ?: return",
+        "owner": {
+          "kind": "method",
+          "name": "onLoad"
+        },
+        "tags": [
+          "early-exit"
+        ],
+        "suppressed": null
+      },
+      {
+        "id": "1305eb7fa6efdb07d25af1e8b3cd9b2990b75f07",
+        "path": "android/app/src/main/java/com/example/app/viewmodels/AllValuesViewModel.kt",
+        "start": {
+          "line": 39,
+          "column": null
+        },
+        "end": {
+          "line": 39,
+          "column": null
+        },
+        "kind": "line-partial",
+        "precision": "line",
+        "excerpt": "val n = items?.size",
+        "owner": {
+          "kind": "method",
+          "name": "onLoad"
+        },
+        "tags": [],
+        "suppressed": {
+          "rule": "compiler",
+          "reason": "safe-call or cast nil arm"
+        }
+      },
+      {
+        "id": "203c8ec1a8d6bacb4ef0694085f38b64859020fa",
+        "path": "android/app/src/main/java/com/example/app/viewmodels/AllValuesViewModel.kt",
+        "start": {
+          "line": 41,
+          "column": 11
+        },
+        "end": {
+          "line": 43,
+          "column": 10
+        },
+        "kind": "catch",
+        "precision": "arm",
+        "excerpt": "} catch (e: CancellationException) {",
+        "owner": {
+          "kind": "method",
+          "name": "onLoad"
+        },
+        "tags": [
+          "defensive"
+        ],
+        "suppressed": null
+      },
+      {
+        "id": "390f6c8bb966e708644375d23e62641584249a9d",
+        "path": "android/app/src/main/java/com/example/app/viewmodels/AllValuesViewModel.kt",
+        "start": {
+          "line": 46,
+          "column": 34
+        },
+        "end": {
+          "line": 46,
+          "column": 43
+        },
+        "kind": "ternary-then",
+        "precision": "arm",
+        "excerpt": "val tone = if (ok) \"success\" else \"danger\"",
+        "owner": {
+          "kind": "method",
+          "name": "onLoad"
+        },
+        "tags": [],
+        "suppressed": null
+      },
+      {
+        "id": "ed5ee3377272929a60c3b8ad6f4e59f8bdc1baee",
+        "path": "android/app/src/main/java/com/example/app/viewmodels/AllValuesViewModel.kt",
+        "start": {
+          "line": 46,
+          "column": 49
+        },
+        "end": {
+          "line": 46,
+          "column": 57
+        },
+        "kind": "ternary-else",
+        "precision": "arm",
+        "excerpt": "val tone = if (ok) \"success\" else \"danger\"",
+        "owner": {
+          "kind": "method",
+          "name": "onLoad"
+        },
+        "tags": [],
+        "suppressed": null
+      },
+      {
+        "id": "f564ca4516d613001aa3bb2cd8e441953517ebde",
+        "path": "android/app/src/main/java/com/example/app/viewmodels/AllValuesViewModel.kt",
+        "start": {
+          "line": 49,
+          "column": 27
+        },
+        "end": {
+          "line": 49,
+          "column": 45
+        },
+        "kind": "logical-rhs",
+        "precision": "arm",
+        "excerpt": "if (loading || items.isNotEmpty()) return",
+        "owner": {
+          "kind": "method",
+          "name": "onLoad"
+        },
+        "tags": [],
+        "suppressed": null
+      },
+      {
+        "id": "17d54678bd99ce6d1e18280833a4fadd28d7004c",
+        "path": "android/app/src/main/java/com/example/app/viewmodels/AllValuesViewModel.kt",
+        "start": {
+          "line": 52,
+          "column": 31
+        },
+        "end": {
+          "line": 54,
+          "column": 10
+        },
+        "kind": "closure",
+        "precision": "arm",
+        "excerpt": "viewModelScope.launch { log(\"読み込み\") }",
+        "owner": {
+          "kind": "method",
+          "name": "onLoad"
+        },
+        "tags": [
+          "logging"
+        ],
+        "suppressed": {
+          "rule": "logging",
+          "reason": "the arm only logs"
+        }
+      },
+      {
+        "id": "d770b8a2139bd59d25aaac6cf373fa42e72352bc",
+        "path": "android/app/src/main/java/com/example/app/viewmodels/AllValuesViewModel.kt",
+        "start": {
+          "line": 57,
+          "column": null
+        },
+        "end": {
+          "line": 57,
+          "column": null
+        },
+        "kind": "line-partial",
+        "precision": "line",
+        "excerpt": "val label = name?.trim() ?: fallback",
+        "owner": {
+          "kind": "method",
+          "name": "onLoad"
+        },
+        "tags": [],
+        "suppressed": null
+      },
+      {
+        "id": "c3ce321d9da4df6f4cdc09a6243d0a837d14bf42",
+        "path": "android/app/src/main/java/com/example/app/viewmodels/AllValuesViewModel.kt",
+        "start": {
+          "line": 60,
+          "column": 9
+        },
+        "end": {
+          "line": 60,
+          "column": 53
+        },
+        "kind": "if-then",
+        "precision": "arm",
+        "excerpt": "if (state == null) error(\"unexpected state\")",
+        "owner": {
+          "kind": "method",
+          "name": "onLoad"
+        },
+        "tags": [
+          "defensive"
+        ],
+        "suppressed": {
+          "rule": "unreachable",
+          "reason": "the arm cannot be reached by construction (error)"
+        }
+      },
+      {
+        "id": "82ed40054571797bea7a63cede7950a01dc8c90e",
+        "path": "android/app/src/main/java/com/example/app/viewmodels/AllValuesViewModel.kt",
+        "start": {
+          "line": 62,
+          "column": 16
+        },
+        "end": {
+          "line": 64,
+          "column": 10
+        },
+        "kind": "if-else",
+        "precision": "arm",
+        "excerpt": "} else { // jsonui-verify: ignore covered by the screen test",
+        "owner": {
+          "kind": "method",
+          "name": "onLoad"
+        },
+        "tags": [],
+        "suppressed": {
+          "rule": "marker",
+          "reason": "covered by the screen test"
+        }
+      }
+    ]
+  },
+  "responses": {
+    "measured": true,
+    "openapi": [
+      {
+        "path": "docs/api/common.yaml",
+        "sha256": "083945876d883fd1888b41d8d48722f32779be33adbdb87616f6040ed29954ce"
+      },
+      {
+        "path": "docs/api/items.yaml",
+        "sha256": "614066627e2e05a93d9d732d1e73ae2f7f13dbe412c218fd7ac9be0ccad6b159"
+      }
+    ],
+    "ops": [
+      {
+        "op": "listItems",
+        "method": "GET",
+        "path": "/items",
+        "viewModelMethod": "onLoad",
+        "statuses": [
+          {
+            "status": "200",
+            "state": "covered",
+            "by": null,
+            "reason": null,
+            "branch": 1
+          },
+          {
+            "status": "401",
+            "state": "excluded",
+            "by": "unit",
+            "reason": "handled by the app-wide rule",
+            "branch": null
+          },
+          {
+            "status": "403",
+            "state": "excluded",
+            "by": "unreachable",
+            "reason": "this screen is never shown to a guest",
+            "branch": null
+          },
+          {
+            "status": "404",
+            "state": "excluded",
+            "by": "unexpressible",
+            "reason": "depends on the server clock",
+            "branch": null
+          },
+          {
+            "status": "429",
+            "state": "unmeasured",
+            "by": null,
+            "reason": "no scenario",
+            "branch": null
+          },
+          {
+            "status": "500",
+            "state": "uncovered",
+            "by": null,
+            "reason": "partial",
+            "branch": null
+          },
+          {
+            "status": "503",
+            "state": "covered",
+            "by": null,
+            "reason": null,
+            "branch": 2
+          },
+          {
+            "status": "5XX",
+            "state": "not-evaluated",
+            "by": null,
+            "reason": "row 3 does not bind",
+            "branch": null
+          }
+        ]
+      },
+      {
+        "op": "ItemRepository.deleteItem",
+        "method": "DELETE",
+        "path": "/items/{id}",
+        "viewModelMethod": null,
+        "statuses": [
+          {
+            "status": "204",
+            "state": "excluded",
+            "by": null,
+            "reason": "deletion moved to another screen",
+            "branch": null
+          },
+          {
+            "status": "404",
+            "state": "excluded",
+            "by": null,
+            "reason": "deletion moved to another screen",
+            "branch": null
+          }
+        ]
+      },
+      {
+        "op": "refreshItems",
+        "method": "POST",
+        "path": "/items/refresh",
+        "viewModelMethod": null,
+        "statuses": []
+      }
+    ]
+  }
+}
