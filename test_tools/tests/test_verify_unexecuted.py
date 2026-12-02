@@ -434,18 +434,45 @@ def test_ios_implicit_else_unexecuted():
 
 
 def test_ios_property_initializer_and_assert():
+    """§12.4 / §12.6: the initializer record (vpfi) is an arm suppressed as `property initializer`;
+    the assert's @autoclosure argument (a `fu` record) is no arm at all."""
+    from jsonui_test_cli.verify.coverage import Region
+    from jsonui_test_cli.verify.unexecuted import ios_arms
     s = ("final class Cache {\n    var cache = [String: Int]()\n    func put(_ count: Int) {\n"
          "        assert(count > 0)\n    }\n}\n")
     path = "ios/Cache.swift"
     init_start = s.index("[String")
     cond = s.index("count > 0")
-    arms = [Arm(path, init_start, s.index("()") + 2, "closure", "arm", 0, "vpfi"),
-            Arm(path, cond, cond + len("count > 0"), "closure", "arm", 0, "fu")]
+    regions = [Region(init_start, s.index("()") + 2, 0, "$s5Cache5cacheSDySSSiGvpfi", True),
+               Region(s.index("{", s.index("func put")), s.rindex("}", 0, s.rindex("}")) + 1, 1,
+                      "$s5Cache3putyySiF", True),
+               Region(cond, cond + len("count > 0"), 0, "$s5Cache3putyySiFSbyXEfu_", True)]
+    arms = ios_arms(path, s, regions)
     extents = helper_extents(s, "swift", "Cache", path)
     _e, branches, _n = finish(arms, extents, {path: s}, "swift")
-    assert [b["suppressed"] for b in branches] == [
-        {"rule": "compiler", "reason": "property initializer"}, {"rule": "logging", "reason": "the arm only logs"}]
-    assert branches[1]["tags"] == ["logging"]
+    assert [b["suppressed"] for b in branches] == [{"rule": "compiler", "reason": "property initializer"}]
+
+
+def test_swift_print_only_then_side_is_logging():
+    s = "final class A {\n    func f(debug: Bool) {\n        if debug { print(\"x\") }\n    }\n}\n"
+    path = "ios/A.swift"
+    code = mask(s, "swift")
+    b = [b for b in blocks(code, "swift") if b.kind == "if-then"][0]
+    arm = Arm(path, b.open, b.close + 1, "if-then", "arm", 0, "region")
+    _e, branches, _n = finish([arm], method_extents(s, "swift", "A", path, ()), {path: s}, "swift")
+    assert branches[0]["suppressed"] == {"rule": "logging", "reason": "the arm only logs"}
+
+
+def test_a_wrapped_logging_call_is_one_statement():
+    """§12.6: statements split on newlines only outside brackets."""
+    s = ("export class T {\n  f(e: { status: number }, x: boolean) {\n    if (x) {\n      g();\n    } else {\n"
+         "      console.warn(\n        \"register failed\",\n        e.status,\n      );\n    }\n  }\n}\n")
+    path = "web/src/T.ts"
+    start = s.index("{", s.index("} else"))
+    end = s.index("}", s.index(");")) + 1
+    arm = Arm(path, start, end, "if-else", "arm", 0, "if")
+    _e, branches, _n = finish([arm], method_extents(s, "ts", "T", path, ()), {path: s}, "ts")
+    assert branches[0]["suppressed"] == {"rule": "logging", "reason": "the arm only logs"}
 
 
 @pytest.mark.parametrize("body,tags,suppressed", [
@@ -543,3 +570,14 @@ def test_a_swift_extension_is_no_helper_of_its_own(tmp_path):
                        coverage_files=[], source_roots=(src,), unit_targets=[], app_targets=[], method_extents={})
     extents, _sources = collect_extents(ctx, [])
     assert [(e.path, e.name, e.start_line) for e in extents] == [("ios/S.swift", "S", 1), ("ios/S.swift", "S", 4)]
+
+
+def test_a_location_without_an_end_line_runs_to_the_start_line_end():
+    from jsonui_test_cli.verify.unexecuted import web_arms
+    s = "export class T {\n  f(a: boolean) {\n    return a ? 1 : 2;\n  }\n}\n"
+    value = {"branchMap": {"0": {"type": "cond-expr", "loc": {"start": {"line": 3, "column": 11}, "end": {}},
+                                 "locations": [{"start": {"line": 3, "column": 15}, "end": {}},
+                                               {"start": {"line": 3, "column": 19}, "end": {}}]}},
+             "b": {"0": [0, 1]}, "statementMap": {}, "s": {}, "fnMap": {}, "f": {}}
+    arms = web_arms("web/src/T.ts", s, value)
+    assert [s[a.start:a.end] for a in arms] == ["1 : 2;", "2;"]

@@ -86,7 +86,7 @@ def _has_line(loc) -> bool:
 
 def web_arms(path: str, source: str, value: dict) -> list[Arm]:
     """Arms of one file from its coverage-final.json value (06 §12.2)."""
-    code = mask(source, "ts")
+    code = mask(source, "ts", tsx=path.endswith(".tsx"))
     branch_map = value.get("branchMap") or {}
     counts = value.get("b") or {}
     ids = sorted(branch_map, key=lambda k: (int(k) if str(k).isdigit() else 10 ** 9, str(k)))
@@ -431,8 +431,8 @@ class _File:
         return text[start:len(text) if end < 0 else end]
 
 
-def _prepare(source: str, language: str) -> _File:
-    code = mask(source, language)
+def _prepare(source: str, language: str, path: str = "") -> _File:
+    code = mask(source, language, tsx=path.endswith(".tsx"))
     starts = [0] + [m.end() for m in re.finditer(r"\n", source)]
     regions: list[tuple[int, int, str]] = []
     open_at: dict[str, int] = {}
@@ -489,28 +489,22 @@ def _body(arm: Arm, f: _File, language: str) -> str | None:
 
 
 def _statements(body: str) -> list[str]:
-    parts = re.split(r"[;\n]", body)
-    return [p.strip() for p in parts if p.strip() and p.strip() not in ("{", "}")]
-
-
-def _call_before(code: str, start: int) -> str | None:
-    """The name right before the first unmatched "(" left of start."""
+    """Statements split on ";" and on newlines outside brackets (a wrapped call is one, §12.6)."""
+    parts: list[str] = []
     depth = 0
-    k = start - 1
-    while k >= 0:
-        ch = code[k]
-        if ch == ")":
+    current: list[str] = []
+    for ch in body:
+        if ch in "([{":
             depth += 1
-        elif ch == "(":
-            if depth == 0:
-                j = k
-                while j > 0 and code[j - 1] in " \t":
-                    j -= 1
-                m = re.search(r"[\w.]+$", code[:j])
-                return m.group(0) if m else None
-            depth -= 1
-        k -= 1
-    return None
+        elif ch in ")]}":
+            depth = max(0, depth - 1)
+        if ch == ";" or (ch == "\n" and depth == 0):
+            parts.append("".join(current))
+            current = []
+            continue
+        current.append(ch)
+    parts.append("".join(current))
+    return [p.strip() for p in parts if p.strip() and p.strip() not in ("{", "}")]
 
 
 def _inside_inline_function(arm: Arm, f: _File) -> bool:
@@ -528,9 +522,6 @@ def judge(arm: Arm, f: _File, language: str) -> tuple[dict | None, list[str]]:
     line = f.line_of(arm.start)
 
     logs = bool(stripped) and all(_LOGGING[language].match(s) for s in stripped)
-    if not logs and language == "swift" and arm.origin == "fu" and arm.kind == "closure":
-        name = _call_before(f.code, arm.start)
-        logs = name is not None and _LOGGING["swift"].match(name + "(") is not None
     unreachable = _UNREACHABLE[language].match(stripped[0]) if stripped else None
 
     marker_reason = None
@@ -612,7 +603,7 @@ def _position(arm: Arm, f: _File, which: str) -> dict:
 def finish(arms: list[Arm], extents: list[Extent], sources: dict[str, str],
            language: str) -> tuple[list[dict], list[dict], list[str]]:
     """(extents records, unexecuted.branches records, notes)."""
-    files = {path: _prepare(src, language) for path, src in sources.items()}
+    files = {path: _prepare(src, language, path) for path, src in sources.items()}
     notes: list[str] = []
 
     # 1. owners
@@ -782,7 +773,7 @@ def collect_extents(ctx: ExtentInputs, notes: list[str]) -> tuple[list[Extent], 
             except (OSError, UnicodeDecodeError):
                 return None
             sources[rel] = text
-            files[rel] = _prepare(text, ctx.language)
+            files[rel] = _prepare(text, ctx.language, rel)
         return rel, files[rel]
 
     # Extents only inside this run's implementation files (06 §11.5): a file the

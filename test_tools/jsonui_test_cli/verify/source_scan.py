@@ -68,11 +68,12 @@ _REGEX_PREV_CHARS = set("(,=:[!&|?{};+-*%<>~^")
 _REGEX_PREV_WORDS = {"return", "typeof", "case", "in", "of", "delete", "void", "throw", "new"}
 
 
-def mask(source: str, language: str) -> str:
+def mask(source: str, language: str, *, tsx: bool = False) -> str:
     """The source with every character inside a string literal or a comment
-    replaced by a space (newlines kept). Same length as source."""
+    replaced by a space (newlines kept). Same length as source. tsx: the file is
+    .tsx, where a "/" right after "<" closes a JSX tag and starts no regex."""
     if language == "ts":
-        return _mask_ts(source)
+        return _mask_ts(source, tsx)
     if language not in ("kotlin", "swift"):
         raise ValueError(f"not a language: {language!r}")
     from ..branch_tests import _prefer_sibling_jui_cli
@@ -82,7 +83,7 @@ def mask(source: str, language: str) -> str:
     return "".join(" " if f and ch != "\n" else ch for ch, f in zip(source, flags))
 
 
-def _mask_ts(source: str) -> str:
+def _mask_ts(source: str, tsx: bool = False) -> str:
     out = list(source)
     n = len(source)
 
@@ -145,7 +146,7 @@ def _mask_ts(source: str) -> str:
             stack.append(("tpl",))
             i += 1
             continue
-        if c == "/" and _regex_may_start(out, i):
+        if c == "/" and _regex_may_start(out, i, tsx):
             j = _regex_end(source, i)
             if j is not None:
                 blank(i, j)
@@ -165,13 +166,15 @@ def _mask_ts(source: str) -> str:
     return "".join(out)
 
 
-def _regex_may_start(code: list[str], i: int) -> bool:
+def _regex_may_start(code: list[str], i: int, tsx: bool = False) -> bool:
     """Does a "/" at i start a regular expression literal (06 §11.1 rule 2)?"""
     k = i - 1
     while k >= 0 and code[k] in " \t\r":
         k -= 1
     if k < 0 or code[k] == "\n":
         return True
+    if tsx and code[k] == "<":
+        return False   # a JSX closing tag, </p>
     if code[k] in _REGEX_PREV_CHARS:
         return True
     if code[k].isalnum() or code[k] in "_$":
@@ -262,8 +265,8 @@ def _matching_open(code: str, close_pos: int) -> int | None:
 
 def _ts_type_braces(code: str, open_pos: int, close_pos: int, classifying: int | None = None) -> bool:
     """Are these braces a TypeScript type literal (06 §11.2 step 2, the ts rule)? The next
-    character after "}" is one of > ) , | & [ (or the "{" being classified), and the one
-    before "{" is one of : < , | & ( or the word extends."""
+    character after "}" is one of > ) , | & [ (or the "{" being classified), and what comes
+    before "{" is one of : < , | & ( [ =>, or the word extends or keyof."""
     k = close_pos + 1
     while k < len(code) and code[k].isspace():
         k += 1
@@ -272,9 +275,16 @@ def _ts_type_braces(code: str, open_pos: int, close_pos: int, classifying: int |
     j = open_pos - 1
     while j >= 0 and code[j].isspace():
         j -= 1
-    if j >= 0 and code[j] in ":<,|&(":
+    if j >= 0 and code[j] in ":<,|&([":
         return True
-    return j >= 6 and code[j - 6:j + 1] == "extends" and (j < 7 or not (code[j - 7].isalnum() or code[j - 7] == "_"))
+    if j >= 1 and code[j - 1:j + 1] == "=>":
+        return True
+    for word in ("extends", "keyof"):
+        n = len(word)
+        if j >= n - 1 and code[j - n + 1:j + 1] == word and (
+                j < n or not (code[j - n].isalnum() or code[j - n] == "_")):
+            return True
+    return False
 
 
 def _head_start(code: str, open_pos: int, language: str | None = None) -> int:
