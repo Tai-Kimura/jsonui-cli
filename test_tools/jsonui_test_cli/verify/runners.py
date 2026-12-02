@@ -365,8 +365,8 @@ def xcresult_results(data) -> list[RawResult]:
 def read_xcresult(bundle: Path, log_path: Path, out: Path, notes: list[str] | None = None) -> list[RawResult] | None:
     """The result bundle through xcresulttool, else the xcodebuild log (06 §7.1 iOS); None = no result."""
     from . import proc
-    code, stdout, _err = proc.capture(["xcrun", "xcresulttool", "get", "test-results", "tests", "--path", str(bundle),
-                                       "--compact"])
+    code, stdout, _err = _capture(["xcrun", "xcresulttool", "get", "test-results", "tests", "--path", str(bundle),
+                                   "--compact"])
     if code == 0:
         try:
             (Path(out) / "tests.json").write_text(stdout, encoding="utf-8")
@@ -686,19 +686,23 @@ class AndroidRunner(Runner):
         at = proc.utc_now()
         started = time.time()
         argv = android_argv(job.cfg, classes, job.run_dir, job.coverage)
-        res = proc.run_native(argv, cwd=Path(job.cfg.cwd), env=env, timeout_sec=job.timeout_sec,
-                              stdout_path=out / "stdout.log", stderr_path=out / "stderr.log")
+        res = _run_native(argv, cwd=Path(job.cfg.cwd), env=env, timeout_sec=job.timeout_sec,
+                          stdout_path=out / "stdout.log", stderr_path=out / "stderr.log")
         total_ms = res.duration_ms
         stderr = _read_text(out / "stderr.log")
         if not res.timed_out and "Unknown command-line option '--rerun'" in stderr:
             # an older Gradle: once more without --rerun (step 3 removed the outputs, so the task is not up to date)
             argv = android_argv(job.cfg, classes, job.run_dir, job.coverage, rerun=False)
-            res = proc.run_native(argv, cwd=Path(job.cfg.cwd), env=env, timeout_sec=job.timeout_sec,
-                                  stdout_path=out / "stdout.log", stderr_path=out / "stderr.log")
+            res = _run_native(argv, cwd=Path(job.cfg.cwd), env=env, timeout_sec=job.timeout_sec,
+                              stdout_path=out / "stdout.log", stderr_path=out / "stderr.log")
             total_ms += res.duration_ms
             stderr = _read_text(out / "stderr.log")
         if gradle_agp_mismatch(stderr):
             job.notes.append("the test command stopped before any test ran" + GRADLE_AGP_HINT)
+        offline = next((line.strip() for line in stderr.splitlines()
+                        if "No cached version of" in line and "available for offline mode" in line), None)
+        if offline:
+            job.notes.append(offline.lstrip("> ").strip())
         read = read_gradle_xml(results, classes, started, notes=job.notes)
         rows = [r for v in read.values() if v for r in v]
         return Execution(command=list(argv), exit=res.exit, at=at, duration_ms=total_ms, timed_out=res.timed_out,
@@ -725,6 +729,43 @@ def _read_text(path: Path) -> str:
 
 IOS_MIN_FREE = 5 * 1024 ** 3
 UDID_ENV = "JSONUI_TEST_VERIFY_IOS_UDID"
+
+
+def _capture(argv: list[str], **kw) -> tuple[int, str, str]:
+    """proc.capture, with a command that cannot be started made the platform's cannot_start (06 §6.5)."""
+    from . import proc
+    try:
+        return proc.capture(argv, **kw)
+    except OSError as e:
+        raise PlatformCannotStart(f"cannot start {argv[0]}: {e.strerror or e}") from None
+
+
+def _run_native(argv: list[str], **kw):
+    """proc.run_native, with a command that cannot be started made the platform's cannot_start."""
+    from . import proc
+    try:
+        return proc.run_native(argv, **kw)
+    except OSError as e:
+        raise PlatformCannotStart(f"cannot start {argv[0]}: {e.strerror or e}") from None
+
+
+def _shutdown_uninterrupted(udid: str) -> None:
+    """simctl shutdown with SIGINT / SIGTERM ignored while it runs, so a second Ctrl-C cannot leave the simulator
+    booted (06 §16.1); a failed shutdown is ignored (§15.3)."""
+    import signal
+    saved = {}
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        try:
+            saved[sig] = signal.signal(sig, signal.SIG_IGN)
+        except ValueError:   # not the main thread: nothing to switch
+            pass
+    try:
+        _capture(["xcrun", "simctl", "shutdown", udid])
+    except BaseException:  # noqa: BLE001
+        pass
+    finally:
+        for sig, handler in saved.items():
+            signal.signal(sig, handler)
 
 
 def pick_simulator(destination: dict, listed: dict) -> tuple[str, bool]:
@@ -767,11 +808,11 @@ def ios_classes(job) -> tuple[list[str], dict]:
 
 
 def ios_packages_dir(job) -> Path:
-    """test.verify.ios.clonedPackagesDir (from cwd), else <base>/<store key>/_ios-packages: kept next to the records,
-    removable, never removed by verify run (06 §3.1, §6.5)."""
+    """test.verify.ios.clonedPackagesDir (absolute, or from ~; the config check refuses anything else), else
+    <base>/<store key>/_ios-packages: kept next to the records, removable, never removed by verify run (06 §3.1, §6.5)."""
     value = job.cfg.raw.get("clonedPackagesDir")
     if value:
-        return Path(job.cfg.cwd) / value
+        return Path(os.path.expanduser(value))
     from . import record
     return Path(record.locate_store(job.app_dir).dir) / "_ios-packages"
 
@@ -787,32 +828,33 @@ class IosRunner(Runner):
     def session(self, base, cfg, run_dir, lock_wait):
         """06 §15: one simulator, its lock after the tree lock, booted for the run and shut down only if it was not."""
         from . import proc
+        # 06 §6.5 step 1, before any xcrun is started
+        if which("xcodebuild") is None or which("xcrun") is None:
+            raise PlatformCannotStart("xcodebuild is not on PATH")
         try:
             free = shutil.disk_usage(base).free
         except OSError:
             free = IOS_MIN_FREE
         if free < IOS_MIN_FREE:
             raise PlatformCannotStart(f"less than 5 GiB free at {base} (the iOS build goes there)")
-        code, out, err = proc.capture(["xcrun", "simctl", "list", "devices", "-j"])
+        code, out, err = _capture(["xcrun", "simctl", "list", "devices", "-j"])
         try:
             listed = json.loads(out) if code == 0 else {}
         except ValueError:
             listed = {}
         udid, was_booted = pick_simulator(cfg.raw.get("destination") or {}, listed)
         with proc.lock(base, f"sim-{udid}.lock", lock_wait):
-            code, _out, err = proc.capture(["xcrun", "simctl", "bootstatus", udid, "-b"], timeout_sec=300)
-            if code != 0:
-                raise PlatformCannotStart(f"the simulator {udid} did not boot: {(err.strip().splitlines() or [''])[0]}")
-            self.udid, self.derived_data = udid, Path(run_dir) / "ios" / "DerivedData"
+            # the try opens before booting: a boot that fails or is interrupted is still shut down (06 §15.3)
             try:
+                code, _out, err = _capture(["xcrun", "simctl", "bootstatus", udid, "-b"], timeout_sec=300)
+                if code != 0:
+                    raise PlatformCannotStart(f"the simulator {udid} did not boot: {(err.strip().splitlines() or [''])[0]}")
+                self.udid, self.derived_data = udid, Path(run_dir) / "ios" / "DerivedData"
                 yield
             finally:
                 self.udid = None
                 if not was_booted:
-                    try:
-                        proc.capture(["xcrun", "simctl", "shutdown", udid])
-                    except Exception:  # noqa: BLE001 — a failed shutdown is ignored (06 §15.3)
-                        pass
+                    _shutdown_uninterrupted(udid)
 
     def prepare(self, job):
         if which("xcodebuild") is None or which("xcrun") is None:
@@ -838,15 +880,23 @@ class IosRunner(Runner):
         packages.mkdir(parents=True, exist_ok=True)
         argv = ios_argv(job.cfg, self.udid, classes, self.derived_data, out, job.coverage, cloned_packages=packages)
         at = proc.utc_now()
-        res = proc.run_native(argv, cwd=Path(job.cfg.cwd), env=proc.child_env(), timeout_sec=job.timeout_sec,
-                              stdout_path=out / "stdout.log", stderr_path=out / "stderr.log")
+        res = _run_native(argv, cwd=Path(job.cfg.cwd), env=proc.child_env(), timeout_sec=job.timeout_sec,
+                          stdout_path=out / "stdout.log", stderr_path=out / "stderr.log")
+        t0 = time.monotonic()
         rows = read_xcresult(out / "result.xcresult", out / "stdout.log", out, notes=job.notes)
-        return Execution(command=list(argv), exit=res.exit, at=at, duration_ms=res.duration_ms, timed_out=res.timed_out,
+        # run.durationMs runs until every native command of the record ended: xcresulttool here, llvm-cov in
+        # read_coverage (06 §14.2)
+        total_ms = res.duration_ms + int((time.monotonic() - t0) * 1000)
+        return Execution(command=list(argv), exit=res.exit, at=at, duration_ms=total_ms, timed_out=res.timed_out,
                          results=rows, unit_reasons=reasons, state={"derivedData": self.derived_data})
 
     def read_coverage(self, job, execution, ctx):
         from . import coverage
-        return coverage.read_ios((execution.state or {}).get("derivedData") or self.derived_data, job.out, ctx)
+        t0 = time.monotonic()
+        try:
+            return coverage.read_ios((execution.state or {}).get("derivedData") or self.derived_data, job.out, ctx)
+        finally:
+            execution.duration_ms += int((time.monotonic() - t0) * 1000)   # the llvm-cov export (06 §14.2)
 
     def arms(self, job, coverage, file_coverage, path, source, extents):
         from . import unexecuted
