@@ -80,17 +80,29 @@ def set_run_dir(path: Path) -> None:
     CAPTURE_DIR = target
 
 
+def _group_left(pgid: int) -> bool:
+    try:
+        os.killpg(pgid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True
+
+
 def _kill_group(proc: subprocess.Popen) -> None:
-    """SIGTERM the child's process group, wait up to 10 s, then SIGKILL it."""
+    """SIGTERM the child's process group, wait up to 10 s while the GROUP is left (the leader may end first while
+    a member ignores SIGTERM), then SIGKILL the group. The group is this run's own child's (start_new_session):
+    its id cannot be reused while any of it exists."""
     try:
         os.killpg(proc.pid, signal.SIGTERM)
     except ProcessLookupError:
         pass
-    try:
-        proc.wait(timeout=10)
-        return
-    except subprocess.TimeoutExpired:
-        pass
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        if proc.poll() is not None and not _group_left(proc.pid):
+            return
+        time.sleep(0.1)
     try:
         os.killpg(proc.pid, signal.SIGKILL)
     except ProcessLookupError:
