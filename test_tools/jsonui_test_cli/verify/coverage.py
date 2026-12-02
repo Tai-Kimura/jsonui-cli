@@ -45,7 +45,16 @@ def keeps(path: Path, ctx: CoverageContext) -> bool:
     real = Path(record.canonical_path(path)) if Path(path).exists() else Path(path).resolve()
     roots = [Path(record.canonical_path(r)) if Path(r).exists() else Path(r) for r in ctx.source_roots]
     repo = Path(ctx.repo_root)
-    return _under(real, repo) and any(_under(real, r) for r in roots)
+    if not _under(real, repo):
+        return False
+    for root in roots:
+        if _under(real, root):
+            # Third-party code and build output (06 §8, the folders §9.3 skips) are not
+            # this project's implementation; §9.4's snapshot skips them too.
+            from .unexecuted import SKIP_DIRS
+            parts = real.relative_to(root).parts[:-1]
+            return not any(d in SKIP_DIRS or d.startswith(".") for d in parts)
+    return False
 
 
 def _under(path: Path, base: Path) -> bool:

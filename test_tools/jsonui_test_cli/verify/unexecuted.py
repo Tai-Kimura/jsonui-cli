@@ -46,6 +46,9 @@ class Arm:
     #: Arms of one branch (one web branchMap entry) share a group: separate paths of
     #: one branch, they never contain each other (§12.5 step 5). None: no group.
     group: str | None = None
+    #: An expression arm (ternary-then / ternary-else / logical-rhs) whose end column was
+    #: null: it does not contain arms starting on its own line (§12.5 step 5).
+    open_end: bool = False
 
 
 # --- the per-platform readers (filled in by the platform work) ---
@@ -69,6 +72,12 @@ def _web_range(source: str, loc) -> tuple[int, int] | None:
     else:
         b = to_index(source, start["line"], 10 ** 9, "utf16-0")
     return a, b
+
+
+def _open_end(loc) -> bool:
+    """The end column was not given (null): the range was stretched to the line's end."""
+    end = loc.get("end") if isinstance(loc, dict) else None
+    return not (isinstance(end, dict) and isinstance(end.get("column"), int))
 
 
 def _has_line(loc) -> bool:
@@ -136,12 +145,14 @@ def _web_branch(bm, bid, path, source, code, count, then_ranges, out) -> None:
         for i, arm_kind in ((0, "ternary-then"), (1, "ternary-else")):
             r = _web_range(source, locs[i]) if i < len(locs) else None
             if r is not None:
-                out.append(Arm(path, r[0], r[1], arm_kind, "arm", count(bid, i), "cond-expr"))
+                out.append(Arm(path, r[0], r[1], arm_kind, "arm", count(bid, i), "cond-expr",
+                               open_end=_open_end(locs[i])))
     elif kind == "binary-expr":
         for i in range(1, len(locs)):
             r = _web_range(source, locs[i])
             if r is not None:
-                out.append(Arm(path, r[0], r[1], "logical-rhs", "arm", count(bid, i), "binary-expr"))
+                out.append(Arm(path, r[0], r[1], "logical-rhs", "arm", count(bid, i), "binary-expr",
+                               open_end=_open_end(locs[i])))
     elif kind == "switch":
         for i, loc in enumerate(locs):
             r = _web_range(source, loc)
@@ -151,7 +162,8 @@ def _web_branch(bm, bid, path, source, code, count, then_ranges, out) -> None:
     elif kind == "default-arg" and locs:
         r = _web_range(source, locs[0])
         if r is not None:
-            out.append(Arm(path, r[0], r[1], "logical-rhs", "arm", count(bid, 0), "default-arg"))
+            out.append(Arm(path, r[0], r[1], "logical-rhs", "arm", count(bid, 0), "default-arg",
+                           open_end=_open_end(locs[0])))
 
 
 def _web_catch_and_closures(path, source, code, value, out) -> None:
@@ -629,15 +641,18 @@ def finish(arms: list[Arm], extents: list[Extent], sources: dict[str, str],
     # 4. totals: identical ranges count once (the first made), except an if's
     # then arm and its implicit else, which are two paths even on one range.
     total: dict[int, int] = {}
+    counted: set[int] = set()
     seen_range: set[tuple] = set()
     for arm, owner, suppressed, _tags in judged:
-        key = (arm.path, arm.start, arm.end,
+        # Arms of different precision are counted apart too (an Android when entry and its line).
+        key = (arm.path, arm.start, arm.end, arm.precision,
                arm.kind if arm.kind in ("if-then", "if-implicit-else") else None)
         if key in seen_range:
             continue
         seen_range.add(key)
         if suppressed is None:
             total[id(owner)] = total.get(id(owner), 0) + 1
+            counted.add(id(arm))
 
     # 5. unexecuted arms inside another unexecuted arm are dropped
     zero = [j for j in judged if j[0].count == 0]
@@ -654,6 +669,9 @@ def finish(arms: list[Arm], extents: list[Extent], sources: dict[str, str],
             if b is arm or b.path != arm.path or (b.start, b.end) == (arm.start, arm.end) \
                     or (b.group is not None and b.group == arm.group):
                 continue
+            if b.open_end and b.kind in ("ternary-then", "ternary-else", "logical-rhs") \
+                    and files[b.path].line_of(b.start) == files[arm.path].line_of(arm.start):
+                continue
             if b.start <= arm.start and arm.end <= (b.contain_end if b.contain_end is not None else b.end):
                 inside = True
                 break
@@ -662,10 +680,10 @@ def finish(arms: list[Arm], extents: list[Extent], sources: dict[str, str],
         seen_zero.add(key)
         kept.append(j)
 
-    # 6. unexecuted counts
+    # 6. unexecuted counts, among the arms step 4 counted (armsUnexecuted <= armsTotal)
     unexecuted: dict[int, int] = {}
     for arm, owner, suppressed, _tags in kept:
-        if suppressed is None:
+        if suppressed is None and id(arm) in counted:
             unexecuted[id(owner)] = unexecuted.get(id(owner), 0) + 1
 
     # 7. branch records
@@ -702,8 +720,9 @@ def finish(arms: list[Arm], extents: list[Extent], sources: dict[str, str],
 _CLASS_DECL = {
     "ts": re.compile(r"\bclass\s+(\w+)"),
     "kotlin": re.compile(r"\b(?:class|object)\s+(\w+)"),
-    "swift": re.compile(r"\b(?:class|struct|enum|actor|extension)\s+(\w+)"),
+    "swift": re.compile(r"\b(?:class|struct|enum|actor)\s+(\w+)"),
 }
+_SWIFT_EXTENSION = re.compile(r"\bextension\s+(\w+)")
 
 
 def walk_sources(roots, language: str):
@@ -766,6 +785,15 @@ def collect_extents(ctx: ExtentInputs, notes: list[str]) -> tuple[list[Extent], 
             files[rel] = _prepare(text, ctx.language)
         return rel, files[rel]
 
+    # Extents only inside this run's implementation files (06 §11.5): a file the
+    # run did not execute is not in inputs.files, and the record would be refused.
+    implementation: set[str] = set()
+    for p in ctx.implementation_files:
+        try:
+            implementation.add(record.record_path(p, ctx.repo_root))
+        except (ValueError, OSError):
+            pass
+
     excluded: set[str] = set()
     if ctx.screen != "_app" and ctx.app_targets:
         for p in [*ctx.viewmodel_files, *ctx.implementation_files]:
@@ -786,7 +814,7 @@ def collect_extents(ctx: ExtentInputs, notes: list[str]) -> tuple[list[Extent], 
                   for m in vm_methods}
         for p in ctx.viewmodel_files:
             got = load(p)
-            if got is None or got[0] in excluded:
+            if got is None or got[0] in excluded or got[0] not in implementation:
                 continue
             rel, f = got
             if not class_bodies(f.blocks, vm_class, ctx.language):
@@ -841,7 +869,7 @@ def collect_extents(ctx: ExtentInputs, notes: list[str]) -> tuple[list[Extent], 
                           if p.name in tuple(t + e for e in exts)]
         for p in candidates:
             got = load(p)
-            if got is None or got[0] in excluded:
+            if got is None or got[0] in excluded or got[0] not in implementation:
                 continue
             rel, f = got
             for b in class_bodies(f.blocks, t, ctx.language):
@@ -849,17 +877,23 @@ def collect_extents(ctx: ExtentInputs, notes: list[str]) -> tuple[list[Extent], 
                 out.append(Extent(t, "helper", f.line_of(b.head_start), f.line_of(b.close), b.head_start,
                                   b.close + 1, "class", rel, contracted))
 
-    # Classes no spec names, declared in the run's implementation files.
-    for p in ctx.implementation_files:
-        got = load(p)
-        if got is None or got[0] in excluded:
-            continue
-        rel, f = got
-        for name, b in _declared_classes(f, ctx.language):
+    # Classes no spec names, declared in the run's implementation files. A swift
+    # extension is no declaration: it joins a type declared in those files only.
+    loaded = [got for got in (load(p) for p in ctx.implementation_files) if got and got[0] not in excluded]
+    declared_here = {name for _rel, f in loaded for name, _b in _declared_classes(f, ctx.language)}
+    for rel, f in loaded:
+        found = list(_declared_classes(f, ctx.language))
+        if ctx.language == "swift":
+            for b in f.blocks:
+                m = _SWIFT_EXTENSION.search(f.code[b.head_start:b.open]) if b.kind == "type" else None
+                if m and m.group(1) == b.name and b.name in declared_here:
+                    found.append((b.name, b))
+        for name, b in found:
             if name == vm_class or name in named or (rel, b.head_start, b.close + 1) in taken:
                 continue
             taken.add((rel, b.head_start, b.close + 1))
             out.append(Extent(name, "helper", f.line_of(b.head_start), f.line_of(b.close), b.head_start,
                               b.close + 1, "class", rel, False))
+    out = [e for e in out if e.path in implementation]
     out.sort(key=lambda e: (e.path.encode("utf-8"), e.start_line, e.start))
     return out, sources

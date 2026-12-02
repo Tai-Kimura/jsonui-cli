@@ -35,6 +35,8 @@ from .inputs import (
     changed_during_run,
     implementation_files,
     known_inputs,
+    related_files,
+    stat_files,
     stat_snapshot,
     viewmodel_candidates,
 )
@@ -577,6 +579,8 @@ class _Session:
         before = {os.fspath(p): self.hashes.get(p) for p, _role in known}
         openapi_before = self._openapi(app) if bound is not None else []
         snapshot = stat_snapshot(list(cfg.source_roots))
+        impl_spec = spec if screen != "_app" else {"unitContracts": [{"target": t} for t in _app_targets(plan)]}
+        stat_files(related_files(impl_spec or {}, cfg, platform), snapshot)
 
         # 6. run
         runners.clear_common_outputs(out_dir)
@@ -615,7 +619,6 @@ class _Session:
             unexecuted_reason = f"not every test passed ({failed} failed, {missing} missing)"
 
         # 8. implementation files, hashes after the run
-        impl_spec = spec if screen != "_app" else {"unitContracts": [{"target": t} for t in _app_targets(plan)]}
         impl = implementation_files(cov, cfg, impl_spec or {}, platform)
         entries = known + [(p, "implementation") for p in impl]
         after = {os.fspath(p): self.hashes.get(p) for p, _role in entries}

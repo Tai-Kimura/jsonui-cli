@@ -248,8 +248,16 @@ def implementation_files(coverage: CoverageResult, cfg, spec: dict, platform: st
     wanted = {n + e for n in names for e in exts}
     found = set(viewmodel_candidates(spec, list(cfg.source_roots), platform))
     found |= {p for p in walk_sources(cfg.source_roots, language) if p.name in wanted}
+    found |= set(related_files(spec, cfg, platform))
+    return sorted(found, key=str)
+
+
+def related_files(spec: dict, cfg, platform: str) -> list[Path]:
+    """The existing `relatedFiles` of 06 §9.3 step 3 (they may lie outside the source roots)."""
+    exts = EXTENSIONS[LANGUAGE_OF[platform]]
     app = cfg.app_dir or cfg.cwd
-    for item in spec.get("relatedFiles") or []:
+    out = []
+    for item in (spec or {}).get("relatedFiles") or []:
         if not isinstance(item, dict) or item.get("type") not in _RELATED_TYPES:
             continue
         rel = item.get("path")
@@ -262,8 +270,20 @@ def implementation_files(coverage: CoverageResult, cfg, spec: dict, platform: st
             continue
         p = app / rel
         if p.is_file():
-            found.add(p.resolve())
-    return sorted(found, key=str)
+            out.append(p.resolve())
+    return out
+
+
+def stat_files(paths, snapshot: dict[str, tuple[int, int]]) -> dict[str, tuple[int, int]]:
+    """Add the (st_size, st_mtime_ns) of each existing file to snapshot (06 §9.4 step 1)."""
+    for p in paths:
+        try:
+            st = os.stat(p)
+        except OSError:
+            continue
+        if os.path.isfile(p):
+            snapshot[os.path.realpath(p)] = (st.st_size, st.st_mtime_ns)
+    return snapshot
 
 
 def changed_during_run(before: dict[str, str], snapshot, after_files, *,

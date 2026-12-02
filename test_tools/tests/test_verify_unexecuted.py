@@ -479,3 +479,67 @@ def test_arms_of_one_branch_never_contain_each_other():
     arms = web_arms(path, s, value)
     _e, branches, _n = finish(arms, method_extents(s, "ts", "T", path, ()), {path: s}, "ts")
     assert [b["kind"] for b in branches] == ["ternary-then", "ternary-else"]
+
+
+def test_different_precision_is_counted_apart():
+    """§12.5 step 4/6: an Android when entry (arm) and its line arm share the line's range; the entry
+    is suppressed (logging), the line arm is not. armsTotal 1 (the line arm); step 5 keeps the entry
+    (made first) for the shared range, so armsUnexecuted is 0 — never more than armsTotal."""
+    s = ("class A {\n    fun f(k: Int, x: String?) {\n        when (k) {\n"
+         "            1 -> Log.w(\"t\", x ?: \"none\")\n        }\n    }\n}\n")
+    path = "a/A.kt"
+    entry = Arm(path, *_line(s, 4), "switch-case", "arm", 0, "entry")
+    line = Arm(path, *_line(s, 4), "line-partial", "line", 0, "line")
+    ext, branches, _ = finish([entry, line], method_extents(s, "kotlin", "A", path, ()), {path: s}, "kotlin")
+    assert by_owner(ext)[("method", "f")][3:] == (1, 0)
+    assert [b["suppressed"]["rule"] if b["suppressed"] else None for b in branches] == ["logging"]
+
+
+def test_an_open_ended_expression_arm_does_not_hold_its_own_line():
+    """§12.5 step 5: `a && b ? 1 : 2` with null end columns, b and 1 not executed: 2 arms."""
+    from jsonui_test_cli.verify.unexecuted import web_arms
+    s = "export class T {\n  f(a: boolean, b: boolean) {\n    return a && b ? 1 : 2;\n  }\n}\n"
+    path = "web/src/T.ts"
+
+    def loc(col):
+        return {"start": {"line": 3, "column": col}, "end": {"line": 3, "column": None}}
+    value = {"branchMap": {
+        "0": {"type": "cond-expr", "loc": loc(11), "locations": [loc(20), loc(24)]},
+        "1": {"type": "binary-expr", "loc": loc(11), "locations": [loc(11), loc(16)]}},
+        "b": {"0": [0, 1], "1": [1, 0]}, "statementMap": {}, "s": {}, "fnMap": {}, "f": {}}
+    arms = web_arms(path, s, value)
+    _e, branches, _n = finish(arms, method_extents(s, "ts", "T", path, ()), {path: s}, "ts")
+    assert sorted(b["kind"] for b in branches) == ["logical-rhs", "ternary-then"]
+
+
+def test_an_open_ended_arm_still_holds_later_lines():
+    from jsonui_test_cli.verify.unexecuted import web_arms
+    s = "export class T {\n  f(a: boolean) {\n    return a ? g(() => {\n      h();\n    }) : 2;\n  }\n}\n"
+    path = "web/src/T.ts"
+    value = {"branchMap": {"0": {"type": "cond-expr",
+                                 "loc": {"start": {"line": 3, "column": 11}, "end": {"line": 5, "column": None}},
+                                 "locations": [{"start": {"line": 3, "column": 15}, "end": {"line": 5, "column": None}},
+                                               {"start": {"line": 5, "column": 9}, "end": {"line": 5, "column": None}}]}},
+             "b": {"0": [0, 1]}, "statementMap": {}, "s": {}, "f": {"0": 0},
+             "fnMap": {"0": {"name": "(anonymous_0)", "loc": {"start": {"line": 4, "column": 6},
+                                                             "end": {"line": 4, "column": 10}}}}}
+    arms = web_arms(path, s, value)
+    _e, branches, _n = finish(arms, method_extents(s, "ts", "T", path, ()), {path: s}, "ts")
+    assert [b["kind"] for b in branches] == ["ternary-then"]
+
+
+def test_a_swift_extension_is_no_helper_of_its_own(tmp_path):
+    """§11.5: `extension String { … }` makes no range; an extension of a type declared in the
+    implementation files joins that type."""
+    from jsonui_test_cli.verify.unexecuted import ExtentInputs, collect_extents
+    src = tmp_path / "ios"
+    src.mkdir()
+    (src / "Ext.swift").write_text("extension String {\n    func shout() -> String {\n        if isEmpty { return self }\n"
+                                   "        return uppercased()\n    }\n}\n", encoding="utf-8")
+    (src / "S.swift").write_text("struct S {\n    var a = 1\n}\nextension S {\n    func f() {\n    }\n}\n",
+                                 encoding="utf-8")
+    ctx = ExtentInputs(screen="register", platform="ios", language="swift", repo_root=record.canonical_path(tmp_path),
+                       spec=None, viewmodel_files=[], implementation_files=[src / "Ext.swift", src / "S.swift"],
+                       coverage_files=[], source_roots=(src,), unit_targets=[], app_targets=[], method_extents={})
+    extents, _sources = collect_extents(ctx, [])
+    assert [(e.path, e.name, e.start_line) for e in extents] == [("ios/S.swift", "S", 1), ("ios/S.swift", "S", 4)]
