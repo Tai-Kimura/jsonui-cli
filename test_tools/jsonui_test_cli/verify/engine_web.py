@@ -4,10 +4,8 @@ Nothing is written into the project: a vitest config outside it (in the work dir
 config and adds a plugin whose `load` hands vitest the switched sources (map.json: real path -> switched copy) and
 the virtual module `virtual:jui-mutant` (07 §6.2). One mutant is on per vitest process (JUI_MUTANT).
 
-Trial W (07 §7.3.4) passed for (a)-(e); (f) did not: vitest 4.1.11 reports a test that ran out of its own time as
-"Error: STACK_TRACE_ERROR …" in failureMessages[0], not "Error: Test timed out in …". The chapter's alternative
-applies: a per-test time-out reads as `failed` (the check for the documented text is kept, so a vitest that writes
-it is still read as a time-out).
+Trial W (07 §7.3.4): (a)-(e) passed; for (f) vitest 4.1.11 writes a per-test time-out as "Error: STACK_TRACE_ERROR
+…", which 07 §9.2 reads as a time-out along with "Error: Test timed out in" and "Error: Hook timed out in".
 
 Every process goes through proc.run_native.
 """
@@ -24,7 +22,9 @@ from . import mutant_switch as ms
 from .mutate_types import CompileError, Job, JobFailed, RunResult, TestRef, Verdict
 
 LOG_TAIL = 4000
-TIMEOUT_PREFIX = "Error: Test timed out in "
+#: A per-test (or hook) time-out in failureMessages[0] (07 §9.2). vitest 4.1.11's makeTimeoutError leaves the
+#: placeholder stack (STACK_TRACE_ERROR) on a time-out error only, and the JSON writes the stack.
+TIMEOUT_PREFIXES = ("Error: Test timed out in ", "Error: Hook timed out in ", "Error: STACK_TRACE_ERROR")
 PATTERN_LIMIT = 100_000
 PROJECTS_MARK = "jui-verify-mutate: test.projects"
 PROJECTS_TEXT = "the vitest config declares test.projects — verify mutate runs single-project configs only"
@@ -131,7 +131,7 @@ def timeouts(doc: dict) -> set[tuple[str, tuple[str, ...]]]:
             continue
         for a in tr.get("assertionResults") or []:
             msgs = a.get("failureMessages") or []
-            if a.get("status") == "failed" and msgs and isinstance(msgs[0], str) and msgs[0].startswith(TIMEOUT_PREFIX):
+            if a.get("status") == "failed" and msgs and isinstance(msgs[0], str) and msgs[0].startswith(TIMEOUT_PREFIXES):
                 out.add((os.path.realpath(tr["name"]), (*(a.get("ancestorTitles") or []), a.get("title"))))
     return out
 

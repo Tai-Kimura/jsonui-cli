@@ -20,13 +20,17 @@ def test_the_table():
 
 
 def test_the_runners_per_test_time_out_samples(tmp_path):
+    def a(title, message):
+        return {"ancestorTitles": ["d"], "title": title, "status": "failed", "failureMessages": [message]}
     doc = {"testResults": [{"name": "/x/a.test.ts", "assertionResults": [
-        {"ancestorTitles": ["d"], "title": "t1", "status": "failed",
-         "failureMessages": ["Error: Test timed out in 67000ms.\nIf this is a long-running test, ..."]},
-        {"ancestorTitles": ["d"], "title": "t2", "status": "failed", "failureMessages": ["AssertionError: x"]},
-        {"ancestorTitles": ["d"], "title": "t3", "status": "failed",
-         "failureMessages": ["Error: STACK_TRACE_ERROR\n    at task (chunk-artifact.js:1784:27)"]}]}]}
-    assert ew.timeouts(doc) == {("/x/a.test.ts", ("d", "t1"))}
+        a("test", "Error: Test timed out in 67000ms.\nIf this is a long-running test, pass a timeout value ..."),
+        a("hook", "Error: Hook timed out in 10000ms.\nIf this is a long-running hook, ..."),
+        # vitest 4.1.11: the hung row of trial W (07 §7.3.4 (f)), as written
+        a("placeholder", "Error: STACK_TRACE_ERROR\n    at task (file:///x/node_modules/@vitest/runner/dist/"
+                         "chunk-artifact.js:1784:27)\n    at /x/a.test.ts:75:3"),
+        a("assertion", "AssertionError: expected '' to deeply equal '@register_email_required'"),
+        a("error", "Error: boom")]}]}
+    assert ew.timeouts(doc) == {("/x/a.test.ts", ("d", t)) for t in ("test", "hook", "placeholder")}
     xml = tmp_path / "TEST-a.B.xml"
     xml.write_text('<testsuite><testcase classname="a.B" name="t1"><failure message="test timed out after 70000 '
                    'milliseconds" type="org.junit.runners.model.TestTimedOutException">org.junit.runners.model.'
