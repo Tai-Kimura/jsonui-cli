@@ -406,7 +406,11 @@ def _number(value) -> bool:
 
 
 def _finite_non_negative(value) -> bool:
-    return math.isfinite(value) and value >= 0
+    """0 or more and finite (NaN, the infinities and an int too big for a float are refused, 07 §13)."""
+    try:
+        return math.isfinite(float(value)) and value >= 0
+    except OverflowError:
+        return False
 
 
 def load_mutate(app_dir: Path, *, repo_root: str | None = None) -> MutateConfig:
