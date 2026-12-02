@@ -277,6 +277,96 @@ def test_killed_by_element_is_told_apart_by_method_key():
     assert vr.validate_record(doc, file_name=name) == "shape:mutants[0].killedBy[0]"
 
 
+def test_killed_by_reader_rule_and_strict_one_of():
+    """Reader: unknown keys ignored, then `method` decides. Strict: exactly one shape matches."""
+    doc = json.loads((SAMPLES / "valid/min.web.mutation.json").read_text("utf-8"))
+    name = "min.web.mutation.json"
+    killed_by = doc["mutants"][0]["killedBy"]
+    # Both shapes at once: a rowKey to a reader; matches neither exactly, so strict refuses it.
+    killed_by[0] = {"method": "onTap", "branch": 1, "also": None, "target": "T", "case": "c"}
+    assert vr.validate_record(doc, file_name=name) is None
+    assert vr.validate_record(doc, file_name=name, strict=True) == "strict:mutants[0].killedBy[0]"
+    # A unitKey with a stray `method`: `method` makes it a rowKey to a reader, without branch.
+    killed_by[0] = {"method": "onTap", "target": "T", "case": "c"}
+    assert vr.validate_record(doc, file_name=name) == "shape:mutants[0].killedBy[0].branch"
+    assert vr.validate_record(doc, file_name=name, strict=True) == "shape:mutants[0].killedBy[0].branch"
+    # Each plain shape passes strictly.
+    killed_by[0] = {"method": "onTap", "branch": 1, "also": None}
+    assert vr.validate_record(doc, file_name=name, strict=True) is None
+    killed_by[0] = {"target": "T", "case": "c"}
+    assert vr.validate_record(doc, file_name=name) is None
+
+
+def test_x12_killed_by_both_ways_in_strict():
+    doc = json.loads((SAMPLES / "valid/all_values.ios.mutation.json").read_text("utf-8"))
+    name = "all_values.ios.mutation.json"
+    assert vr.validate_record(doc, file_name=name, strict=True) is None
+    survived = next(i for i, m in enumerate(doc["mutants"]) if m["status"] == "survived")
+    doc["mutants"][survived]["killedBy"] = [{"method": "onLoad", "branch": 1, "also": None}]
+    assert vr.validate_record(doc, file_name=name) is None
+    assert vr.validate_record(doc, file_name=name, strict=True) == f"strict:mutants[{survived}].killedBy"
+
+    doc = json.loads((SAMPLES / "valid/min.web.mutation.json").read_text("utf-8"))
+    doc["mutants"][0]["killedBy"] = []
+    doc["rows"][0].update(detected="no", killer=None)
+    assert vr.validate_record(doc, file_name="min.web.mutation.json") is None
+    assert vr.validate_record(doc, file_name="min.web.mutation.json", strict=True) == \
+        "strict:mutants[0].killedBy"
+
+
+def test_x11_sums_split_ranges_of_one_owner():
+    doc = json.loads((SAMPLES / "valid/register.web.run.json").read_text("utf-8"))
+    name = "register.web.run.json"
+    first = next(i for i, e in enumerate(doc["extents"]) if e["owner"]["name"] == "EmailNormalizer")
+    whole = doc["extents"][first]
+    assert whole["armsUnexecuted"] == 2
+    doc["extents"][first:first + 1] = [dict(whole, endLine=9, armsTotal=3, armsUnexecuted=1),
+                                       dict(whole, startLine=10, armsTotal=3, armsUnexecuted=1)]
+    assert vr.validate_record(doc, file_name=name, strict=True) is None
+    doc["extents"][first + 1]["armsUnexecuted"] = 0
+    assert vr.validate_record(doc, file_name=name, strict=True) == \
+        f"strict:extents[{first}].armsUnexecuted"
+
+
+def test_path_patterns_are_whole_string():
+    for loc in ("scopeMocked.path", "responseOp.path"):
+        assert vr.PATTERNS[loc] == "^/.*$"
+        assert vr.pattern_matches(loc, "/members")
+        assert vr.pattern_matches(loc, "/")
+        assert not vr.pattern_matches(loc, "members")
+        # `.` does not match a newline without DOTALL: a path with a newline is refused.
+        assert not vr.pattern_matches(loc, "/a\nb")
+        assert not vr.pattern_matches(loc, "/a\n")
+
+
+@pytest.mark.parametrize("bad", ["/a\nb", "/a\n"])
+def test_endpoint_path_with_a_newline_is_shape(bad):
+    """01 PATTERNS: an endpoint path starts with `/` and holds no newline."""
+    text = (SAMPLES / "valid/register.web.run.json").read_text("utf-8")
+    name = "register.web.run.json"
+
+    doc = json.loads(text)
+    doc["scope"]["mocked"][0]["path"] = bad
+    assert vr.validate_record(doc, file_name=name) == "shape:scope.mocked[0].path"
+
+    doc = json.loads(text)
+    doc["responses"]["ops"][0]["path"] = bad
+    assert vr.validate_record(doc, file_name=name) == "shape:responses.ops[0].path"
+
+
+def test_locate_store_app_not_under_the_root(tmp_path, monkeypatch):
+    app = tmp_path / "app"
+    app.mkdir()
+    (tmp_path / "other").mkdir()
+    common = tmp_path / "other"
+    answer = f"{common}\n{tmp_path / 'other'}\n"
+    monkeypatch.setattr(vr.proc, "capture", lambda argv, **kw: (0, answer, ""))
+    with pytest.raises(vr.VerifyStoreError) as caught:
+        vr.locate_store(app)
+    a, r = vr.canonical_dir(app), vr.canonical_dir(tmp_path / "other")
+    assert str(caught.value) == f"{a} is not under the work tree root {r}"
+
+
 # --- T10, T11 ----------------------------------------------------------------
 
 def _no_tmp(folder: Path) -> bool:

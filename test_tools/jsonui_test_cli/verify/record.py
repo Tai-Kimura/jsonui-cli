@@ -66,8 +66,8 @@ PATTERNS = {
     "alsoStatus": "^[1-5][0-9]{2}$",
     "run.at": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
     "responseStatus.status": "^[1-5]([0-9]{2}|XX)$",
-    "scopeMocked.path": "^/",
-    "responseOp.path": "^/",
+    "scopeMocked.path": "^/.*$",
+    "responseOp.path": "^/.*$",
 }
 
 #: $defs object -> its keys in `required` order.
@@ -293,17 +293,9 @@ _COMPILED = {k: re.compile(v) for k, v in PATTERNS.items()}
 
 
 def pattern_matches(loc: str, value: str) -> bool:
-    """A PATTERNS entry against a whole string.
-
-    The anchored patterns (ending in `$`) must match the whole string
-    (re.fullmatch: `$` alone would let one trailing newline through). The two
-    `^/` patterns state only that the path starts with `/` (01 §8.1 step 9),
-    so they are matched at the start.
-    """
-    pattern = _COMPILED[loc]
-    if PATTERNS[loc].endswith("$"):
-        return pattern.fullmatch(value) is not None
-    return pattern.match(value) is not None
+    """A PATTERNS entry against the whole string (re.fullmatch: `$` alone would let
+    one trailing newline through)."""
+    return _COMPILED[loc].fullmatch(value) is not None
 
 
 _RECORD_NAME = re.compile("([^./\u0000\n][^/\u0000\n]*)\\.(ios|android|web)\\.(run|mutation)\\.json")
@@ -789,10 +781,23 @@ def _check_tags(tags, place: str) -> None:
 
 
 def _check_killed_by(value, place: str, strict: bool) -> None:
-    """An element that has the key `method` is a rowKey; any other is a unitKey."""
+    """A reader ignores unknown keys, then takes an element that has the key `method`
+    as a rowKey and any other as a unitKey, each checked against its own shape.
+    The strict check is the schema's oneOf: the element must match exactly one of
+    the two shapes, unknown keys included."""
     if not isinstance(value, dict):
         _shape(place)
-    _check_def("rowKey" if "method" in value else "unitKey", value, place, strict)
+    _check_def("rowKey" if "method" in value else "unitKey", value, place, False)
+    if strict:
+        matched = 0
+        for name in ("rowKey", "unitKey"):
+            try:
+                _check_def(name, value, place, True)
+                matched += 1
+            except _Bad:
+                pass
+        if matched != 1:
+            _strict(place)
 
 
 def _condition_holds(cond: tuple, obj: dict) -> bool:
@@ -984,6 +989,8 @@ def _strict_relations(doc: dict, name: str) -> None:
             if b["suppressed"] is None:
                 k = (b["path"], b["owner"]["kind"], b["owner"]["name"])
                 unsuppressed[k] = unsuppressed.get(k, 0) + 1
+        # X11: the SUM of armsUnexecuted over the extents of one path and owner (an owner
+        # can be split into several ranges of one file) equals its unsuppressed arms.
         declared: dict[tuple, int] = {}
         first: dict[tuple, int] = {}
         for i, e in enumerate(extents):
@@ -1016,7 +1023,8 @@ def _strict_relations(doc: dict, name: str) -> None:
         for i, m in enumerate(mutants):
             if m["path"] not in input_paths:
                 _strict(f"mutants[{i}].path")
-            if m["status"] != "killed" and m["killedBy"]:
+            # X12 both ways: killed has at least one killer, anything else none.
+            if (m["status"] == "killed") != bool(m["killedBy"]):
                 _strict(f"mutants[{i}].killedBy")
         for place, key in (("rows", lambda r: {"method": r["method"], "branch": r["branch"], "also": r["also"]}),
                            ("unit", lambda r: {"target": r["target"], "case": r["case"]})):
