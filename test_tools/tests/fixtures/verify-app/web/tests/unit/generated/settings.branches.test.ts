@@ -2,13 +2,19 @@
 import { describe, it } from "vitest";
 
 describe("settings.onSave", () => {
-  it("branch 1: api.saveSettings=\"default\"", async () => {});
-  it("branch 2: api.saveSettings=\"error_500\"", async () => {});
-  it("branch 2: api.saveSettings=\"error_500\" [+502 via error_502]", async () => {});
-  it("branch 2: api.saveSettings=\"error_500\" [+503 via error_503]", async () => {});
-  it("branch 4: data.dirty=false", async () => {});
+  it("branch 1: api.saveSettings=\"default\"", async () => {
+  });
+  it("branch 2: api.saveSettings=\"error_500\"", async () => {
+  });
+  it("branch 2: api.saveSettings=\"error_500\" [+502 via error_502]", async () => {
+  });
+  it("branch 2: api.saveSettings=\"error_500\" [+503 via error_503]", async () => {
+  });
+  it("branch 4: data.dirty=false", async () => {
+  });
 });
 
 describe("settings.onClose", () => {
-  it("branch 1: (empty when)", async () => {});
+  it("branch 1: (empty when)", async () => {
+  });
 });

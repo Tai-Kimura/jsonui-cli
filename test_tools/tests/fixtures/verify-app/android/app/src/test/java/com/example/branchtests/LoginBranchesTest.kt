@@ -4,8 +4,12 @@ package com.example.branchtests
 import org.junit.Test
 
 class LoginBranchesTest {
-  @Test fun `onLogin branch 1`() {}
-  @Test fun `onLogin branch 2`() {}
-  @Test fun `onLogin branch 3`() {}
-  @Test fun `onForgotTap branch 1`() {}
+  @Test fun `onLogin branch 1`() {
+  }
+  @Test fun `onLogin branch 2`() {
+  }
+  @Test fun `onLogin branch 3`() {
+  }
+  @Test fun `onForgotTap branch 1`() {
+  }
 }
