@@ -393,6 +393,10 @@ def read_xcresult(bundle: Path, log_path: Path, out: Path, notes: list[str] | No
 # --- what verify run hands a platform, and what it gets back ---
 
 
+class PairCannotStart(Exception):
+    """This (screen, platform) cannot start, e.g. its process could not be started. args[0] is the reason."""
+
+
 class PlatformCannotStart(Exception):
     """The whole platform cannot start (no simulator, lock busy, no disk...). args[0] is the reason."""
 
@@ -561,8 +565,12 @@ class WebRunner(Runner):
                              coverage_unavailable=plan.coverage_unavailable)
         coverage = job.coverage and plan.coverage_unavailable is None
         argv = web_argv(job.cfg, plan.node, plan.entry, plan.files, job.out, coverage)
-        native = proc.run_native(argv, cwd=Path(job.cfg.cwd), env=proc.child_env(), timeout_sec=job.timeout_sec,
-                                 stdout_path=Path(job.out) / "stdout.log", stderr_path=Path(job.out) / "stderr.log")
+        try:
+            native = proc.run_native(argv, cwd=Path(job.cfg.cwd), env=proc.child_env(),
+                                     timeout_sec=job.timeout_sec, stdout_path=Path(job.out) / "stdout.log",
+                                     stderr_path=Path(job.out) / "stderr.log")
+        except OSError as e:
+            raise PairCannotStart(f"cannot start {argv[0]}: {e.strerror or e}") from None
         report_path = Path(job.out) / "vitest.json"
         results = read_vitest(report_path)
         coverage_reason = None

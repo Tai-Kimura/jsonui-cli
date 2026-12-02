@@ -137,10 +137,10 @@ def generated_names(path: Path, platform: str, screen: str) -> set[tuple[str, st
     web: (describe, it title); Android: (<file package>.<Pascal>BranchesTest, function name);
     iOS: (<Pascal>BranchesTest, function name)."""
     from ..branch_tests import _pascal
-    if not Path(path).exists():
-        return set()
     try:
         text = Path(path).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return set()
     except (OSError, UnicodeDecodeError):
         return None
     out: set[tuple[str, str]] = set()

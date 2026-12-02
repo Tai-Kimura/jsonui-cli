@@ -581,3 +581,14 @@ def test_a_location_without_an_end_line_runs_to_the_start_line_end():
              "b": {"0": [0, 1]}, "statementMap": {}, "s": {}, "fnMap": {}, "f": {}}
     arms = web_arms("web/src/T.ts", s, value)
     assert [s[a.start:a.end] for a in arms] == ["1 : 2;", "2;"]
+
+
+def test_a_braced_case_body_is_read_inside_the_braces():
+    """§12.6 body: `default: { console.warn("x") }` only logs."""
+    s = ("export class T {\n  f(k: number) {\n    switch (k) {\n      case 1: return 1;\n"
+         "      default: { console.warn(\"x\") }\n    }\n  }\n}\n")
+    path = "web/src/T.ts"
+    start = s.index("default")
+    arm = Arm(path, start, s.index("}", start) + 1, "switch-default", "arm", 0, "switch")
+    _e, branches, _n = finish([arm], method_extents(s, "ts", "T", path, ()), {path: s}, "ts")
+    assert branches[0]["suppressed"] == {"rule": "logging", "reason": "the arm only logs"}

@@ -404,3 +404,10 @@ def test_tsx_closing_tag_is_no_regex():
     source = "function A() {\n  return <p>{a}</p>;\n}\nfunction B() {\n  if (x) {\n  }\n}\n"
     code = mask(source, "ts", tsx=True)
     assert [b.name for b in blocks(code, "ts") if b.kind == "func"] == ["A", "B"]
+
+
+def test_an_arrow_property_return_type_literal():
+    source = ("class A {\n  parse = (s: string): { ok: boolean } => {\n    if (s) {\n      g();\n    }\n"
+              "    return { ok: true };\n  }\n}\n")
+    members, _bl = _methods(source)
+    assert members == [("parse", 2, 7)]

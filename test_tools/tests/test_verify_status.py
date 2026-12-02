@@ -266,3 +266,16 @@ def test_unit_cases_for_other_platforms_only_are_excluded():
     spec["unitContracts"][0]["cases"].append({"name": "ios_only", "platforms": ["ios"]})
     assert status.excluded_count(spec, parse_declarations(spec), "web", ["web"]) == (3, 0)
     assert status.excluded_count(spec, parse_declarations(spec), "web", ["web", "ios"]) == (2, 0)
+
+
+def test_a_generated_file_behind_a_closed_folder_is_unreadable(app, capsys):
+    """§17.1 step 4: a permission error on the parent folder is "unreadable", not a crash."""
+    import stat
+    folder = app / "tests/unit/generated"
+    mode = folder.stat().st_mode
+    folder.chmod(0)
+    try:
+        st, lines = _status(app, capsys)
+    finally:
+        folder.chmod(stat.S_IMODE(mode))
+    assert "[web] register:   unmeasured onSubmit branch 1 (generated test file is unreadable)" in lines

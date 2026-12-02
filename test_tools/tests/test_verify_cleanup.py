@@ -147,21 +147,41 @@ def test_child_env():
 
 
 def test_held_signals_wait_and_children_start_unblocked(tmp_path):
-    """B4 (§16.1): a held signal is delivered on release; a child started meanwhile does not inherit the block."""
+    """B4 (§16.1): a held signal is delivered on release; a child started meanwhile prints its own
+    signal mask, and the three signals are not blocked in it."""
+    import sys
     saved = proc.trap_interrupts()
     try:
         held = proc.hold_interrupts()
         try:
             os.kill(os.getpid(), signal.SIGTERM)       # pending, not raised yet
             out = tmp_path / "mask.txt"
-            res = proc.run_native(["sh", "-c", "grep SigBlk /proc/self/status 2>/dev/null || ps -o pid= -p $$"],
+            res = proc.run_native([sys.executable, "-c", "import signal; print(' '.join(str(int(s)) for s in "
+                                   "signal.pthread_sigmask(signal.SIG_BLOCK, [])))"],
                                   cwd=tmp_path, env=proc.child_env(), timeout_sec=30, stdout_path=out,
                                   stderr_path=tmp_path / "err.txt")
             assert res.exit == 0
         except proc.Interrupted:
             raise AssertionError("the signal was not held")
+        blocked = {int(x) for x in out.read_text().split()}
+        assert not blocked & {int(signal.SIGINT), int(signal.SIGTERM), int(signal.SIGHUP)}, blocked
         with pytest.raises(proc.Interrupted) as e:
             proc.release_interrupts(held)
         assert e.value.args[0] == signal.SIGTERM
     finally:
         proc.restore_interrupts(saved)
+
+
+def test_an_interrupt_inside_new_run_dir_leaves_no_directory(app, base, monkeypatch):
+    real = proc.utc_now
+    fired = []
+
+    def now():
+        if not fired:
+            fired.append(1)
+            os.kill(os.getpid(), signal.SIGINT)   # while new_run_dir writes owner.json
+        return real()
+    monkeypatch.setattr(proc, "utc_now", now)
+    summary = _verify(app)
+    assert fired and summary.exit == 130
+    assert _left(base) == []
