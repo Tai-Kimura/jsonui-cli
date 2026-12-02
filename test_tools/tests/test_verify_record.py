@@ -262,6 +262,89 @@ def test_t16_json_edges(tmp_path):
         assert vr.read_record(path) == (None, want[case]), case
 
 
+def test_t16e_unterminated_string_of_escaped_quotes_is_not_json_quickly(tmp_path):
+    path = tmp_path / "x.web.run.json"
+    path.write_bytes(b'{"x":"' + b'\\"' * 100_000)
+    started = time.monotonic()
+    assert vr.read_record(path) == (None, "not-json")
+    assert time.monotonic() - started < 2
+
+
+def test_depth_walk_is_linear():
+    item = '"ab\\\\c[{\\""'
+    small = '{"x":[' + ",".join([item] * 50_000) + "]}"
+    big = '{"x":[' + ",".join([item] * 800_000) + "]}"
+    assert len(big.encode("utf-8")) > 8 * 1024 * 1024
+    started = time.monotonic()
+    assert vr._too_deep(small) is False
+    small_sec = time.monotonic() - started
+    started = time.monotonic()
+    assert vr._too_deep(big) is False
+    big_sec = time.monotonic() - started
+    assert big_sec < 5
+    assert big_sec < max(small_sec, 0.001) * 16 * 4  # 16 times the text, well under 16 squared
+    # Backslashes and quotes inside strings do not count as brackets, and the walk
+    # does not lose its place around an escaped quote or an escaped backslash.
+    assert vr._too_deep('"\\\\"' + "[" * 65) is True
+    assert vr._too_deep('"\\""' + "[" * 65) is True
+    assert vr._too_deep('"' + "[" * 65 + '"') is False
+
+
+def test_t16f_unpaired_surrogate_in_a_dropped_duplicate_is_not_json(tmp_path):
+    for case, content in (("value", '{"a":1,"a":"\\ud800"}'),
+                          ("nested", '{"a":1,"a":{"b":["\\udc00"]}}'),
+                          ("deeper", '{"o":{"a":1,"a":[{"k":"\\ud800"}]}}')):
+        path = tmp_path / case / "x.web.run.json"
+        path.parent.mkdir()
+        path.write_bytes(content.encode("utf-8"))
+        assert vr.read_record(path) == (None, "not-json"), case
+    # Without a surrogate the dropped duplicate is still the shape error it was.
+    path = tmp_path / "plain" / "x.web.run.json"
+    path.parent.mkdir()
+    path.write_bytes(b'{"a":1,"a":"x"}')
+    assert vr.read_record(path) == (None, "shape:$")
+
+
+def test_unpaired_surrogate_in_a_built_record_is_refused(tmp_path):
+    doc = json.loads((SAMPLES / "valid/min.web.run.json").read_text("utf-8"))
+    doc["tests"][0]["name"] = "branch \ud800"
+    assert vr.validate_record(doc) == "not-json"
+    assert vr.validate_record(doc, file_name="min.web.run.json", strict=True) == "not-json"
+    with pytest.raises(vr.VerifyRecordError) as caught:
+        vr.write_record(tmp_path / "state" / "s", doc)
+    assert caught.value.args[0] == "not-json"
+    assert not (tmp_path / "state").exists()
+    doc = json.loads((SAMPLES / "valid/min.web.run.json").read_text("utf-8"))
+    doc["\udfff"] = 1  # a key
+    assert vr.validate_record(doc) == "not-json"
+
+
+def test_verify_starts_processes_only_in_proc():
+    """Every verify/*.py through the launch census's own scan: the one start is run_native's
+    Popen in proc.py. Literal-argv starts (subprocess.run(["git", ...])) count too here."""
+    import importlib.util
+
+    repo = Path(__file__).resolve().parents[2]
+    census_path = repo / "jui_tools/tests/test_every_tool_launch_goes_through_tool_command.py"
+    spec = importlib.util.spec_from_file_location("_launch_census", census_path)
+    census = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(census)
+
+    folder = repo / "test_tools/jsonui_test_cli/verify"
+    files = sorted(folder.glob("*.py"))
+    assert folder / "proc.py" in files and folder / "record.py" in files
+    sites = []
+    for path in files:
+        sites += census._launch_sites(path, path.read_text("utf-8"))
+    found = [(s["file"], s["function"], s["launch"], s["argv"]) for s in sites]
+    assert found == [("test_tools/jsonui_test_cli/verify/proc.py", "run_native", "subprocess.Popen", "argv")]
+
+    # The scan itself sees a literal-argv start, so a stray one could not hide.
+    probe = folder / "record.py"
+    stray = census._launch_sites(probe, "import subprocess\ndef f():\n    subprocess.run(['git', 'status'])\n")
+    assert [s["launch"] for s in stray] == ["subprocess.run"]
+
+
 def test_killed_by_element_is_told_apart_by_method_key():
     """A killedBy element with `method` is a rowKey, any other a unitKey; each against its own shape."""
     doc = json.loads((SAMPLES / "valid/min.web.mutation.json").read_text("utf-8"))
