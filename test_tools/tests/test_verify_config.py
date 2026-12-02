@@ -76,7 +76,8 @@ def test_verify_must_be_an_object(tmp_path):
 def test_mutate_is_reserved(tmp_path):
     app = _app(tmp_path, {"web": {}, "mutate": {"anything": 1}, "_note": "x"})
     assert config.load(app, "web").platform == "web"
-    assert _error(tmp_path, {"web": {}, "mutate": "x"}) == "test.verify.mutate: expected object"
+    assert _error(tmp_path, {"web": {}, "mutate": "x"}) == "test.verify.mutate must be an object"
+    assert _error(tmp_path, {"web": {}, "mutate": None}) == "test.verify.mutate must be an object"
     assert _error(tmp_path, {"web": {}, "mutat": {}}) == "test.verify.mutat: no such platform (web, android, ios)"
 
 

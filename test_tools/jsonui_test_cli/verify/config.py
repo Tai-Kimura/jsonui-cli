@@ -8,6 +8,7 @@ the lenient reader `generate branch-tests` uses for the values it shares with
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 from dataclasses import dataclass, field
@@ -270,7 +271,7 @@ def load(app_dir: Path, platform: str) -> PlatformConfig:
         if key == "mutate":
             # Reserved for `verify mutate` (L2), which checks what is inside.
             if not isinstance(value, dict):
-                raise VerifyConfigError("test.verify.mutate: expected object")
+                raise VerifyConfigError("test.verify.mutate must be an object")
             continue
         if key not in PLATFORMS:
             raise VerifyConfigError(f"test.verify.{key}: no such platform (web, android, ios)")
@@ -404,6 +405,10 @@ def _number(value) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
+def _finite_non_negative(value) -> bool:
+    return math.isfinite(value) and value >= 0
+
+
 def load_mutate(app_dir: Path, *, repo_root: str | None = None) -> MutateConfig:
     """test.verify.mutate, checked (07 §1.3); every key defaults when absent. Raises VerifyConfigError(message).
 
@@ -413,9 +418,7 @@ def load_mutate(app_dir: Path, *, repo_root: str | None = None) -> MutateConfig:
     doc = read_app_config(app_dir)
     test = doc.get("test")
     verify = test.get("verify") if isinstance(test, dict) else None
-    entry = verify.get("mutate") if isinstance(verify, dict) else None
-    if entry is None:
-        entry = {}
+    entry = verify.get("mutate", {}) if isinstance(verify, dict) else {}
     if not isinstance(entry, dict):
         raise VerifyConfigError("test.verify.mutate must be an object")
     known = ("budgetMinutes", "screenBudgetMinutes", "cloneRoot", "cloneExclude")
@@ -442,10 +445,10 @@ def load_mutate(app_dir: Path, *, repo_root: str | None = None) -> MutateConfig:
         if not _number(value):
             raise VerifyConfigError(f"test.verify.mutate.screenBudgetMinutes.{key}: expected a number")
     budget = entry.get("budgetMinutes", 60)
-    if budget < 0:
+    if not _finite_non_negative(budget):
         raise VerifyConfigError("test.verify.mutate.budgetMinutes: must be 0 or more")
     for key, value in per.items():
-        if not key.startswith("_") and value < 0:
+        if not key.startswith("_") and not _finite_non_negative(value):
             raise VerifyConfigError(f"test.verify.mutate.screenBudgetMinutes.{key}: must be 0 or more")
     screen_budget = dict(_SCREEN_BUDGET_DEFAULTS)
     screen_budget.update({k: v for k, v in per.items() if not k.startswith("_")})
