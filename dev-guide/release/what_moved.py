@@ -143,8 +143,10 @@ REPO = Path(__file__).resolve().parents[2]
 def _run(*args: str) -> str:
     if args and args[0] == "git":
         args = ("git", "-C", str(REPO), *args[1:])
+    # A diff can carry bytes that are not UTF-8 (a fixture that is broken on
+    # purpose); such a line is never a stamp line, so it is kept, not fatal.
     return subprocess.run(args, capture_output=True, text=True,
-                          check=True).stdout
+                          errors="surrogateescape", check=True).stdout
 
 
 # This file is distributed: `dev-guide/` is copied into `~/.jsonui-cli` by
