@@ -1,0 +1,256 @@
+"""Per-platform argv building, native runs and result reading (06 §6.3–§6.5, §7.1).
+
+The shared part is here: `RawResult`, the failure-message and duration
+rules of §7.1, and the `Runner` interface `verify run` drives one
+(screen, platform) through. The three platforms' bodies (`WebRunner`,
+`AndroidRunner`, `IosRunner`, the `*_argv` builders and the `read_*`
+readers) are filled in by the platform work; until then they raise
+NotImplementedError naming the section.
+"""
+from __future__ import annotations
+
+import re
+import shutil
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Iterator
+
+#: Looked up through this name so tests can replace it (06 §6.2).
+which = shutil.which
+
+FAILURE_LIMIT = 2000
+_ANSI = re.compile(r"\x1b\[[0-9;]*m")
+
+
+@dataclass
+class RawResult:
+    file: str | None        # web: the test file's real path; None elsewhere
+    container: str          # web: the outermost describe ("" without one) / android: classname / ios: the Test Suite name
+    name: str               # the name matched against: web the it title, android the name without a trailing "[n]", ios without "()"
+    reported: str           # the record's name: web fullName, android the name attribute, ios the Test Case name
+    status: str             # "passed" | "failed" | "skipped"
+    duration_ms: int | None
+    failure: str | None     # only when status is failed
+
+
+def failure_message(text) -> str:
+    """The runner's first message: ANSI colours removed, stripped, cut to 2000 code points."""
+    if not isinstance(text, str):
+        return ""
+    return _ANSI.sub("", text).strip()[:FAILURE_LIMIT]
+
+
+def duration_ms(value, scale: float = 1.0) -> int | None:
+    """int(x + 0.5) of value * scale in milliseconds; None when absent or negative."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    x = value * scale
+    if x < 0:
+        return None
+    return int(x + 0.5)
+
+
+_KOTLIN_PACKAGE = re.compile(r"^\s*package\s+([\w.]+)", re.MULTILINE)
+
+
+def kotlin_package(path) -> str | None:
+    """The package a Kotlin file declares (comments blanked first, 06 §6.4)."""
+    from ..unit_contracts import _without_comments
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+    m = _KOTLIN_PACKAGE.search(_without_comments(text, nested_blocks=True))
+    return m.group(1) if m else None
+
+
+#: What a native run writes into <run>/<platform>/<screen>/ (gradle-config.json stays).
+RUN_OUTPUTS = ("vitest.json", "coverage", "jacoco.xml", "jacoco-unavailable.txt", "result.xcresult",
+               "tests.json", "coverage.json", "stdout.log", "stderr.log")
+
+
+def clear_common_outputs(out: Path) -> None:
+    """Remove a previous attempt's outputs from the pair's folder (06 §4.3 step 6);
+    called right before every native run, a retried one included."""
+    for name in RUN_OUTPUTS:
+        p = Path(out) / name
+        if p.is_dir() and not p.is_symlink():
+            shutil.rmtree(p, ignore_errors=True)
+        else:
+            try:
+                p.unlink()
+            except FileNotFoundError:
+                pass
+
+
+# --- argv and readers (06 §6.3–§6.5, §7.1): the platform work ---
+
+
+def web_argv(cfg, node: str, vitest_entry: Path, files: list[str], out: Path, coverage: bool) -> list[str]:
+    raise NotImplementedError("web: L1 §6.3")
+
+
+def android_argv(cfg, classes: list[str], run_dir: Path, coverage: bool, rerun: bool = True) -> list[str]:
+    raise NotImplementedError("android: L1 §6.4")
+
+
+def ios_argv(cfg, udid: str, classes: list[str], derived_data: Path, out: Path, coverage: bool) -> list[str]:
+    raise NotImplementedError("ios: L1 §6.5")
+
+
+def read_vitest(path: Path) -> list[RawResult] | None:
+    """None = no result."""
+    raise NotImplementedError("web: L1 §7.1")
+
+
+def read_gradle_xml(results_dir: Path, fqcns: list[str], started_at: float) -> dict[str, list[RawResult] | None]:
+    raise NotImplementedError("android: L1 §7.1")
+
+
+def read_xcresult(bundle: Path, log_path: Path, out: Path) -> list[RawResult] | None:
+    raise NotImplementedError("ios: L1 §7.1")
+
+
+# --- what verify run hands a platform, and what it gets back ---
+
+
+class PlatformCannotStart(Exception):
+    """The whole platform cannot start (no simulator, lock busy, no disk...). args[0] is the reason."""
+
+
+@dataclass
+class PairJob:
+    """One (screen, platform) as the platform work sees it."""
+    app_dir: Path
+    repo_root: str
+    base: Path                        # the record base (<base>)
+    run_dir: Path                     # <base>/_tmp/run-…
+    out: Path                         # <run>/<platform>/<screen>
+    screen: str
+    platform: str
+    cfg: object                       # config.PlatformConfig
+    package: str | None
+    report: object                    # GenerationReport of the check; None without branchContracts
+    expected: list                    # list[ExpectedTest], control copies included
+    units: list                       # list[ExpectedUnit]
+    coverage: bool                    # coverage requested (no --no-coverage)
+    timeout_sec: int
+    viewmodel_candidates: list[Path] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)   # the pair's notes, in order
+
+
+@dataclass
+class Execution:
+    """What one native run produced."""
+    command: list[str]                # the argv recorded as run.command
+    exit: int                         # 124 on time-out, 128 + N on signal N
+    at: str                           # UTC start, YYYY-MM-DDTHH:MM:SSZ
+    duration_ms: int                  # from `at` until every native command of the record ended
+    timed_out: bool
+    results: list[RawResult] | None   # None: the runner left no result at all
+    #: Cases that could not be handed to the runner, with the reason (06 §6.3 4, §6.4 2, §6.5 3).
+    unit_reasons: dict = field(default_factory=dict)
+    #: Why coverage could not be taken at all (a tool is missing, 06 §6.3 step 3).
+    coverage_unavailable: str | None = None
+    #: Why the coverage of this run cannot be trusted (other test files ran, 06 §6.3).
+    coverage_reason: str | None = None
+    #: Anything the platform keeps for its coverage and arm readers.
+    state: object = None
+
+
+class Runner:
+    """One platform's part of `verify run`. Every method is the platform work."""
+    platform = ""
+    language = ""
+
+    @contextmanager
+    def session(self, base: Path, cfg, run_dir: Path, lock_wait: int) -> Iterator[None]:
+        """Held around all screens of the platform, after the tree lock (iOS: §15). Raise
+        PlatformCannotStart to make every screen of the platform cannot_start."""
+        yield
+
+    def prepare(self, job: PairJob) -> str | None:
+        """The pair's preconditions (tools, entry points). A reason makes it cannot_start."""
+        raise NotImplementedError(f"{self.platform}: L1 §6")
+
+    def clear_outputs(self, job: PairJob) -> None:
+        """Remove the platform's own stale outputs before each native run (06 §4.3 step 6)."""
+        raise NotImplementedError(f"{self.platform}: L1 §4.3")
+
+    def execute(self, job: PairJob) -> Execution:
+        raise NotImplementedError(f"{self.platform}: L1 §6")
+
+    def read_coverage(self, job: PairJob, execution: Execution, ctx) -> object:
+        """coverage.CoverageResult (06 §8); the ViewModel check is applied by the caller."""
+        raise NotImplementedError(f"{self.platform}: L1 §8")
+
+    def arms(self, job: PairJob, coverage, file_coverage, path: str, source: str, extents: list) -> list:
+        """unexecuted.Arm of one file (06 §12.2–§12.4)."""
+        raise NotImplementedError(f"{self.platform}: L1 §12")
+
+
+class WebRunner(Runner):
+    platform, language = "web", "ts"
+
+    def prepare(self, job):
+        raise NotImplementedError("web: L1 §6.3")
+
+    def clear_outputs(self, job):
+        return None
+
+    def execute(self, job):
+        raise NotImplementedError("web: L1 §6.3")
+
+    def read_coverage(self, job, execution, ctx):
+        raise NotImplementedError("web: L1 §8.1")
+
+    def arms(self, job, coverage, file_coverage, path, source, extents):
+        raise NotImplementedError("web: L1 §12.2")
+
+
+class AndroidRunner(Runner):
+    platform, language = "android", "kotlin"
+
+    def prepare(self, job):
+        raise NotImplementedError("android: L1 §6.4")
+
+    def clear_outputs(self, job):
+        raise NotImplementedError("android: L1 §6.4 step 3")
+
+    def execute(self, job):
+        raise NotImplementedError("android: L1 §6.4")
+
+    def read_coverage(self, job, execution, ctx):
+        raise NotImplementedError("android: L1 §8.2")
+
+    def arms(self, job, coverage, file_coverage, path, source, extents):
+        raise NotImplementedError("android: L1 §12.3")
+
+
+class IosRunner(Runner):
+    platform, language = "ios", "swift"
+
+    @contextmanager
+    def session(self, base, cfg, run_dir, lock_wait):
+        raise NotImplementedError("ios: L1 §15")
+        yield  # pragma: no cover
+
+    def prepare(self, job):
+        raise NotImplementedError("ios: L1 §6.5")
+
+    def clear_outputs(self, job):
+        raise NotImplementedError("ios: L1 §6.5 step 4")
+
+    def execute(self, job):
+        raise NotImplementedError("ios: L1 §6.5")
+
+    def read_coverage(self, job, execution, ctx):
+        raise NotImplementedError("ios: L1 §8.3")
+
+    def arms(self, job, coverage, file_coverage, path, source, extents):
+        raise NotImplementedError("ios: L1 §12.4")
+
+
+#: The runner of each platform; tests replace entries.
+RUNNERS: dict[str, Runner] = {"web": WebRunner(), "android": AndroidRunner(), "ios": IosRunner()}

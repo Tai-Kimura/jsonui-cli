@@ -1,0 +1,557 @@
+"""Branch arms the tests did not execute, and the extents they belong to (06 §11.5, §12).
+
+The per-platform readers (`web_arms`, `android_arms`, `ios_arms`) turn one
+tool's coverage into `Arm`s; `finish` is platform-neutral: it gives every arm
+its owner, decides suppression and tags, counts per extent and builds the
+record's `extents` and `unexecuted.branches`.
+"""
+from __future__ import annotations
+
+import os
+import re
+from dataclasses import dataclass
+from pathlib import Path
+
+from . import record
+from .source_scan import (
+    Block,
+    Extent,
+    class_bodies,
+    find_method,
+    mask,
+    member_functions,
+    to_record,
+)
+from .source_scan import (
+    blocks as scan_blocks,
+)
+
+EXTENSIONS = {"ts": (".ts", ".tsx"), "kotlin": (".kt", ".java"), "swift": (".swift",)}
+#: Directories the source walks never enter (06 §9.3).
+SKIP_DIRS = {"node_modules", "build", ".gradle", ".kotlin", "DerivedData", ".build", "Pods", "dist", ".next"}
+EXCERPT_LIMIT = 200
+
+
+@dataclass
+class Arm:
+    path: str                  # record path of the file
+    start: int                 # index into the source (06 §12.0)
+    end: int                   # exclusive
+    kind: str                  # the record's kind
+    precision: str             # "arm" | "line"
+    count: int                 # 0 = not executed
+    origin: str                # where it came from; the suppression rules read it
+    contain_end: int | None = None   # end used only by the "contains" test of §12.5 step 5
+
+
+# --- the per-platform readers (filled in by the platform work) ---
+
+
+def web_arms(path: str, source: str, value: dict) -> list[Arm]:
+    """Arms of one file from its coverage-final.json value (06 §12.2)."""
+    raise NotImplementedError("web: L1 §12.2")
+
+
+def android_arms(path: str, source: str, lines: dict, extents: list[Extent]) -> list[Arm]:
+    """Arms of one file from its JaCoCo lines and the source blocks (06 §12.3)."""
+    raise NotImplementedError("android: L1 §12.3")
+
+
+def ios_arms(path: str, source: str, regions: list) -> list[Arm]:
+    """Arms of one file from its llvm-cov regions (06 §12.4)."""
+    raise NotImplementedError("ios: L1 §12.4")
+
+
+# --- suppression and tags (06 §12.6) ---
+
+_GENERATED_START = re.compile(r">>> GENERATED_([A-Z_]+)_START")
+_GENERATED_END = re.compile(r">>> GENERATED_([A-Z_]+)_END")
+_MARKER = re.compile(r"jsonui-verify:\s*ignore\s+(\S.*?)\s*(?:\*/)?\s*$")
+_MARKER_BARE = re.compile(r"jsonui-verify:\s*ignore\s*(?:\*/)?\s*$")
+_LOGGING = {
+    "ts": re.compile(r"^(?:console\.(?:log|debug|info|warn|error|trace)\(|logger\.\w+\()"),
+    "kotlin": re.compile(r"^(?:Log\.[vdiwe]\(|Timber\.\w+\(|println\(|[Ll]ogger\.\w+\()"),
+    "swift": re.compile(r"^(?:print\(|debugPrint\(|NSLog\(|os_log\(|[Ll]ogger\.\w+\(|assert\(|"
+                        r"assertionFailure\()"),
+}
+_UNREACHABLE = {
+    "ts": re.compile(r"^(assertNever|unreachable)\("),
+    "kotlin": re.compile(r"^(error|TODO)\("),
+    "swift": re.compile(r"^(fatalError|preconditionFailure)\("),
+}
+_STRIP_PREFIX = re.compile(r"^(?:await |return |_ = )+")
+_EARLY_EXIT = re.compile(r"^(?:return|break|continue)\b")
+_BRANCH_SYNTAX = re.compile(r"\bif\b|\belse\b|\bwhen\b|->|\?:|&&|\|\||\bwhile\b|\bfor\b")
+_SAFE_CALL = re.compile(r"\?\.|!!|\bas\?")
+_WHEN_ENTRY = re.compile(r"^\s*(?:else|[^{}]+?)\s*->\s*(?=\S)")
+_CASE_HEAD = re.compile(r"^\s*(?:case\b[^:]*:|default\s*:|[^{}]*?->)")
+_INLINE = re.compile(r"\binline\b")
+
+
+@dataclass
+class _File:
+    source: str
+    code: str
+    blocks: list[Block]
+    line_starts: list[int]
+    generated: bool
+    regions: list[tuple[int, int, str]]   # (first line, last line, NAME) of marker regions
+
+    def line_of(self, index: int) -> int:
+        lo, hi = 0, len(self.line_starts) - 1
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            if self.line_starts[mid] <= index:
+                lo = mid
+            else:
+                hi = mid - 1
+        return lo + 1
+
+    def line_text(self, line: int, code: bool = False) -> str:
+        text = self.code if code else self.source
+        start = self.line_starts[line - 1]
+        end = text.find("\n", start)
+        return text[start:len(text) if end < 0 else end]
+
+
+def _prepare(source: str, language: str) -> _File:
+    code = mask(source, language)
+    starts = [0] + [m.end() for m in re.finditer(r"\n", source)]
+    regions: list[tuple[int, int, str]] = []
+    open_at: dict[str, int] = {}
+    for i, line in enumerate(source.split("\n"), start=1):
+        m = _GENERATED_START.search(line)
+        if m:
+            open_at.setdefault(m.group(1), i)
+            continue
+        m = _GENERATED_END.search(line)
+        if m and m.group(1) in open_at:
+            regions.append((open_at.pop(m.group(1)), i, m.group(1)))
+    return _File(source, code, scan_blocks(code, language), starts, "@generated" in source[:400], regions)
+
+
+def _matching(code: str, open_pos: int, opener: str, closer: str) -> int | None:
+    depth = 0
+    for j in range(open_pos, len(code)):
+        if code[j] == opener:
+            depth += 1
+        elif code[j] == closer:
+            depth -= 1
+            if depth == 0:
+                return j
+    return None
+
+
+def _body(arm: Arm, f: _File, language: str) -> str | None:
+    """The arm's body text (masked), or None for arms without one."""
+    if arm.kind in ("if-implicit-else", "line-partial"):
+        return None
+    code = f.code
+    if arm.start < len(code) and code[arm.start] == "{":
+        close = _matching(code, arm.start, "{", "}")
+        return code[arm.start + 1:close if close is not None else arm.end]
+    if language == "ts" and arm.kind == "if-then":
+        m = re.compile(r"\s*if\s*\(").match(code, arm.start)
+        if m:
+            close = _matching(code, m.end() - 1, "(", ")")
+            if close is not None:
+                j = close + 1
+                while j < len(code) and code[j] in " \t":
+                    j += 1
+                if j < len(code) and code[j] == "{":
+                    end = _matching(code, j, "{", "}")
+                    return code[j + 1:end if end is not None else arm.end]
+                stop = j
+                while stop < len(code) and code[stop] not in ";\n":
+                    stop += 1
+                return code[j:stop]
+    text = code[arm.start:arm.end]
+    if arm.kind in ("switch-case", "switch-default"):
+        text = _CASE_HEAD.sub("", text, count=1)
+    return text
+
+
+def _statements(body: str) -> list[str]:
+    parts = re.split(r"[;\n]", body)
+    return [p.strip() for p in parts if p.strip() and p.strip() not in ("{", "}")]
+
+
+def _call_before(code: str, start: int) -> str | None:
+    """The name right before the first unmatched "(" left of start."""
+    depth = 0
+    k = start - 1
+    while k >= 0:
+        ch = code[k]
+        if ch == ")":
+            depth += 1
+        elif ch == "(":
+            if depth == 0:
+                j = k
+                while j > 0 and code[j - 1] in " \t":
+                    j -= 1
+                m = re.search(r"[\w.]+$", code[:j])
+                return m.group(0) if m else None
+            depth -= 1
+        k -= 1
+    return None
+
+
+def _inside_inline_function(arm: Arm, f: _File) -> bool:
+    for b in f.blocks:
+        if b.kind == "func" and b.open < arm.start <= b.close and _INLINE.search(f.code[b.head_start:b.open]):
+            return True
+    return False
+
+
+def judge(arm: Arm, f: _File, language: str) -> tuple[dict | None, list[str]]:
+    """(suppressed, tags) of one arm (06 §12.6)."""
+    body = _body(arm, f, language)
+    stmts = _statements(body) if body is not None else []
+    stripped = [_STRIP_PREFIX.sub("", s) for s in stmts]
+    line = f.line_of(arm.start)
+
+    logs = bool(stripped) and all(_LOGGING[language].match(s) for s in stripped)
+    if not logs and language == "swift" and arm.origin == "fu" and arm.kind == "closure":
+        name = _call_before(f.code, arm.start)
+        logs = name is not None and _LOGGING["swift"].match(name + "(") is not None
+    unreachable = _UNREACHABLE[language].match(stripped[0]) if stripped else None
+
+    marker_reason = None
+    bare_marker = False
+    for ln in (line, line - 1):
+        if ln < 1:
+            continue
+        text = f.line_text(ln)
+        m = _MARKER.search(text)
+        if m:
+            marker_reason = m.group(1)
+            break
+        if _MARKER_BARE.search(text):
+            bare_marker = True
+
+    suppressed = None
+    if f.generated:
+        suppressed = {"rule": "generated", "reason": "the file is @generated"}
+    else:
+        for first, last, name in f.regions:
+            if first <= line <= last:
+                suppressed = {"rule": "generated", "reason": f"inside a GENERATED_{name} marker region"}
+                break
+    if suppressed is None:
+        reason = _compiler_reason(arm, f, language)
+        if reason:
+            suppressed = {"rule": "compiler", "reason": reason}
+    if suppressed is None and logs:
+        suppressed = {"rule": "logging", "reason": "the arm only logs"}
+    if suppressed is None and unreachable:
+        suppressed = {"rule": "unreachable",
+                      "reason": f"the arm cannot be reached by construction ({unreachable.group(1)})"}
+    if suppressed is None and marker_reason:
+        suppressed = {"rule": "marker", "reason": marker_reason}
+
+    tags: list[str] = []
+    if stmts and all(_EARLY_EXIT.match(s) for s in stmts):
+        tags.append("early-exit")
+    if stmts and (re.match(r"^throw\b", stmts[0]) or unreachable):
+        tags.append("defensive")
+    if logs:
+        tags.append("logging")
+    if bare_marker and not marker_reason:
+        tags.append("marker-without-reason")
+    return suppressed, tags
+
+
+def _compiler_reason(arm: Arm, f: _File, language: str) -> str | None:
+    if language == "ts":
+        return "default argument" if arm.origin == "default-arg" else None
+    if language == "swift":
+        return {"vpfi": "property initializer", "fA": "default argument"}.get(arm.origin)
+    if arm.origin == "line":
+        text = f.line_text(f.line_of(arm.start), code=True)
+        m = _WHEN_ENTRY.match(text)
+        if m:
+            text = text[m.end():]
+        if not _BRANCH_SYNTAX.search(text):
+            return "safe-call or cast nil arm" if _SAFE_CALL.search(text) else "no branch syntax on the line"
+    if _inside_inline_function(arm, f):
+        return "inline function body"
+    return None
+
+
+# --- owners, counts and the records (06 §12.5, §12.7) ---
+
+
+def _excerpt(f: _File, line: int) -> str:
+    return f.line_text(line).strip()[:EXCERPT_LIMIT]
+
+
+def _position(arm: Arm, f: _File, which: str) -> dict:
+    if arm.precision == "line":
+        return {"line": f.line_of(arm.start), "column": None}
+    line, column = to_record(f.source, arm.start if which == "start" else arm.end)
+    return {"line": line, "column": column}
+
+
+def finish(arms: list[Arm], extents: list[Extent], sources: dict[str, str],
+           language: str) -> tuple[list[dict], list[dict], list[str]]:
+    """(extents records, unexecuted.branches records, notes)."""
+    files = {path: _prepare(src, language) for path, src in sources.items()}
+    notes: list[str] = []
+
+    # 1. owners
+    owned: list[tuple[Arm, Extent]] = []
+    outside = 0
+    for arm in arms:
+        holders = [e for e in extents if e.path == arm.path and e.start <= arm.start < e.end]
+        if not holders or arm.path not in files:
+            outside += 1
+            continue
+        owner = min(holders, key=lambda e: (e.end_line - e.start_line, e.end - e.start))
+        if arm.kind == "closure" and arm.end == owner.end:
+            continue   # the extent's own body (an arrow-property method, a callback)
+        owned.append((arm, owner))
+    if outside:
+        notes.append(f"arms outside any extent: {outside}")
+
+    # 2. suppression for every arm; 3. an executed closure is not an arm
+    judged: list[tuple[Arm, Extent, dict | None, list[str]]] = []
+    for arm, owner in owned:
+        if arm.kind == "closure" and arm.count > 0:
+            continue
+        suppressed, tags = judge(arm, files[arm.path], language)
+        judged.append((arm, owner, suppressed, tags))
+
+    # 4. totals: identical ranges count once (the first made)
+    total: dict[int, int] = {}
+    seen_range: set[tuple[str, int, int]] = set()
+    for arm, owner, suppressed, _tags in judged:
+        key = (arm.path, arm.start, arm.end)
+        if key in seen_range:
+            continue
+        seen_range.add(key)
+        if suppressed is None:
+            total[id(owner)] = total.get(id(owner), 0) + 1
+
+    # 5. unexecuted arms inside another unexecuted arm are dropped
+    zero = [j for j in judged if j[0].count == 0]
+    kept: list[tuple[Arm, Extent, dict | None, list[str]]] = []
+    seen_zero: set[tuple[str, int, int]] = set()
+    for j in zero:
+        arm = j[0]
+        key = (arm.path, arm.start, arm.end)
+        if key in seen_zero:
+            continue
+        inside = False
+        for other in zero:
+            b = other[0]
+            if b is arm or b.path != arm.path or (b.start, b.end) == (arm.start, arm.end):
+                continue
+            if b.start <= arm.start and arm.end <= (b.contain_end if b.contain_end is not None else b.end):
+                inside = True
+                break
+        if inside:
+            continue
+        seen_zero.add(key)
+        kept.append(j)
+
+    # 6. unexecuted counts
+    unexecuted: dict[int, int] = {}
+    for arm, owner, suppressed, _tags in kept:
+        if suppressed is None:
+            unexecuted[id(owner)] = unexecuted.get(id(owner), 0) + 1
+
+    # 7. branch records
+    rows = []
+    for arm, owner, suppressed, tags in kept:
+        f = files[arm.path]
+        start = _position(arm, f, "start")
+        end = _position(arm, f, "end")
+        if arm.precision == "line":
+            end = {"line": start["line"], "column": None}
+        rows.append({"path": arm.path, "start": start, "end": end, "kind": arm.kind, "precision": arm.precision,
+                     "excerpt": _excerpt(f, start["line"]),
+                     "owner": {"kind": owner.kind, "name": owner.name},
+                     "tags": tags, "suppressed": suppressed})
+    rows.sort(key=lambda r: (r["path"].encode("utf-8"), r["start"]["line"], r["start"]["column"] or 0))
+    occurrence: dict[tuple, int] = {}
+    branches = []
+    for r in rows:
+        key = (r["path"], r["owner"]["kind"], r["owner"]["name"], r["kind"], r["excerpt"])
+        n = occurrence.get(key, 0)
+        occurrence[key] = n + 1
+        branches.append({"id": record.branch_id(r["path"], r["owner"]["kind"], r["owner"]["name"], r["kind"],
+                                                r["excerpt"], n), **r})
+
+    extent_rows = [{"path": e.path, "owner": {"kind": e.kind, "name": e.name}, "startLine": e.start_line,
+                    "endLine": e.end_line, "contracted": e.contracted, "armsTotal": total.get(id(e), 0),
+                    "armsUnexecuted": unexecuted.get(id(e), 0)} for e in extents]
+    extent_rows.sort(key=lambda r: (r["path"].encode("utf-8"), r["startLine"]))
+    return extent_rows, branches, notes
+
+
+# --- which extents a record carries (06 §11.5) ---
+
+_CLASS_DECL = {
+    "ts": re.compile(r"\bclass\s+(\w+)"),
+    "kotlin": re.compile(r"\b(?:class|object)\s+(\w+)"),
+    "swift": re.compile(r"\b(?:class|struct|enum|actor|extension)\s+(\w+)"),
+}
+
+
+def walk_sources(roots, language: str):
+    """Regular files under the roots with the language's extensions, skipping build folders."""
+    exts = EXTENSIONS[language]
+    for root in roots:
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS and not d.startswith("."))
+            for name in sorted(filenames):
+                if name.endswith(exts):
+                    p = Path(dirpath) / name
+                    if p.is_file():
+                        yield p
+
+
+def _declared_classes(f: _File, language: str) -> list[tuple[str, Block]]:
+    out = []
+    for b in f.blocks:
+        if b.kind != "type":
+            continue
+        m = _CLASS_DECL[language].search(f.code[b.head_start:b.open])
+        if m and m.group(1) == b.name:
+            out.append((b.name, b))
+    return out
+
+
+@dataclass
+class ExtentInputs:
+    """What `collect_extents` reads (all paths absolute)."""
+    screen: str
+    platform: str
+    language: str
+    repo_root: str
+    spec: dict | None                 # the screen's merged spec (None for _app)
+    viewmodel_files: list[Path]       # 06 §9.3 "ViewModel のファイル"
+    implementation_files: list[Path]  # the run's implementation inputs
+    coverage_files: list[Path]        # files in the coverage report
+    source_roots: tuple[Path, ...]
+    unit_targets: list[str]           # this record's unitContracts targets (app targets for _app)
+    app_targets: list[str]            # targets of the app contracts specs
+    method_extents: dict              # test.verify.<p>.methodExtents.<screen>
+
+
+def collect_extents(ctx: ExtentInputs, notes: list[str]) -> tuple[list[Extent], dict[str, str]]:
+    """The extents of one record and the sources they were read from ({record path: text})."""
+    sources: dict[str, str] = {}
+    files: dict[str, _File] = {}
+
+    def load(p: Path) -> tuple[str, _File] | None:
+        try:
+            rel = record.record_path(p, ctx.repo_root)
+        except ValueError:
+            return None
+        if rel not in files:
+            try:
+                text = p.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                return None
+            sources[rel] = text
+            files[rel] = _prepare(text, ctx.language)
+        return rel, files[rel]
+
+    excluded: set[str] = set()
+    if ctx.screen != "_app" and ctx.app_targets:
+        for p in [*ctx.viewmodel_files, *ctx.implementation_files]:
+            got = load(p)
+            if got and any(n in ctx.app_targets for n, _b in _declared_classes(got[1], ctx.language)):
+                excluded.add(got[0])
+
+    out: list[Extent] = []
+    vm_class = None
+    if ctx.screen != "_app" and ctx.spec is not None:
+        name = (ctx.spec.get("metadata") or {}).get("name")
+        vm_class = f"{name}ViewModel" if isinstance(name, str) and name else None
+    if vm_class:
+        contracts = list(((ctx.spec.get("branchContracts") or {}).get("methods") or {}).keys())
+        vm_methods = [m for m in ((ctx.spec.get("dataFlow") or {}).get("viewModel") or {}).get("methods") or []
+                      if isinstance(m, dict) and isinstance(m.get("name"), str)]
+        params = {m["name"]: (len(m["params"]) if isinstance(m.get("params"), list) else None)
+                  for m in vm_methods}
+        for p in ctx.viewmodel_files:
+            got = load(p)
+            if got is None or got[0] in excluded:
+                continue
+            rel, f = got
+            if not class_bodies(f.blocks, vm_class, ctx.language):
+                notes.append(f"no class {vm_class} in {rel}")
+                continue
+            members = member_functions(f.source, f.code, f.blocks, vm_class, ctx.language)
+            used: set[tuple[int, int]] = set()
+            for key in contracts:
+                e = find_method(members, f.source, f.code, f.blocks, vm_class, ctx.language, key,
+                                params.get(key), ctx.method_extents.get(key), notes=notes)
+                if e is None:
+                    if ctx.language != "ts":
+                        notes.append(f"no source extent for {key} on {ctx.platform} — declare "
+                                     f"test.verify.{ctx.platform}.methodExtents.{ctx.screen}.{key}")
+                    continue
+                used.add((e.start, e.end))
+                out.append(Extent(key, "method", e.start_line, e.end_line, e.start, e.end, e.via, rel, True))
+            for m in vm_methods:
+                key = m["name"]
+                if key in contracts:
+                    continue
+                e = find_method(members, f.source, f.code, f.blocks, vm_class, ctx.language, key,
+                                params.get(key), ctx.method_extents.get(key), notes=notes)
+                if e is None or (e.start, e.end) in used:
+                    continue
+                used.add((e.start, e.end))
+                out.append(Extent(key, "method", e.start_line, e.end_line, e.start, e.end, e.via, rel, False))
+            for e in members:
+                if (e.start, e.end) in used or e.name in ("init", "deinit"):
+                    continue
+                used.add((e.start, e.end))
+                out.append(Extent(e.name, "method", e.start_line, e.end_line, e.start, e.end, e.via, rel, False))
+
+    # Classes the spec names.
+    named: dict[str, bool] = {}
+    for t in ctx.unit_targets:
+        named[t] = True
+    if ctx.screen != "_app" and ctx.spec is not None:
+        flow = ctx.spec.get("dataFlow") or {}
+        for group in ("useCases", "repositories"):
+            for item in flow.get(group) or []:
+                if isinstance(item, dict) and isinstance(item.get("name"), str):
+                    named.setdefault(item["name"], False)
+    exts = EXTENSIONS[ctx.language]
+    taken: set[tuple[str, int, int]] = set()
+    for t, contracted in named.items():
+        if t == vm_class:
+            continue
+        candidates = [p for p in ctx.coverage_files if p.name in tuple(t + e for e in exts)]
+        if not candidates:
+            candidates = [p for p in walk_sources(ctx.source_roots, ctx.language)
+                          if p.name in tuple(t + e for e in exts)]
+        for p in candidates:
+            got = load(p)
+            if got is None or got[0] in excluded:
+                continue
+            rel, f = got
+            for b in class_bodies(f.blocks, t, ctx.language):
+                taken.add((rel, b.head_start, b.close + 1))
+                out.append(Extent(t, "helper", f.line_of(b.head_start), f.line_of(b.close), b.head_start,
+                                  b.close + 1, "class", rel, contracted))
+
+    # Classes no spec names, declared in the run's implementation files.
+    for p in ctx.implementation_files:
+        got = load(p)
+        if got is None or got[0] in excluded:
+            continue
+        rel, f = got
+        for name, b in _declared_classes(f, ctx.language):
+            if name == vm_class or name in named or (rel, b.head_start, b.close + 1) in taken:
+                continue
+            taken.add((rel, b.head_start, b.close + 1))
+            out.append(Extent(name, "helper", f.line_of(b.head_start), f.line_of(b.close), b.head_start,
+                              b.close + 1, "class", rel, False))
+    out.sort(key=lambda e: (e.path.encode("utf-8"), e.start_line, e.start))
+    return out, sources
