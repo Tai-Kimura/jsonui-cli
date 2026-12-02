@@ -1,0 +1,10 @@
+{
+  "type": "View",
+  "id": "register_root",
+  "orientation": "vertical",
+  "child": [
+    { "type": "TextField", "id": "email_field", "onTextChange": "@{onEmailChanged}" },
+    { "type": "TextField", "id": "password_field", "secure": true, "onTextChange": "@{onPasswordChanged}" },
+    { "type": "Button", "id": "submit_button", "text": "登録する", "onClick": "@{onSubmit}" }
+  ]
+}

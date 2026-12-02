@@ -1,0 +1,32 @@
+{
+  "type": "screen_spec",
+  "version": "1.0",
+  "metadata": { "name": "Settings", "description": "通知などの設定を変える画面", "platforms": ["ios", "web"], "layoutFile": "settings" },
+  "structure": { "components": [], "layout": { "root": "settings_root", "children": [] } },
+  "dataFlow": {
+    "viewModel": { "methods": [ { "name": "onSave", "description": "設定を保存する。" }, { "name": "onAppear" }, { "name": "onToggleNotifications" } ] },
+    "repositories": [ { "name": "SettingsRepository", "methods": [
+      { "name": "saveSettings", "endpoint": "PUT /settings" }, { "name": "fetchSettings", "endpoint": "GET /settings" } ] } ]
+  },
+  "stateManagement": { "eventHandlers": [ { "name": "onClose", "description": "閉じる" } ] },
+  "branchContracts": {
+    "unreachedOps": { "api.fetchSettings": { "reason": "起動時に取得済みのため、この画面からは呼ばない" } },
+    "methods": {
+      "onSave": {
+        "branches": [
+          { "when": {"api.saveSettings": "default"}, "then": {"api.saveSettings": "called", "transition": "back"} },
+          { "when": {"api.saveSettings": "error_500"}, "then": {"data.errorVisibility": "visible"}, "alsoStatuses": {"api.saveSettings": ["502", "503"]} },
+          { "note": "オフライン時の再送は別の仕組みで扱う" },
+          { "when": {"data.dirty": false}, "then": {"api": "none"}, "platforms": ["web"] },
+          { "when": {"data.dirty": false}, "then": {"api": "none"}, "platforms": ["android"] },
+          { "when": {"data.dirty": false}, "then": {"api": "none"}, "platforms": ["desktop"] }
+        ],
+        "excludedOutcomes": { "api.saveSettings": { "401": { "by": "unit", "reason": "共通処理テストで確かめる" } } }
+      },
+      "onClose": { "branches": [ { "when": {}, "then": { "transition": "back" } } ] }
+    }
+  },
+  "unitContracts": { "target": "SettingsFormatter", "cases": [
+    { "name": "formats_on", "intent": "オンを表示する" },
+    { "name": "formats_off", "intent": "オフを表示する", "platforms": ["ios"] } ] }
+}

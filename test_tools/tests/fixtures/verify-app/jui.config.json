@@ -1,0 +1,26 @@
+{
+  "spec_directory": "docs/screens/json",
+  "layouts_directory": "docs/screens/layouts",
+  "api_directory": "docs/api",
+  "platforms": {
+    "ios":     { "root": "ios",     "unitTestsDir": "Tests/Unit", "testModule": "VerifyApp" },
+    "android": { "root": "android", "unitTestsDir": "app/src/test/java/com/example/unittests",
+                 "testPackage": "com.example.unittests" },
+    "web":     { "root": "web",     "unitTestsDir": "tests/unit/contracts" }
+  },
+  "mock": { "mockDir": "tests/mocks", "swagger": ["docs/api/openapi.json"] },
+  "test": {
+    "testDir": "tests",
+    "artifacts": { "android": { "appId": "com.example.verifyapp" } },
+    "verify": {
+      "web": { "cwd": "web", "generatedDir": "web/tests/unit/generated",
+               "harnessDir": "web/tests/unit/branch-harness", "sourceRoots": ["src"] },
+      "android": { "cwd": "android", "task": ":app:testDebugUnitTest",
+                   "generatedDir": "android/app/src/test/java", "harnessDir": "android/app/src/test/java",
+                   "package": "com.example.branchtests", "sourceRoots": ["app/src/main/java"] },
+      "ios": { "cwd": "ios", "scheme": "VerifyApp", "testTarget": "VerifyAppTests", "module": "VerifyApp",
+               "destination": { "name": "verify-app fixture" },
+               "generatedDir": "ios/Tests/Generated", "harnessDir": "ios/Tests/Generated", "sourceRoots": ["Sources"] }
+    }
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "type": "app_contracts_spec",
+  "version": "1.0",
+  "metadata": { "name": "verify-app", "description": "アプリ全体の約束" },
+  "unitContracts": [
+    { "target": "ApiClient", "cases": [
+      { "name": "unauthorized_logs_out", "intent": "401 ならログアウトする" },
+      { "name": "upgrade_required_shows_notice", "intent": "426 なら更新の案内を出す" } ] }
+  ],
+  "apiOutcomeRules": [
+    { "id": "session", "statuses": ["401", "426"], "sideCalls": ["postLogout"],
+      "verifiedBy": ["unauthorized_logs_out", "upgrade_required_shows_notice"],
+      "reason": "認証切れと更新の要求は ApiClient がどの画面でも同じに扱う" }
+  ]
+}

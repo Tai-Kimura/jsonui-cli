@@ -1,0 +1,9 @@
+{
+  "type": "View",
+  "id": "login_root",
+  "orientation": "vertical",
+  "child": [
+    { "type": "Button", "id": "onLogin_button", "onClick": "@{onLogin}" },
+    { "type": "Button", "id": "onForgotTap_button", "onClick": "@{onForgotTap}" }
+  ]
+}

@@ -1,0 +1,40 @@
+{
+  "$schema": "./.mock.schema.json",
+  "source": {
+    "swagger": "docs/api/openapi.json",
+    "operationId": "createUser",
+    "method": "POST",
+    "path": "/members"
+  },
+  "activeScenario": "default",
+  "scenarios": {
+    "default": {
+      "status": 201,
+      "body": {}
+    },
+    "error_409": {
+      "status": 409,
+      "body": {
+        "detail": "HTTP 409"
+      }
+    },
+    "error_422": {
+      "status": 422,
+      "body": {
+        "detail": "HTTP 422"
+      }
+    },
+    "error_500": {
+      "status": 500,
+      "body": {
+        "detail": "HTTP 500"
+      }
+    },
+    "error_503": {
+      "status": 503,
+      "body": {
+        "detail": "HTTP 503"
+      }
+    }
+  }
+}

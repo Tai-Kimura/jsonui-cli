@@ -1,0 +1,72 @@
+{
+  "type": "screen_spec",
+  "version": "1.0",
+  "metadata": {
+    "name": "Login",
+    "displayName": "ログイン",
+    "description": "ログインの画面",
+    "layoutFile": "login"
+  },
+  "structure": {
+    "components": [],
+    "layout": {
+      "root": "login_root",
+      "children": []
+    }
+  },
+  "dataFlow": {
+    "viewModel": {
+      "methods": [
+        {
+          "name": "onLogin"
+        },
+        {
+          "name": "onForgotTap"
+        }
+      ]
+    }
+  },
+  "branchContracts": {
+    "methods": {
+      "onLogin": {
+        "branches": [
+          {
+            "when": {
+              "data.email": ""
+            },
+            "then": {
+              "data.emailError": "@login_email_required"
+            }
+          },
+          {
+            "when": {
+              "data.password": ""
+            },
+            "then": {
+              "data.passwordError": "@login_password_required"
+            }
+          },
+          {
+            "when": {
+              "data.email": "a@example.com",
+              "data.password": "x"
+            },
+            "then": {
+              "transition": "home"
+            }
+          }
+        ]
+      },
+      "onForgotTap": {
+        "branches": [
+          {
+            "when": {},
+            "then": {
+              "transition": "reset"
+            }
+          }
+        ]
+      }
+    }
+  }
+}

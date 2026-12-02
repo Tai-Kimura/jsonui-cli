@@ -1,0 +1,17 @@
+{
+  "type": "screen_sub_spec",
+  "version": "1.0",
+  "metadata": { "name": "ProfileHeader", "displayName": "プロフィール（ヘッダー）", "description": "アバターの部分", "parentSpec": "profile.spec.json" },
+  "structure": { "components": [], "layout": { "root": "profile_header_root", "children": [] } },
+  "dataFlow": { "viewModel": { "methods": [ { "name": "onAvatarTap" } ] } },
+  "branchContracts": {
+    "methods": {
+      "onAvatarTap": {
+        "branches": [
+          { "when": { "data.avatarEditable": false }, "then": { "data.avatarSheetVisibility": "gone" } },
+          { "when": { "data.avatarEditable": true }, "then": { "data.avatarSheetVisibility": "visible" } }
+        ]
+      }
+    }
+  }
+}

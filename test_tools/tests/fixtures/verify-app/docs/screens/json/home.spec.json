@@ -1,0 +1,269 @@
+{
+  "type": "screen_spec",
+  "version": "1.0",
+  "metadata": {
+    "name": "Home",
+    "displayName": "ホーム",
+    "description": "一覧の画面",
+    "layoutFile": "home"
+  },
+  "structure": {
+    "components": [],
+    "layout": {
+      "root": "home_root",
+      "children": []
+    }
+  },
+  "dataFlow": {
+    "viewModel": {
+      "methods": [
+        {
+          "name": "onRefresh"
+        },
+        {
+          "name": "onSearchChanged"
+        },
+        {
+          "name": "onFilterTap"
+        },
+        {
+          "name": "onSortTap"
+        },
+        {
+          "name": "onItemTap"
+        },
+        {
+          "name": "onFavoriteTap"
+        },
+        {
+          "name": "onLoadMore"
+        },
+        {
+          "name": "onRetry"
+        },
+        {
+          "name": "onBannerTap"
+        },
+        {
+          "name": "onTabChanged"
+        },
+        {
+          "name": "onAppear"
+        },
+        {
+          "name": "onScroll"
+        },
+        {
+          "name": "onPullDistanceChanged"
+        },
+        {
+          "name": "onDisappear"
+        }
+      ]
+    }
+  },
+  "branchContracts": {
+    "methods": {
+      "onRefresh": {
+        "branches": [
+          {
+            "when": {
+              "data.mode": "m1a"
+            },
+            "then": {
+              "data.lastAction": "onRefresh:a"
+            }
+          },
+          {
+            "when": {
+              "data.mode": "m1b"
+            },
+            "then": {
+              "data.lastAction": "onRefresh:b"
+            }
+          }
+        ]
+      },
+      "onSearchChanged": {
+        "branches": [
+          {
+            "when": {
+              "data.mode": "m2a"
+            },
+            "then": {
+              "data.lastAction": "onSearchChanged:a"
+            }
+          },
+          {
+            "when": {
+              "data.mode": "m2b"
+            },
+            "then": {
+              "data.lastAction": "onSearchChanged:b"
+            }
+          }
+        ]
+      },
+      "onFilterTap": {
+        "branches": [
+          {
+            "when": {
+              "data.mode": "m3a"
+            },
+            "then": {
+              "data.lastAction": "onFilterTap:a"
+            }
+          },
+          {
+            "when": {
+              "data.mode": "m3b"
+            },
+            "then": {
+              "data.lastAction": "onFilterTap:b"
+            }
+          }
+        ]
+      },
+      "onSortTap": {
+        "branches": [
+          {
+            "when": {
+              "data.mode": "m4a"
+            },
+            "then": {
+              "data.lastAction": "onSortTap:a"
+            }
+          },
+          {
+            "when": {
+              "data.mode": "m4b"
+            },
+            "then": {
+              "data.lastAction": "onSortTap:b"
+            }
+          }
+        ]
+      },
+      "onItemTap": {
+        "branches": [
+          {
+            "when": {
+              "data.mode": "m5a"
+            },
+            "then": {
+              "data.lastAction": "onItemTap:a"
+            }
+          },
+          {
+            "when": {
+              "data.mode": "m5b"
+            },
+            "then": {
+              "data.lastAction": "onItemTap:b"
+            }
+          }
+        ]
+      },
+      "onFavoriteTap": {
+        "branches": [
+          {
+            "when": {
+              "data.mode": "m6a"
+            },
+            "then": {
+              "data.lastAction": "onFavoriteTap:a"
+            }
+          },
+          {
+            "when": {
+              "data.mode": "m6b"
+            },
+            "then": {
+              "data.lastAction": "onFavoriteTap:b"
+            }
+          }
+        ]
+      },
+      "onLoadMore": {
+        "branches": [
+          {
+            "when": {
+              "data.mode": "m7a"
+            },
+            "then": {
+              "data.lastAction": "onLoadMore:a"
+            }
+          },
+          {
+            "when": {
+              "data.mode": "m7b"
+            },
+            "then": {
+              "data.lastAction": "onLoadMore:b"
+            }
+          }
+        ]
+      },
+      "onRetry": {
+        "branches": [
+          {
+            "when": {
+              "data.mode": "m8a"
+            },
+            "then": {
+              "data.lastAction": "onRetry:a"
+            }
+          },
+          {
+            "when": {
+              "data.mode": "m8b"
+            },
+            "then": {
+              "data.lastAction": "onRetry:b"
+            }
+          }
+        ]
+      },
+      "onBannerTap": {
+        "branches": [
+          {
+            "when": {
+              "data.mode": "m9a"
+            },
+            "then": {
+              "data.lastAction": "onBannerTap:a"
+            }
+          },
+          {
+            "when": {
+              "data.mode": "m9b"
+            },
+            "then": {
+              "data.lastAction": "onBannerTap:b"
+            }
+          }
+        ]
+      },
+      "onTabChanged": {
+        "branches": [
+          {
+            "when": {
+              "data.mode": "m10a"
+            },
+            "then": {
+              "data.lastAction": "onTabChanged:a"
+            }
+          },
+          {
+            "when": {
+              "data.mode": "m10b"
+            },
+            "then": {
+              "data.lastAction": "onTabChanged:b"
+            }
+          }
+        ]
+      }
+    }
+  }
+}
