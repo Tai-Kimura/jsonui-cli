@@ -14,7 +14,7 @@ import pytest
 
 from jsonui_test_cli.verify import proc, workdir as wd
 from jsonui_test_cli.verify.record import sha256_file
-from tests._verify_mutate_safety import REAL, dead_pid, never_marker, no_real_kills, token  # noqa: F401
+from tests._verify_mutate_safety import FAKE, REAL, dead_pid, never_marker, token, udid
 
 
 def _tree(root: Path) -> None:
@@ -135,7 +135,7 @@ def test_acquire_close_and_the_sweep(tmp_path, monkeypatch, no_real_kills):
     assert root == tmp_path / "W"
     pid, tok = dead_pid(), token()
     dead = root / KEY / f"ios-{pid}-{tok}"
-    mine, other = f"SIM-{token()}", f"SIM-{token()}"
+    mine, other = udid(), udid()
     _lock(dead, pid, tok, simulators=[mine, other])
     rec.names.update({mine: f"jsonui-verify-mutate-{pid}-{tok}", other: f"device-{token()}"})
     old = root / KEY / f"web-{dead_pid() + 1}-{token()}"
@@ -151,9 +151,9 @@ def test_acquire_close_and_the_sweep(tmp_path, monkeypatch, no_real_kills):
     doc = json.loads((Path(work.path) / "lock.json").read_text())
     assert doc["pid"] == os.getpid() and doc["processMarker"] == work.marker and doc["simulators"] == []
     assert doc["children"] == []
-    udid = f"UDID-{token()}"
-    work.add_simulator(udid)
-    assert json.loads((Path(work.path) / "lock.json").read_text())["simulators"] == [udid]
+    own = udid()
+    assert work.add_simulator(own) and not work.add_simulator("all") and not work.add_simulator("booted")
+    assert json.loads((Path(work.path) / "lock.json").read_text())["simulators"] == [own]
     work.simulators.clear()
     lock_name = work._lock_cm and f"tree-{token()}-web.lock"
     work.close()
@@ -185,7 +185,7 @@ def test_s1_the_sweep_leaves_what_is_not_its_own(tmp_path, monkeypatch, no_real_
     _lock(foreign_token, dead_pid(), token())                              # token differs from the name
     _old(foreign_token)
     lie = root / KEY / f"android-{dead_pid()}-{token()}"
-    sim = f"SIM-{token()}"
+    sim = udid()
     _lock(lie, int(lie.name.split("-")[1]), lie.name.rsplit("-", 1)[1], processMarker=never_marker(),
           simulators=[sim])
     rec.names[sim] = f"device-{token()}"
@@ -242,6 +242,7 @@ def _stub_processes(monkeypatch, groups: dict, starts: dict, table: str = ""):
     """Fake pids: os-level reads (exists, group, start) answer from these tables; nothing real is touched."""
     me_group = wd._pgid(0)
     monkeypatch.setattr(wd, "_pid_exists", lambda pid: pid in groups)
+    monkeypatch.setattr(wd, "_group_exists", lambda pgid: pgid in groups.values())
     monkeypatch.setattr(wd, "_pgid", lambda pid: me_group if pid == 0 else groups.get(pid))
     ps = PS(table=table, starts=starts)
     monkeypatch.setattr(proc, "capture", ps)
@@ -250,35 +251,38 @@ def _stub_processes(monkeypatch, groups: dict, starts: dict, table: str = ""):
 
 def test_recorded_children_are_stopped_by_group_only_while_they_are_the_same_process(monkeypatch, no_real_kills):
     rec = no_real_kills
-    _stub_processes(monkeypatch, groups={4242: 4242, 4343: 4300, 4444: 4444, 4545: 4545},
-                    starts={4242: "S1", 4343: "S2", 4444: "changed", 4545: ""})
-    children = [{"pid": 4242, "procStart": "S1"},            # the same process, leads its group: stopped
-                {"pid": 4343, "procStart": "S2"},            # no longer leads its own group
-                {"pid": 4444, "procStart": "S3"},            # another process took the pid
-                {"pid": 4545, "procStart": "S4"},            # ps cannot tell
-                {"pid": 4646, "procStart": "S5"},            # gone
-                {"pid": 1, "procStart": "S6"}, {"pid": "4242", "procStart": "S1"}, {"pid": 4747, "procStart": ""}]
+    _stub_processes(monkeypatch, groups={(FAKE + 1): (FAKE + 1), (FAKE + 2): (FAKE + 3), (FAKE + 4): (FAKE + 4), (FAKE + 5): (FAKE + 5)},
+                    starts={(FAKE + 1): "S1", (FAKE + 2): "S2", (FAKE + 4): "changed", (FAKE + 5): ""})
+    children = [{"pid": (FAKE + 1), "procStart": "S1"},            # the same process, leads its group: stopped
+                {"pid": (FAKE + 2), "procStart": "S2"},            # no longer leads its own group
+                {"pid": (FAKE + 4), "procStart": "S3"},            # another process took the pid
+                {"pid": (FAKE + 5), "procStart": "S4"},            # ps cannot tell
+                {"pid": (FAKE + 6), "procStart": "S5"},            # gone
+                {"pid": 1, "procStart": "S6"}, {"pid": str(FAKE + 1), "procStart": "S1"}, {"pid": (FAKE + 7), "procStart": ""}]
     wd.stop(None, children, grace_s=0.2)
-    assert rec.sends == [(4242, signal.SIGTERM, True), (4242, signal.SIGKILL, True)]
+    assert rec.sends == [((FAKE + 1), signal.SIGTERM, True), ((FAKE + 1), signal.SIGKILL, True)]
 
 
 def test_s6_r1_an_unrelated_process_with_a_file_of_the_work_directory_open_is_not_stopped(tmp_path, monkeypatch,
                                                                                        no_real_kills):
-    work_dir = tmp_path / "W" / KEY / f"web-{os.getpid()}-{token()}"
-    tok = token()
-    table = (f"5555 tail -f {work_dir}/logs/1.out\n5556 less {work_dir}/web/out/1.json\n"
-             f"5557 node vitest.mjs run --config {work_dir}/web/vitest.mutate.config.mjs\n")
-    ps = _stub_processes(monkeypatch, groups={5555: 5555, 5556: 5556, 5557: 5557}, starts={}, table=table)
-    wd.stop(tok, [], grace_s=0.2)
+    work = wd.acquire(tmp_path / "W", KEY, "web", 1)
+    work_dir = work.path
+    table = (f"{FAKE + 11} tail -f {work_dir}/logs/1.out\n{FAKE + 12} less {work_dir}/web/out/1.json\n"
+             f"{FAKE + 13} node vitest.mjs run --config {work_dir}/web/vitest.mutate.config.mjs\n")
+    ps = _stub_processes(monkeypatch, groups={FAKE + 11: FAKE + 11, FAKE + 12: FAKE + 12, FAKE + 13: FAKE + 13},
+                         starts={}, table=table)
+    work.kill_marked()                                   # this run's own token and (no) children
     assert no_real_kills.sends == []
     assert ps.calls == [["ps", "-axo", "pid=,command="]]
+    work.close()                                         # still with the stand-ins: nothing is sent
 
 
 @pytest.mark.parametrize("bad", ["python", "java", "", "jui.verify.mutate.run=", "abcdef0", "ABCDEF", "abc de",
                                  "abcde", "jui.verify.mutate.run=abcdeg", "-Dpython", None, 123])
 def test_b_a_bare_word_or_a_malformed_token_never_reaches_a_signal(monkeypatch, no_real_kills, bad):
-    table = "6000 python -Dpython\n6001 java -Djui.verify.mutate.run=\n6002 java -Djava\n6003 bash\n"
-    ps = _stub_processes(monkeypatch, groups={6000: 6000, 6001: 6001, 6002: 6002, 6003: 6003}, starts={}, table=table)
+    table = (f"{FAKE} python -Dpython\n{FAKE + 1} java -Djui.verify.mutate.run=\n{FAKE + 2} java -Djava\n"
+             f"{FAKE + 3} bash\n")
+    ps = _stub_processes(monkeypatch, groups={FAKE + i: FAKE + i for i in range(4)}, starts={}, table=table)
     wd.stop(bad, [], grace_s=0.1)
     wd.kill_marked(bad, grace_s=0.1)
     assert wd._marker_pids(bad if isinstance(bad, str) else "") == []
@@ -289,23 +293,26 @@ def test_b_a_bare_word_or_a_malformed_token_never_reaches_a_signal(monkeypatch, 
 def test_b_the_marker_is_an_argv_element_not_a_substring(monkeypatch, no_real_kills):
     tok = token()
     marker = f"-Djui.verify.mutate.run={tok}"
-    table = (f"7001 java -Xmx2g {marker} worker\n"                        # the JVM: an element equals it
-             f"7002 gradlew -Dorg.gradle.jvmargs=-Xmx1g{marker}\n"        # ends with it (the client's jvmargs)
-             f"7003 java {marker}0\n"                                     # a longer token: not ours
-             f"7004 grep jui.verify.mutate.run={tok}\n"                    # no -D element
-             f"7005 echo x{marker}y\n")                                    # a substring only
-    _stub_processes(monkeypatch, groups={p: p for p in range(7001, 7006)}, starts={}, table=table)
-    assert wd._marker_pids(f"jui.verify.mutate.run={tok}") == [7001, 7002]
+    F = FAKE
+    table = (f"{F + 1} /usr/lib/jvm/bin/java -Xmx2g {marker} worker\n"     # the JVM: an element equals it
+             f"{F + 2} java -Xmx2g {marker}\n"                             # the same, java by its bare name
+             f"{F + 3} gradlew -Dorg.gradle.jvmargs=-Xmx1g{marker}\n"      # ends with it: not equal
+             f"{F + 4} sh -c 'echo {marker}'\n"                            # a shell holding the text
+             f"{F + 5} grep -- {marker}\n"                                  # not java
+             f"{F + 6} java {marker}0\n"                                   # a longer token: not ours
+             f"{F + 7} javac {marker}\n")                                  # not java either
+    _stub_processes(monkeypatch, groups={F + i: F + i for i in range(1, 8)}, starts={}, table=table)
+    assert wd._marker_pids(f"jui.verify.mutate.run={tok}") == [F + 1, F + 2]
     wd.stop(tok, [], grace_s=0.1)
-    assert no_real_kills.sends == [(7001, signal.SIGTERM, False), (7002, signal.SIGTERM, False),
-                                   (7001, signal.SIGKILL, False), (7002, signal.SIGKILL, False)]
+    assert no_real_kills.sends == [(F + 1, signal.SIGTERM, False), (F + 2, signal.SIGTERM, False),
+                                   (F + 1, signal.SIGKILL, False), (F + 2, signal.SIGKILL, False)]
 
 
 def test_this_process_and_its_group_are_never_signalled(monkeypatch, no_real_kills):
     tok = token()
     own = wd._pgid(0)
-    table = f"{os.getpid()} me -Djui.verify.mutate.run={tok}\n8001 sibling -Djui.verify.mutate.run={tok}\n"
-    _stub_processes(monkeypatch, groups={os.getpid(): own, 8001: own}, starts={}, table=table)
+    table = f"{os.getpid()} java -Djui.verify.mutate.run={tok}\n{FAKE + 1} java -Djui.verify.mutate.run={tok}\n"
+    _stub_processes(monkeypatch, groups={os.getpid(): own, FAKE + 1: own}, starts={}, table=table)
     wd.stop(tok, [{"pid": os.getpid(), "procStart": "x"}], grace_s=0.1)
     assert no_real_kills.sends == []
 
@@ -339,13 +346,15 @@ def test_children_are_recorded_while_they_run(tmp_path, no_real_kills):
 def test_an_interrupt_during_cleanup_still_removes_everything(tmp_path, monkeypatch, no_real_kills):
     rec = no_real_kills
     work = wd.acquire(tmp_path / "W", KEY, "ios", 1)
-    sims = [f"SIM-{token()}", f"SIM-{token()}"]
+    sims = [udid(), udid()]
     work.simulators[:] = sims
+    rec.names.update({s: work.simulator_name for s in sims})
     rec.allowed.add(os.getpid())                               # the test signals itself, nothing else
     saved = proc.trap_interrupts()
     try:
         def delete(udid):
             rec.deleted.append(udid)
+            rec.names.pop(udid, None)
             if udid == sims[0]:
                 os.kill(os.getpid(), signal.SIGINT)
         monkeypatch.setattr(wd, "_delete_simulator", delete)
@@ -379,8 +388,8 @@ def test_r7_an_interrupt_inside_acquire_leaves_no_work_directory(tmp_path, monke
 def test_a_simulator_created_but_not_recorded_is_deleted_by_name(tmp_path, no_real_kills):
     rec = no_real_kills
     work = wd.acquire(tmp_path / "W", KEY, "ios", 1)
-    lost, other = f"LOST-{token()}", f"OTHER-{token()}"
-    rec.names.update({lost: work.simulator_name, other: f"jsonui-verify-mutate-{dead_pid()}-{token()}"})
+    lost, other = udid(), udid()
+    rec.names.update({lost: work.simulator_name, other: f"jsonui-verify-mutate-{os.getpid()}-{token()}"})
     work.close()
     assert rec.deleted == [lost]
 
@@ -403,16 +412,17 @@ def test_s5_a_run_killed_hard_is_cleaned_by_the_next(tmp_path, monkeypatch, no_r
     JVM are stopped; the folder goes."""
     rec = no_real_kills
     dead, tok = dead_pid(), token()
-    child = 9101
-    table = f"9102 java -Djui.verify.mutate.run={tok}\n9103 java -Djui.verify.mutate.run={token()}\n"
-    _stub_processes(monkeypatch, groups={child: child, 9102: 9102, 9103: 9103}, starts={child: "C"}, table=table)
+    child = FAKE + 1
+    table = f"{FAKE + 2} java -Djui.verify.mutate.run={tok}\n{FAKE + 3} java -Djui.verify.mutate.run={token()}\n"
+    _stub_processes(monkeypatch, groups={child: child, FAKE + 2: FAKE + 2, FAKE + 3: FAKE + 3}, starts={child: "C"},
+                    table=table)
     monkeypatch.setattr(wd, "KILL_GRACE_S", 0.1)
     stale = tmp_path / "W" / KEY / f"android-{dead}-{tok}"
     _lock(stale, dead, tok, children=[{"pid": child, "procStart": "C"}])
     work = wd.acquire(tmp_path / "W", KEY, "android", 1)
     assert not stale.exists()
-    assert (child, signal.SIGTERM, True) in rec.sends and (9102, signal.SIGTERM, False) in rec.sends
-    assert all(pid != 9103 for pid, _s, _g in rec.sends)
+    assert (child, signal.SIGTERM, True) in rec.sends and (FAKE + 2, signal.SIGTERM, False) in rec.sends
+    assert all(pid != FAKE + 3 for pid, _s, _g in rec.sends)
     work.close()
 
 
@@ -420,8 +430,11 @@ def test_the_real_kill_of_an_own_child(tmp_path, monkeypatch, no_real_kills):
     """The one test that sends real signals: only to a child this test started, checked to be its own."""
     rec = no_real_kills
     tok = token()
-    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)",
-                              f"-Djui.verify.mutate.run={tok}"], start_new_session=True)
+    java = tmp_path / "bin" / "java"                         # a process whose executable is named java
+    java.parent.mkdir()
+    java.symlink_to(sys.executable)
+    child = subprocess.Popen([str(java), "-c", "import time; time.sleep(120)", f"-Djui.verify.mutate.run={tok}"],
+                             start_new_session=True)
     mine = {child.pid}
     try:
         out = subprocess.run(["ps", "-o", "ppid=", "-p", str(child.pid)], capture_output=True, text=True).stdout
@@ -476,3 +489,52 @@ def test_tree_digest(tmp_path):
     assert wd.tree_digest(tmp_path / "t") == d0
     (tmp_path / "t" / ".git" / "HEAD").write_text("y", encoding="utf-8")
     assert wd.tree_digest(tmp_path / "t") != d0
+
+
+# --- S1: the simulators (07 §7.2.2): one guarded path, nothing but this command's own devices ---
+
+def test_s1_simulator_deletion_checks_its_target(tmp_path, no_real_kills):
+    rec = no_real_kills
+    work = wd.acquire(tmp_path / "W", KEY, "ios", 1)
+    own, user, live, stale, lower = udid(), udid(), udid(), udid(), udid().lower()
+    rec.names.update({own: work.simulator_name, user: f"iPhone 17 {token()}",
+                      live: f"jsonui-verify-mutate-{os.getpid()}-{token()}",
+                      stale: f"jsonui-verify-mutate-{dead_pid()}-{token()}", lower: work.simulator_name})
+    for target in ("all", "booted", "ALL", "", "1234", f"{own} ", f"x{own}", own.replace("-", ""), None):
+        if target is None:
+            continue
+        assert work.delete_simulator(target) is False and rec.deleted == [], target
+    assert work.delete_simulator(user) is False                          # another name
+    assert work.delete_simulator(live) is False                          # a live run's device
+    assert work.delete_simulator(udid()) is False                        # not listed
+    assert rec.deleted == []
+    assert work.delete_simulator(own) is True and rec.deleted == [own]
+    assert work.delete_simulator(stale) is True and rec.deleted == [own, stale]
+    assert work.delete_simulator(lower) is True                         # lower-case hex is a UDID too
+    work.close()
+
+
+def test_s1_the_single_simctl_site_refuses_a_non_udid(monkeypatch, no_real_kills):
+    calls = []
+    monkeypatch.setattr(proc, "capture", lambda argv, **kw: calls.append(argv) or (0, "", ""))
+    for bad in ("all", "booted", "", None, "ABC", f" {udid()}"):
+        REAL["_delete_simulator"](bad)
+    assert calls == []
+    good = udid()
+    REAL["_delete_simulator"](good)
+    assert calls == [["xcrun", "simctl", "shutdown", good], ["xcrun", "simctl", "delete", good]]
+
+
+def test_s1_the_sweep_rereads_the_list_and_checks_each_device(tmp_path, no_real_kills):
+    rec = no_real_kills
+    root = tmp_path / "W"
+    pid, tok = dead_pid(), token()
+    dead = root / KEY / f"ios-{pid}-{tok}"
+    recorded_renamed, recorded_ok = udid(), udid()
+    _lock(dead, pid, tok, simulators=["all", "booted", recorded_renamed, recorded_ok])
+    abandoned, live_one = udid(), udid()
+    rec.names.update({recorded_renamed: f"My iPhone {token()}", recorded_ok: f"jsonui-verify-mutate-{pid}-{tok}",
+                      abandoned: f"jsonui-verify-mutate-{dead_pid() + 3}-{token()}",
+                      live_one: f"jsonui-verify-mutate-{os.getpid()}-{token()}"})
+    wd.sweep(root)
+    assert sorted(rec.deleted) == sorted([recorded_ok, abandoned])

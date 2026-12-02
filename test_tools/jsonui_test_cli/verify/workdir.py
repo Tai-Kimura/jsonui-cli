@@ -33,6 +33,7 @@ WORK_ENV = "JSONUI_TEST_VERIFY_WORK_DIR"
 MARKER_KEY = "jui.verify.mutate.run"
 SIMULATOR_PREFIX = "jsonui-verify-mutate-"
 _SIMULATOR_NAME = re.compile(r"^jsonui-verify-mutate-(\d+)-([0-9a-f]{6})$")
+UDID = re.compile(r"[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}")
 _WORK_NAME = re.compile(r"^(web|android|ios)-(\d+)-([0-9a-f]{6})$")
 ORPHAN_AGE_S = 600
 KILL_GRACE_S = 10
@@ -97,6 +98,19 @@ def _alive(pid: int, started: str | None) -> bool:
     return now == "" or now == started
 
 
+def _group_exists(pgid: int) -> bool:
+    """Signal 0 to a process group: whether any of it is left (nothing is sent)."""
+    try:
+        os.killpg(pgid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except (OverflowError, ValueError, TypeError, OSError):
+        return False
+
+
 def _pid_exists(pid: int) -> bool:
     """Signal 0: whether the pid answers (nothing is sent)."""
     try:
@@ -117,9 +131,10 @@ def _pid_exists(pid: int) -> bool:
 #      lock.json `children` with its start time: signalled by its process group, only while its pid still answers,
 #      its start time (ps under C / UTC) still equals the non-empty recorded one and it still leads its own group;
 #  (2) the Android build JVMs, which Gradle starts (they cannot be recorded): selected only when the marker
-#      `jui.verify.mutate.run=<token>` fullmatches the 6-hex token form and an element of their ps command line,
-#      split on whitespace, equals or ends with `-Djui.verify.mutate.run=<token>`. The token is the caller's own
-#      Workdir token or the token in a work folder's name — never text read from a file.
+#      `jui.verify.mutate.run=<token>` fullmatches the 6-hex token form, the first element of their ps command line
+#      split on whitespace is an executable named `java`, and another element equals
+#      `-Djui.verify.mutate.run=<token>`. The token is the caller's own Workdir token or the token in a work
+#      folder's name — never text read from a file.
 # This process, its own group, pid 0 and pid 1 are never signalled. `_send` is the one place a signal leaves.
 
 MARKER = re.compile(re.escape(MARKER_KEY) + r"=([0-9a-f]{6})")
@@ -156,9 +171,9 @@ def _send(pid: int, sig: int, group: bool) -> None:
 
 
 def _marker_pids(marker: str) -> list[int]:
-    """(2): the processes whose ps command line, split on whitespace, has an element equal to or ending with
-    "-D" + marker. A marker that does not fullmatch jui.verify.mutate.run=<6 hex> selects nothing (ps is not
-    even run)."""
+    """(2): the processes whose ps command line, split on whitespace, starts with an executable named `java` and
+    has an element EQUAL to "-D" + marker. A marker that does not fullmatch jui.verify.mutate.run=<6 hex> selects
+    nothing (ps is not even run)."""
     if not isinstance(marker, str) or not MARKER.fullmatch(marker):
         return []
     want = "-D" + marker
@@ -170,7 +185,8 @@ def _marker_pids(marker: str) -> list[int]:
         pid_text, _sp, command = line.strip().partition(" ")
         if not pid_text.isdigit() or _never(int(pid_text)):
             continue
-        if any(el == want or el.endswith(want) for el in command.split()):
+        parts = command.split()
+        if parts and os.path.basename(parts[0]) == "java" and want in parts[1:]:
             pids.append(int(pid_text))
     return pids
 
@@ -199,17 +215,27 @@ def stop(token: str | None, children: list, grace_s: float = KILL_GRACE_S) -> No
     first = targets()
     if not first:
         return
+    sent: list[tuple[str, int]] = []
     for kind, pid in first:
         if kind == "child" and not _child_ok(next(c for c in children if c.get("pid") == pid)):
             continue
         _send(pid, signal.SIGTERM, group=(kind == "child"))
+        sent.append((kind, pid))
+
+    def remaining(kind, pid):
+        # a child's group, verified above, while it exists (its id cannot be reused meanwhile); a JVM by its pid
+        return _group_exists(pid) if kind == "child" else _pid_exists(pid)
+
     deadline = time.monotonic() + grace_s
     while time.monotonic() < deadline:
-        if not any(_pid_exists(pid) for _kind, pid in first):
+        if not any(remaining(kind, pid) for kind, pid in sent):
             return
         time.sleep(0.2)
-    for kind, pid in targets():
-        _send(pid, signal.SIGKILL, group=(kind == "child"))
+    for kind, pid in sent:
+        if kind == "child" and _group_exists(pid):
+            _send(pid, signal.SIGKILL, group=True)
+    for pid in _marker_pids(marker):
+        _send(pid, signal.SIGKILL, group=False)
 
 
 def kill_marked(token: str, grace_s: float = KILL_GRACE_S) -> None:
@@ -218,8 +244,36 @@ def kill_marked(token: str, grace_s: float = KILL_GRACE_S) -> None:
 
 
 def _delete_simulator(udid: str) -> None:
+    """The only `simctl shutdown` / `simctl delete` of verify mutate. Called only by delete_simulator_guarded,
+    and refuses anything that is not a UDID itself (simctl reads `all` / `booted` in that place)."""
+    if not isinstance(udid, str) or not UDID.fullmatch(udid):
+        return
     proc.capture(["xcrun", "simctl", "shutdown", udid])
     proc.capture(["xcrun", "simctl", "delete", udid])
+
+
+def delete_simulator_guarded(udid: str | None, own_name: str | None) -> bool:
+    """07 §7.2.2: shut down and delete one simulator this command created. `udid` must fullmatch the
+    8-4-4-4-12 hex form (None: look the device up by `own_name`). The device list is read again right now; the
+    device is deleted only when its name has the form jsonui-verify-mutate-<pid>-<token> and equals `own_name` or
+    names a pid that is not alive. True when it was deleted."""
+    if udid is not None and (not isinstance(udid, str) or not UDID.fullmatch(udid)):
+        return False
+    names = _simulator_names()
+    if udid is None:
+        if not own_name:
+            return False
+        udid = next((u for u, n in names.items() if n == own_name), None)
+        if udid is None or not UDID.fullmatch(udid):
+            return False
+    name = names.get(udid)
+    m = _SIMULATOR_NAME.fullmatch(name or "")
+    if m is None:
+        return False
+    if name != own_name and _pid_exists(int(m.group(1))):
+        return False
+    _delete_simulator(udid)
+    return True
 
 
 def _simulator_names() -> dict[str, str]:
@@ -246,6 +300,18 @@ def _remove(path: Path) -> bool:
     return not os.path.lexists(path)
 
 
+def _remove_work(path: Path, root: Path) -> bool:
+    """Remove a work directory: only W/<16 hex>/<platform>-<pid>-<token> itself, a real directory (not a link)
+    whose real path is two levels under W's real path."""
+    path = Path(path)
+    if os.path.islink(path) or not path.is_dir() or not _WORK_NAME.fullmatch(path.name) \
+            or not _STORE_KEY.fullmatch(path.parent.name):
+        return False
+    if os.path.realpath(path.parent.parent) != os.path.realpath(root):
+        return False
+    return _remove(path)
+
+
 _STORE_KEY = re.compile(r"^[0-9a-f]{16}$")
 
 
@@ -263,7 +329,6 @@ def sweep(root: Path) -> None:
         keys = [e for e in os.scandir(root) if e.is_dir(follow_symlinks=False) and _STORE_KEY.match(e.name)]
     except OSError:
         keys = []
-    names = None
     for key in keys:
         try:
             works = [e for e in os.scandir(key.path) if e.is_dir(follow_symlinks=False)]
@@ -285,28 +350,21 @@ def sweep(root: Path) -> None:
                 except OSError:
                     continue
                 if age >= ORPHAN_AGE_S and not _pid_exists(pid):
-                    _remove(path)
+                    _remove_work(path, root)
                 continue
             if _alive(pid, doc.get("procStart") if isinstance(doc.get("procStart"), str) else None):
                 continue
             # the token is the folder name's (checked by _WORK_NAME), never text from the file
             stop(token, [c for c in (doc.get("children") or []) if isinstance(c, dict)])
-            sims = [u for u in (doc.get("simulators") or []) if isinstance(u, str)]
-            if sims:
-                if names is None:
-                    names = _simulator_names()
-                expected = f"{SIMULATOR_PREFIX}{pid}-{doc.get('token')}"
-                for udid in sims:
-                    if names.get(udid) == expected:
-                        _delete_simulator(udid)
-                        names.pop(udid, None)
-            _remove(path)
-    if names is None:
-        names = _simulator_names()
-    for udid, name in names.items():
-        m = _SIMULATOR_NAME.match(name)
+            run_name = f"{SIMULATOR_PREFIX}{pid}-{token}"
+            for udid in [u for u in (doc.get("simulators") or []) if isinstance(u, str)]:
+                delete_simulator_guarded(udid, run_name)
+            _remove_work(path, root)
+    # step 4: devices of this command whose run is gone (the guarded path re-reads the list for each)
+    for udid, name in _simulator_names().items():
+        m = _SIMULATOR_NAME.fullmatch(name)
         if m and not _pid_exists(int(m.group(1))):
-            _delete_simulator(udid)
+            delete_simulator_guarded(udid, None)
 
 
 @dataclass
@@ -343,11 +401,32 @@ class Workdir:
         tmp.write_text(json.dumps(doc) + "\n", encoding="utf-8")
         os.replace(tmp, self.path / "lock.json")
 
-    def add_simulator(self, udid: str) -> None:
-        """Record a simulator this run created (lock.json's `simulators`), so a later run can delete it."""
+    def add_simulator(self, udid: str) -> bool:
+        """Record a simulator this run created (lock.json's `simulators`), so a later run can delete it. A string
+        that is not a UDID (8-4-4-4-12 hex) is not recorded (07 §7.2.2); False then."""
+        if not isinstance(udid, str) or not UDID.fullmatch(udid):
+            return False
         if udid not in self.simulators:
             self.simulators.append(udid)
             self._write_lock()
+        return True
+
+    def delete_simulator(self, udid: str | None) -> bool:
+        """Shut down and delete this run's simulator `udid` (None: the device named this run's simulator_name),
+        through the guarded path (07 §7.2.2). True when deleted."""
+        return delete_simulator_guarded(udid, self.simulator_name)
+
+    def remove_inside(self, name: str) -> bool:
+        """Remove <work>/<name> (a direct child of this work directory, e.g. clone / web) and nothing else."""
+        if not name or "/" in name or name in (".", ".."):
+            return False
+        target = Path(self.path) / name
+        if os.path.islink(target):
+            os.unlink(target)
+            return True
+        if os.path.realpath(target.parent) != os.path.realpath(self.path):
+            return False
+        return _remove(target) if target.exists() else True
 
     def observe(self, event: str, pid: int) -> None:
         """proc.run_native's child hook: record a child at its start, drop it at its end (lock.json `children`).
@@ -393,19 +472,17 @@ class Workdir:
                 proc.kill_live()
                 self.kill_marked()
                 for udid in list(self.simulators):
-                    _delete_simulator(udid)
+                    self.delete_simulator(udid)
                 if self.platform == "ios":
                     # a `simctl create` that ended before its UDID was recorded leaves a device by our name
-                    for udid, name in _simulator_names().items():
-                        if name == self.simulator_name and udid not in self.simulators:
-                            _delete_simulator(udid)
+                    self.delete_simulator(None)
             finally:
                 cm, self._lock_cm = self._lock_cm, None
                 if cm is not None:
                     cm.__exit__(None, None, None)
                 if self.keep:
                     print(f"verify mutate: kept {self.path}", file=out)
-                elif not _remove(self.path):
+                elif not _remove(self.path):   # this run's own directory, made by acquire
                     print(f"verify mutate: could not remove {self.path} — the next run removes it", file=out)
         finally:
             proc.release_interrupts(held)
