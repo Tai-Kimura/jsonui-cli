@@ -259,7 +259,7 @@ def test_a_boot_that_fails_or_is_interrupted_is_shut_down(monkeypatch, tmp_path,
                 raise KeyboardInterrupt
             return 1, "", "Unable to boot device\n"
         if argv[:3] == ["xcrun", "simctl", "shutdown"]:
-            handlers.append(signal.getsignal(signal.SIGINT))
+            handlers.append(set(signal.pthread_sigmask(signal.SIG_BLOCK, [])))
         return 0, "", ""
     monkeypatch.setattr(proc, "capture", capture)
     monkeypatch.setattr(runners, "which", lambda name: "/usr/bin/" + name)
@@ -271,7 +271,9 @@ def test_a_boot_that_fails_or_is_interrupted_is_shut_down(monkeypatch, tmp_path,
         with runner.session(tmp_path, cfg, tmp_path / "run", 1):
             pass
     assert ["xcrun", "simctl", "shutdown", "U1"] in calls
-    assert handlers == [signal.SIG_IGN]                 # a second Ctrl-C cannot skip the shutdown
+    # a second Ctrl-C or a closed terminal cannot skip the shutdown: the three signals are held (pending) meanwhile
+    assert len(handlers) == 1 and {signal.SIGINT, signal.SIGTERM, signal.SIGHUP} <= handlers[0]
+    assert not {signal.SIGINT, signal.SIGTERM, signal.SIGHUP} & set(signal.pthread_sigmask(signal.SIG_BLOCK, []))
     assert signal.getsignal(signal.SIGINT) == before   # and the handler is back afterwards
 
 

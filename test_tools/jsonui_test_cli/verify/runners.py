@@ -670,6 +670,13 @@ class AndroidRunner(Runner):
             exec_path.unlink(missing_ok=True)
 
     def execute(self, job):
+        """A command of the pair that cannot be started makes that pair cannot_start (06 §6.2), not the platform."""
+        try:
+            return self._execute(job)
+        except PlatformCannotStart as e:
+            raise PairCannotStart(e.args[0]) from None
+
+    def _execute(self, job):
         import json
         import time
         from . import proc
@@ -758,22 +765,17 @@ def _run_native(argv: list[str], **kw):
 
 
 def _shutdown_uninterrupted(udid: str) -> None:
-    """simctl shutdown with SIGINT / SIGTERM ignored while it runs, so a second Ctrl-C cannot leave the simulator
-    booted (06 §16.1); a failed shutdown is ignored (§15.3)."""
-    import signal
-    saved = {}
-    for sig in (signal.SIGINT, signal.SIGTERM):
-        try:
-            saved[sig] = signal.signal(sig, signal.SIG_IGN)
-        except ValueError:   # not the main thread: nothing to switch
-            pass
+    """simctl shutdown with SIGINT, SIGTERM and SIGHUP held (pending, not ignored) while it runs, so neither a second
+    Ctrl-C nor a closed terminal leaves the simulator booted, and a signal that came meanwhile still stops the run
+    once they are released (06 §16.1); a failed shutdown is ignored (§15.3)."""
+    from . import proc
+    held = proc.hold_interrupts()
     try:
         _capture(["xcrun", "simctl", "shutdown", udid])
-    except BaseException:  # noqa: BLE001
+    except Exception:  # noqa: BLE001 — a shutdown that cannot run or fails is ignored; signals are held
         pass
     finally:
-        for sig, handler in saved.items():
-            signal.signal(sig, handler)
+        proc.release_interrupts(held)
 
 
 def pick_simulator(destination: dict, listed: dict) -> tuple[str, bool]:
@@ -876,6 +878,13 @@ class IosRunner(Runner):
             shutil.rmtree(self.derived_data / "Build" / "ProfileData", ignore_errors=True)
 
     def execute(self, job):
+        """A command of the pair that cannot be started makes that pair cannot_start (06 §6.2), not the platform."""
+        try:
+            return self._execute(job)
+        except PlatformCannotStart as e:
+            raise PairCannotStart(e.args[0]) from None
+
+    def _execute(self, job):
         from . import proc
         out = Path(job.out)
         out.mkdir(parents=True, exist_ok=True)
