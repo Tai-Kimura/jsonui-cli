@@ -149,6 +149,8 @@ print("BUILD SUCCESSFUL")
 
 BRANCHES = """package p
 
+import org.junit.Test
+
 class ABranchesTest {
   @Test fun `onSubmit branch 1`() {
     assertTrue(true)
@@ -449,3 +451,40 @@ def test_a_source_reached_through_a_link_is_not_written(tmp_path):
     assert e.value.code == "unsupported-config" and "resolves outside the copy" in e.value.text
     assert e.value.screen == "register"          # that pair only, not every pair of the platform (07 §7.2.3)
     assert outside.read_text(encoding="utf-8") == "class A { fun f() = 1 }\n"
+
+
+def test_warnings_of_files_without_a_switch_are_not_errors():
+    """The review's Y2: under -Werror every module prints its own warnings; only a switched file's are errors."""
+    text = ("w: file:///c/other/B.kt:3:1 Deprecated\n"
+            "w: file:///c/app/src/main/java/A.kt:7:9 Unneeded !!\n"
+            "e: warnings found and -Werror specified\n")
+    errs = ea.compile_errors(text, lambda real: "A.kt" if real.endswith("/A.kt") else None)
+    assert [(e.path, e.line) for e in errs] == [("A.kt", 7)]
+
+
+def test_a_results_dir_through_a_link_out_of_the_tree_is_refused(tmp_path):
+    """The review's X2: the copy keeps the link, so the results folder would be outside the copy: refused, and the
+    file there stays."""
+    w = make_world(tmp_path)
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    keep = outside / "TEST-p.ABranchesTest.xml"
+    keep.write_text("theirs", encoding="utf-8")
+    (w.app / "android" / "app" / "build").symlink_to(outside, target_is_directory=True)
+    w.job.cfg.raw["resultsDir"] = "app/build"
+    with pytest.raises(JobFailed) as e:
+        engine(w, lambda job, dropped: {SRC: "class A\n"}).prepare([w.job])
+    # A is made real first (07 §7.2.4), so the link's target is outside src: refused before anything is copied
+    assert e.value.code == "unsupported-config" and e.value.text.startswith("test.verify.android.resultsDir app/build is outside")
+    assert keep.read_text(encoding="utf-8") == "theirs"
+
+
+def test_an_absolute_value_through_a_system_link_is_accepted(tmp_path):
+    """The review's z1: /var is a link to /private/var on macOS; a value written through it is under src all the same."""
+    w = make_world(tmp_path)
+    real = str((w.app / "android" / "app" / "build" / "test-results").resolve().parent.parent.parent)
+    alias = real.replace("/private/var/", "/var/", 1) if real.startswith("/private/var/") else real
+    w.job.cfg.raw["resultsDir"] = alias + "/app/build/test-results"
+    e = engine(w, lambda job, dropped: {SRC: "class A\n"})
+    e.prepare([w.job])
+    assert e.results == w.work.path / "clone" / "android" / "app" / "build" / "test-results"

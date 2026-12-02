@@ -129,6 +129,12 @@ for o in only:
                 f.write(parts[1] + "/" + n + "\t-1\n")
         node = {"nodeType": "Test Case", "name": n + "()", "result": "Passed",
                 "durationInSeconds": 40 if (k == 0 and n.endswith("_2")) else 0.5}
+        if k == 0 and n.endswith("_2"):   # one test reported twice: the longer first, the shorter last
+            cases.append({"nodeType": "Test Suite", "name": parts[1], "children": [dict(node)]})
+            node["durationInSeconds"] = 0.5
+        if k == 15 and n.endswith("_1"):  # one test reported twice: Passed, then Failed
+            cases.append({"nodeType": "Test Suite", "name": parts[1], "children": [dict(node)]})
+            node.update(result="Failed", children=[{"nodeType": "Failure Message", "name": "second run failed"}])
         if k == 12 and n.endswith("_1"):
             node["result"] = "unknown"
         if k == 2 and n.endswith("_1"):
@@ -216,7 +222,7 @@ def test_one_build_then_runs_on_its_own_simulator(world):
 
     base = e.run(w.job, w.rows, 0, True, 60)
     assert base.process == "ok" and {v.status for v in base.verdicts.values()} == {"passed"}
-    assert base.reach[w.rows[1]].entries == {1} and len(base.raw) == 2
+    assert base.reach[w.rows[1]].entries == {1} and len(base.raw) == 3   # row 2 is reported twice
     calls = w.log.read_text().splitlines()
     assert "-only-testing:AppTests/ABranchesTest" in calls[-2].split("\t")
     assert "120" in calls[-2].split("\t")
@@ -359,3 +365,48 @@ def test_a_create_stopped_before_its_udid_leaves_no_device(world, monkeypatch):
     e.close()
     assert "xcrun\tsimctl\tdelete\tOWN-UDID" in w.log.read_text()
     assert json.loads((w.log.parent / "made.json").read_text()) == []
+
+
+def test_one_test_reported_twice_takes_the_worse(world):
+    """The review's z5: Passed and Failed for one test is failed."""
+    e = engine(world, lambda job, dropped: {SRC: "struct A {}\n"})
+    e.prepare([world.job])
+    r = e.run(world.job, [world.rows[0]], 15, False, 60)
+    assert r.verdicts[world.rows[0]].status == "failed" and r.verdicts[world.rows[0]].message == "second run failed"
+    e.close()
+
+
+def test_reformatted_generated_heads_have_an_unknown_reach(world):
+    """The review's z5: heads not in branch_tests.py's shape get no mark, and their reach is unknown."""
+    f = world.app / world.rows[0].file
+    f.write_text(SWIFT_BRANCHES.replace("  @MainActor func test_", "  @MainActor\n  func test_"), encoding="utf-8")
+    e = engine(world, lambda job, dropped: {SRC: "struct A {}\n"})
+    e.prepare([world.job])
+    base = e.run(world.job, world.rows, 0, True, 60)
+    assert base.reach == {world.rows[0]: None, world.rows[1]: None}
+    e.close()
+
+
+def test_create_is_held_until_its_udid_is_recorded(world, monkeypatch):
+    """The review's z5 / 07 §7.2.2: hold → create → record the UDID → release (the earlier mask given back)."""
+    from jsonui_test_cli.verify import proc
+    events = []
+    n = iter(range(1000))
+
+    def hold():
+        t = f"M{next(n)}"
+        events.append(f"hold {t}")
+        return t
+    monkeypatch.setattr(proc, "hold_interrupts", hold)
+    monkeypatch.setattr(proc, "release_interrupts", lambda m: events.append(f"release {m}"))
+    adds = world.work.add_simulator
+    world.work.add_simulator = lambda u: (events.append("add"), adds(u))
+    e = engine(world, lambda job, dropped: {SRC: "struct A {}\n"})
+    real = e._capture
+    e._capture = lambda argv, **kw: (events.append(argv[2]) if argv[:2] == ["simctl", "create"] or argv[1:3] == ["simctl", "create"] else None) or real(argv, **kw)
+    e.prepare([world.job])
+    # the engine's own hold is the last one opened before create (run_native holds around each command too)
+    i = events.index("create")
+    mine = [x for x in events[:i] if x.startswith("hold ")][-1].split()[1]
+    assert events.index(f"release {mine}") > events.index("add") > i
+    e.close()
