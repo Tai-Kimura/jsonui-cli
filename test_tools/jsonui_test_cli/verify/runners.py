@@ -37,6 +37,9 @@ class RawResult:
     status: str             # "passed" | "failed" | "skipped"
     duration_ms: int | None
     failure: str | None     # only when status is failed
+    #: web: every ancestor describe title, then the it title (07 §1.1, L2); () elsewhere. `verify mutate` matches
+    #: tests by it; nothing of it is written into the run record.
+    titles: tuple[str, ...] = ()
 
 
 def failure_message(text) -> str:
@@ -234,7 +237,7 @@ def read_vitest(path: Path) -> list[RawResult] | None:
                     messages = a.get("failureMessages") or [""]
                     failure = failure_message(messages[0] if isinstance(messages[0], str) else "")
             out.append(RawResult(file, (ancestors or [""])[0], a["title"], reported, status,
-                                 duration_ms(a.get("duration")), failure))
+                                 duration_ms(a.get("duration")), failure, (*ancestors, a["title"])))
     return out
 
 
