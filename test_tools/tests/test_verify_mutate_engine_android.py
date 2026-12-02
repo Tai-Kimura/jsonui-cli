@@ -39,7 +39,7 @@ def test_the_jvm_arguments(props, expected):
 def test_the_common_gradle_arguments():
     lines = []
     g = ea.gradle_base(Path("/c/gradlew"), ["--daemon", "-Pa=b", "--no-daemon"], "-Xmx2g", warn=lines.append)
-    assert g == ["/c/gradlew", "--no-daemon", "--offline", "--no-watch-fs", "-Dorg.gradle.jvmargs=-Xmx2g",
+    assert g == ["/c/gradlew", "--no-daemon", "--offline", "--no-watch-fs", "--no-build-cache", "-Dorg.gradle.jvmargs=-Xmx2g",
                  "-Pkotlin.compiler.execution.strategy=in-process", "-Pa=b"]
     assert lines == [ea.DAEMON_IGNORED]
     assert ea.gradle_base(Path("/c/gradlew"), [], "x", warn=lines.append) and len(lines) == 1
@@ -126,6 +126,11 @@ for cls, names in by_class.items():
                     f.write(cls.rsplit(".", 1)[-1] + "#" + n + "\t" + str(k) + "\n")
         if k == 8 and n != "onSubmit branch 1":
             continue   # a partial report: only the first test has a result
+        if k == 11 and n == "onSubmit branch 1":
+            cases.append('<testcase classname="%s" name="%s[28]" time="0.1"></testcase>' % (cls, n))
+            cases.append('<testcase classname="%s" name="%s[33]" time="0.1"><failure message="sdk 33">t</failure>'
+                         '</testcase>' % (cls, n))
+            continue
         body = ""
         if k == 2 and n == "onSubmit branch 1":
             body = '<failure message="expected true">trace</failure>'
@@ -348,3 +353,88 @@ def test_an_old_report_and_a_partial_one(tmp_path):
     part = e.run(w.job, w.rows, 8, False, 60)
     assert part.process == "ok"
     assert [part.verdicts[t].status for t in w.rows] == ["passed", "none"]
+
+
+# --- the review of 76effbcb9 (B4, N2, n1, n3, n5, the write check) ---
+
+def test_an_absolute_results_dir_is_mapped_into_the_copy(tmp_path):
+    """B4: an absolute resultsDir under the app is the copy's folder; the user's own TEST-*.xml stays as it was."""
+    w = make_world(tmp_path)
+    user_results = w.app / "android" / "app" / "build" / "test-results"
+    user_results.mkdir(parents=True)
+    keep = user_results / "TEST-p.ABranchesTest.xml"
+    keep.write_text("<testsuite>the user's</testsuite>", encoding="utf-8")
+    w.job.cfg.raw["resultsDir"] = str(user_results)
+    e = engine(w, lambda job, dropped: {SRC: "class A\n"})
+    e.prepare([w.job])
+    assert e.results == w.work.path / "clone" / "android" / "app" / "build" / "test-results"
+    r = e.run(w.job, w.rows, 0, False, 60)
+    assert r.process == "ok" and keep.read_text(encoding="utf-8") == "<testsuite>the user's</testsuite>"
+
+
+@pytest.mark.parametrize("value", ["../../outside/results", "/elsewhere/results"])
+def test_a_results_dir_outside_the_copy_is_refused(tmp_path, value):
+    w = make_world(tmp_path)
+    w.job.cfg.raw["resultsDir"] = value
+    with pytest.raises(JobFailed) as e:
+        engine(w, lambda job, dropped: {SRC: "class A\n"}).prepare([w.job])
+    assert e.value.code == "unsupported-config"
+    assert e.value.text.startswith(f"test.verify.android.resultsDir {value} is outside test.verify.mutate.cloneRoot (")
+
+
+def test_rows_without_a_mark_have_an_unknown_reach(tmp_path):
+    """N2: a generated file whose heads were reformatted gets no mark; its rows' reach is unknown, not empty."""
+    w = make_world(tmp_path)
+    f = w.app / w.rows[0].file
+    f.write_text(BRANCHES.replace("  @Test fun `", "  @Test\n  fun `"), encoding="utf-8")
+    e = engine(w, lambda job, dropped: {SRC: "class A\n"})
+    e.prepare([w.job])
+    base = e.run(w.job, w.rows, 0, True, 60)
+    assert base.reach == {w.rows[0]: None, w.rows[1]: None}
+    assert e.unmarked_refs(w.rows) == frozenset(w.rows)
+
+
+def test_warnings_as_errors_are_read_from_the_warning_lines():
+    """n1: with allWarningsAsErrors the only e: line has no place; the w: lines give the places."""
+    text = ("w: file:///c/app/src/main/java/A.kt:7:9 Condition is always 'true'.\n"
+            "e: warnings found and -Werror specified\n")
+    errs = ea.compile_errors(text, lambda real: "A.kt")
+    assert [(e.path, e.line, e.col) for e in errs] == [("A.kt", 7, 9)]
+    assert ea.classify(False, text, True) == "build_error"
+    assert ea.compile_errors("w: /c/A.kt:1:1 unused\n", lambda real: "A.kt") == []   # a warning alone is no error
+
+
+def test_one_test_reported_twice_takes_the_worse(tmp_path):
+    """n3: Robolectric reports name[28] and name[33]; one failed, so the test failed (07 §7.1)."""
+    w = make_world(tmp_path)
+    e = engine(w, lambda job, dropped: {SRC: "class A\n"})
+    e.prepare([w.job])
+    r = e.run(w.job, [w.rows[0]], 11, False, 60)
+    assert r.verdicts[w.rows[0]].status == "failed" and r.verdicts[w.rows[0]].message == "sdk 33"
+
+
+@pytest.mark.parametrize("name", ["settings.gradle", "settings.gradle.kts"])
+def test_a_build_with_modules_under_node_modules_is_refused(tmp_path, name):
+    """n5: node_modules is a link to the original, so such a build would write there."""
+    w = make_world(tmp_path)
+    (w.app / "android" / name).write_text("include(\":rn\")\nproject(\":rn\").projectDir = "
+                                          "file(\"../node_modules/rn/android\")\n", encoding="utf-8")
+    with pytest.raises(JobFailed) as e:
+        engine(w, lambda job, dropped: {SRC: "class A\n"}).prepare([w.job])
+    assert (e.value.code, e.value.text) == ("unsupported-config", "the Gradle build includes modules under "
+                                            "node_modules — verify mutate cannot run it without writing there")
+
+
+def test_a_source_reached_through_a_link_is_not_written(tmp_path):
+    """07 §7.2.3: a switched source whose copy is a link out of the copy is refused, and the target is untouched."""
+    w = make_world(tmp_path)
+    outside = tmp_path / "shared" / "A.kt"
+    outside.parent.mkdir()
+    outside.write_text("class A { fun f() = 1 }\n", encoding="utf-8")
+    src = w.app / SRC
+    src.unlink()
+    src.symlink_to(outside)
+    with pytest.raises(JobFailed) as e:
+        engine(w, lambda job, dropped: {SRC: "class A\n"}).prepare([w.job])
+    assert e.value.code == "unsupported-config" and "resolves outside the copy" in e.value.text
+    assert outside.read_text(encoding="utf-8") == "class A { fun f() = 1 }\n"

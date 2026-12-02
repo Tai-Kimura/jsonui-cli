@@ -73,39 +73,56 @@ def test_the_swift_switch_text(tmp_path):
 # --- 07 §6.5 row marks ---
 
 def test_the_marks_of_the_generated_tests():
+    swift_mark = (' UserDefaults.standard.register(defaults: ["JuiMutantRow": "RegisterBranchesTest/test_onSubmit_branch_1"]);'
+                  ' defer { UserDefaults.standard.register(defaults: ["JuiMutantRow": ""]) };')
     for path, language, mark in (
             ("android/app/src/test/java/com/example/branchtests/RegisterBranchesTest.kt", "kotlin",
              ' System.setProperty("jui.mutant.row", "RegisterBranchesTest#onSubmit branch 1");'),
-            ("ios/Tests/Generated/RegisterBranchesTest.swift", "swift",
-             ' UserDefaults.standard.set("RegisterBranchesTest/test_onSubmit_branch_1", forKey: "JuiMutantRow");')):
+            ("ios/Tests/Generated/RegisterBranchesTest.swift", "swift", swift_mark)):
         text = (APP / path).read_text(encoding="utf-8")
-        marked, missed = ms.mark_generated_tests(text, language)
-        assert missed == []
+        marked, got = ms.mark_generated_tests(text, language)
+        assert len(got) == 14 and all(c == "RegisterBranchesTest" for c, _n in got)
         assert marked.count("\n") == text.count("\n")                     # no line is added
         heads = [line for line in marked.splitlines() if "@Test fun `" in line or "@MainActor func test" in line]
         assert len(heads) == 14 and all(("jui.mutant.row" in h) or ("JuiMutantRow" in h) for h in heads)
         assert any(h.endswith("{" + mark) for h in heads), heads[0]
+        if language == "kotlin":   # the clearing rule, once, right after the class body's "{"
+            assert marked.count("juiMutantRowClear") == 1
+            (line,) = [x for x in marked.splitlines() if "juiMutantRowClear" in x]
+            assert line.startswith("class RegisterBranchesTest") and line.endswith("{" + ms.KOTLIN_ROW_CLEAR)
+        else:
+            assert "UserDefaults.standard.set(" not in marked
 
 
 def test_the_marks_of_the_unit_tests():
     kt = (APP / "android/app/src/test/java/com/example/unittests/PasswordStrengthContractTest.kt").read_text("utf-8")
-    marked, missed = ms.mark_unit_tests(kt, "kotlin")
-    assert missed == [] and marked.count("\n") == kt.count("\n")
+    marked, got = ms.mark_unit_tests(kt, "kotlin")
+    assert len(got) == 4 and marked.count("\n") == kt.count("\n")
     assert ' System.setProperty("jui.mutant.row", "PasswordStrengthContractTest#empty_is_none");' in marked
-    assert marked.count("jui.mutant.row") == 4
+    assert marked.count("jui.mutant.row") == 4 + 1 and marked.count("juiMutantRowClear") == 1
     sw = (APP / "ios/Tests/Unit/ApiClientContractTests.swift").read_text("utf-8")
-    marked, missed = ms.mark_unit_tests(sw, "swift")
-    assert missed == [] and marked.count("\n") == sw.count("\n")
-    assert marked.count("JuiMutantRow") == 2
+    marked, got = ms.mark_unit_tests(sw, "swift")
+    assert len(got) == 2 and marked.count("\n") == sw.count("\n")
+    assert marked.count("register(defaults: [\"JuiMutantRow\"") == 4   # the mark and its clearing, twice
 
 
-def test_names_are_escaped_and_a_test_without_a_class_is_missed():
+def test_names_are_escaped_and_a_test_without_a_class_is_not_marked():
     assert ms.kotlin_mark("T", 'a "b" $c\\') == ' System.setProperty("jui.mutant.row", "T#a \\"b\\" \\$c\\\\");'
     k = "class T {\n    @Test fun inside() {\n    }\n}\n@Test fun loose() {\n}\n"
-    marked, missed = ms.mark_unit_tests(k, "kotlin")
+    marked, got = ms.mark_unit_tests(k, "kotlin")
     assert '@Test fun inside() { System.setProperty("jui.mutant.row", "T#inside");' in marked
-    assert missed == [("", "loose")]
-    assert ms.swift_mark('C"', "t\\x") == ' UserDefaults.standard.set("C\\"/t\\\\x", forKey: "JuiMutantRow");'
+    assert got == {("T", "inside")}                                   # loose got no mark: its reach is unknown
+    assert ms.swift_mark('C"', "t\\x") == (' UserDefaults.standard.register(defaults: ["JuiMutantRow": "C\\"/t\\\\x"]);'
+                                          ' defer { UserDefaults.standard.register(defaults: ["JuiMutantRow": ""]) };')
+
+
+def test_a_reformatted_generated_file_gets_no_mark():
+    """The heads differ from branch_tests.py's shape (a user reformatted the file): no test is marked, so every row
+    of it is unknown rather than reaching nothing (07 §6.5's last item)."""
+    text = (APP / "android/app/src/test/java/com/example/branchtests/RegisterBranchesTest.kt").read_text("utf-8")
+    reformatted = text.replace("  @Test fun `", "    @Test\n    fun `")
+    marked, got = ms.mark_generated_tests(reformatted, "kotlin")
+    assert got == set() and marked == reformatted
 
 
 # --- 07 §6.6 the reach record ---
@@ -252,3 +269,154 @@ def test_one_entry_for_render_schema(tmp_path):
     assert ms.switch_body("ts", "src/a.ts", tmp_path, set()) == ms.WEB_IMPORT + "\n"
     with pytest.raises(ValueError):
         ms.switch_body("go", "a.go", tmp_path, set())
+
+
+# --- 07 §6.5: a mark is cleared when its test ends (the review's N1) ---
+
+KOTLIN_TWO_CLASSES = """package probe
+
+import org.junit.After
+import org.junit.Before
+import org.junit.Test
+
+class ATest {
+  val field = Code.f(1)
+  @Before fun before() { Code.f(2) }
+  @After fun after() { Code.f(3) }
+  @Test fun aOne() {
+    Code.f(4)
+  }
+  @Test fun aTwo() {
+    Code.f(5)
+  }
+}
+
+class BTest {
+  @Before fun before() { Code.f(6) }
+  @Test fun bOne() {
+    Code.f(7)
+  }
+}
+"""
+
+
+def test_kotlin_marks_are_cleared_after_each_test(tmp_path):
+    """After ATest's last test, BTest's @Before and the next test's field run unmarked: what they reach goes to every
+    test (the empty mark), never to the previous test only. @After keeps its test's mark."""
+    from tests import _android_runtime as ar
+    from tests import _toolchain as tc
+    compiler_cp, target_cp = ar.classpath()
+    tests, got = ms.mark_unit_tests(KOTLIN_TWO_CLASSES, "kotlin")
+    assert got == {("ATest", "aOne"), ("ATest", "aTwo"), ("BTest", "bOne")}
+    tag = ms.file_tag("app/src/main/java/probe/Code.kt")
+    code = ("package probe\n\nobject Code {\n"
+            f"    fun f(k: Int): Int {{ JuiMutant_{tag}.on(-k); return k }}\n}}\n\n"
+            "fun main() {\n"
+            "    val r = org.junit.runner.JUnitCore.runClasses(ATest::class.java, BTest::class.java)\n"
+            '    println("RUN " + r.runCount + " FAIL " + r.failureCount)\n}\n' + ms.kotlin_switch(tag, tmp_path, set()))
+    (tmp_path / "Code.kt").write_text(code, encoding="utf-8")
+    (tmp_path / "Tests.kt").write_text(tests, encoding="utf-8")
+    out = tmp_path / "out"
+    done = subprocess.run([str(tc.JAVA), "-cp", compiler_cp, "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler", "-Werror",
+                           "-no-stdlib", "-cp", target_cp, "-d", str(out), str(tmp_path / "Code.kt"),
+                           str(tmp_path / "Tests.kt")], capture_output=True, text=True, timeout=900)
+    assert done.returncode == 0, (done.stdout + done.stderr)[-3000:]
+    reach = tmp_path / "reach.tsv"
+    reach.write_text("", encoding="utf-8")
+    ms.write_control(tmp_path, 0, reach)
+    r = subprocess.run([str(tc.JAVA), "-cp", f"{out}:{target_cp}", "probe.CodeKt"], capture_output=True, text=True,
+                       timeout=300)
+    assert "RUN 3 FAIL 0" in r.stdout, r.stdout + r.stderr[-2000:]
+    lines = set(reach.read_text(encoding="utf-8").splitlines())
+    assert {"\t-1", "\t-2", "\t-6"} <= lines                      # field and @Before: unmarked
+    assert "ATest#aTwo\t-3" in lines and "ATest#aTwo\t-5" in lines and "BTest#bOne\t-7" in lines
+    assert "ATest#aTwo\t-6" not in lines and "ATest#aTwo\t-2" not in lines
+    a2 = T(container="probe.ATest", name="aTwo")
+    b1 = T(container="probe.BTest", name="bOne")
+    reached = ms.read_reach(reach, [a2, b1], "android")
+    assert 6 in reached[b1].entries and 7 in reached[b1].entries   # B's @Before reaches B's test (as every test)
+
+
+SWIFT_TWO_CLASSES = """import XCTest
+@testable import Lib
+
+nonisolated final class ATests: XCTestCase {
+    override func setUp() { _ = Code.f(2) }
+    override func tearDown() { _ = Code.f(3) }
+    @MainActor func test_one() {
+        _ = Code.f(4)
+    }
+    @MainActor func test_two_async() async throws {
+        try await Task.sleep(nanoseconds: 1_000_000)
+        _ = Code.f(5)
+    }
+}
+
+nonisolated final class BTests: XCTestCase {
+    override func setUp() { _ = Code.f(6) }
+    @MainActor func test_b() {
+        _ = Code.f(7)
+    }
+}
+"""
+
+
+@pytest.mark.parametrize("isolation", ["MainActor.self", "nil"])
+def test_swift_marks_are_cleared_after_each_test(tmp_path, isolation):
+    """The register(defaults:) mark and its defer: setUp and tearDown run unmarked, an async test's mark holds across
+    its await and is cleared when it ends; Swift 6 under both default isolations (a local package, no dependency)."""
+    version = _swiftc()
+    if shutil.which("swift") is None:
+        _skip("no swift")
+    tests, got = ms.mark_unit_tests(SWIFT_TWO_CLASSES, "swift")
+    assert got == {("ATests", "test_one"), ("ATests", "test_two_async"), ("BTests", "test_b")}
+    pkg = tmp_path / "pkg"
+    (pkg / "Sources" / "Lib").mkdir(parents=True)
+    (pkg / "Tests" / "LibTests").mkdir(parents=True)
+    (pkg / "Package.swift").write_text(
+        "// swift-tools-version:6.2\nimport PackageDescription\n"
+        'let package = Package(name: "Probe", platforms: [.macOS(.v14)], targets: [\n'
+        f'  .target(name: "Lib", swiftSettings: [.defaultIsolation({isolation})]),\n'
+        f'  .testTarget(name: "LibTests", dependencies: ["Lib"], swiftSettings: [.defaultIsolation({isolation})])])\n',
+        encoding="utf-8")
+    tag = ms.file_tag("Sources/Lib/Code.swift")
+    (pkg / "Sources" / "Lib" / "Code.swift").write_text(
+        "nonisolated public enum Code { public static func f(_ k: Int) -> Int { _ = JuiMutant_" + tag + ".on(-k); return k } }\n"
+        + ms.swift_switch(tag, tmp_path, set(), import_foundation=True, nonisolated=ms.swift_nonisolated(version)),
+        encoding="utf-8")
+    (pkg / "Tests" / "LibTests" / "Tests.swift").write_text(tests, encoding="utf-8")
+    reach = tmp_path / "reach.tsv"
+    reach.write_text("", encoding="utf-8")
+    ms.write_control(tmp_path, 0, reach)
+    env = dict(os.environ, http_proxy="http://127.0.0.1:9", https_proxy="http://127.0.0.1:9")
+    r = subprocess.run(["swift", "test", "--scratch-path", str(tmp_path / "build")], cwd=pkg, capture_output=True,
+                       text=True, timeout=900, env=env)
+    assert r.returncode == 0, (r.stdout + r.stderr)[-4000:]
+    assert "warning:" not in r.stdout + r.stderr
+    lines = set(reach.read_text(encoding="utf-8").splitlines())
+    assert {"\t-2", "\t-3", "\t-6"} <= lines                      # setUp and tearDown: unmarked
+    assert {"ATests/test_one\t-4", "ATests/test_two_async\t-5", "BTests/test_b\t-7"} <= lines
+    assert not any(x.endswith("\t-6") and x != "\t-6" for x in lines)
+
+
+def test_kotlin_werror_names_the_warning_a_mutant_made(tmp_path):
+    """The review's n1 with kotlinc itself: under -Werror the only e: line has no place, so the engine reads the w:
+    lines; the place is the switched line of the mutant (07 §7.6)."""
+    from jsonui_test_cli.verify import engine_android as ea
+    from tests import _android_runtime as ar
+    from tests import _toolchain as tc
+    compiler_cp, target_cp = ar.classpath()
+    tag = ms.file_tag("app/src/main/java/probe/W.kt")
+    src = tmp_path / "W.kt"
+    src.write_text("package probe\n\nfun f(x: Int): Int {\n"
+                   f"    val y = JuiMutant_{tag}.pick(1, x, x + 1)!!\n"     # line 4: an unneeded !! warns
+                   "    return y\n}\n" + ms.kotlin_switch(tag, tmp_path, {"pick"}), encoding="utf-8")
+    # GradleStyle: kotlinc's messages in the form Gradle prints (e: / w: file://…), which the engine reads
+    done = subprocess.run([str(tc.JAVA), "-Dorg.jetbrains.kotlin.cliMessageRenderer=GradleStyle", "-cp", compiler_cp,
+                           "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler", "-Werror", "-no-stdlib", "-cp", target_cp,
+                           "-d", str(tmp_path / "out"), str(src)], capture_output=True, text=True, timeout=900)
+    out = done.stdout + done.stderr
+    assert done.returncode != 0 and ea.KOTLIN_WERROR in out, out[-2000:]
+    errs = ea.compile_errors(out, lambda real: "W.kt" if real == os.path.realpath(src) else None)
+    assert [(e.path, e.line) for e in errs] == [("W.kt", 4)], out[-2000:]
+    assert ea.classify(False, out, False) == "build_error"

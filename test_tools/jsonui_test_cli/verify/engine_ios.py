@@ -21,7 +21,7 @@ import sys
 from pathlib import Path
 
 from . import mutant_switch as ms
-from .engine_android import last_error_line, tail
+from .engine_android import checked_target, config_path, last_error_line, tail, worst_hit
 from .mutate_types import CompileError, Job, JobFailed, RunResult, TestRef, Verdict
 
 BUILD_TIMEOUT_S = 2700
@@ -30,13 +30,15 @@ TIMEOUT_MARK = "Test exceeded execution time allowance"
 SWIFT_ERROR = re.compile(r"^(?P<path>/.+?\.swift):(?P<line>\d+):(?P<col>\d+): error: (?P<msg>.*)$", re.M)
 
 
-def build_argv(raw: dict, clone_cwd: Path, udid: str, derived_data: Path, packages: Path) -> list[str]:
-    """xcodebuild build-for-testing … (07 §7.5.1 step 3)."""
+def build_argv(raw: dict, project: Path | None, workspace: Path | None, udid: str, derived_data: Path,
+               packages: Path) -> list[str]:
+    """xcodebuild build-for-testing … (07 §7.5.1 step 3). project / workspace: the config's, already mapped into the
+    copy (engine_android.config_path)."""
     argv = ["xcodebuild", "build-for-testing"]
-    if raw.get("project"):
-        argv += ["-project", str(clone_cwd / raw["project"])]
-    elif raw.get("workspace"):
-        argv += ["-workspace", str(clone_cwd / raw["workspace"])]
+    if project is not None:
+        argv += ["-project", str(project)]
+    elif workspace is not None:
+        argv += ["-workspace", str(workspace)]
     argv += ["-scheme", raw["scheme"], "-destination", f"platform=iOS Simulator,id={udid}",
              "-derivedDataPath", str(derived_data), f"-only-testing:{raw['testTarget']}",
              "COMPILER_INDEX_STORE_ENABLE=NO", "-clonedSourcePackagesDirPath", str(packages),
@@ -74,6 +76,24 @@ def only_testing(target: str, tests: list[TestRef], baseline: bool, unit_classes
         if v not in out:
             out.append(v)
     return out
+
+
+def read_bundle(bundle: Path, capture) -> list | None:
+    """The result bundle's tests (07 §7.5.2 step 3): Passed and Expected Failure are passed, Failed is failed, any
+    other result is none. None when xcresulttool cannot read it (the run is a crash; the xcodebuild log is not read)."""
+    from .runners import xcresult_results
+    code, out, _err = capture(["xcrun", "xcresulttool", "get", "test-results", "tests", "--path", str(bundle),
+                               "--compact"])
+    if code != 0:
+        return None
+    try:
+        rows = xcresult_results(json.loads(out))
+    except ValueError:
+        return None
+    for r in rows:   # runners maps an unknown result to failed ("unrecognised result: …"): here it is no verdict
+        if r.status == "failed" and (r.failure or "").startswith("unrecognised result:"):
+            r.status, r.failure = "skipped", None
+    return rows
 
 
 def compile_errors(text: str, to_record) -> list[CompileError]:
@@ -140,12 +160,15 @@ class IosEngine:
         self.xctestrun: Path | None = None
         self.swiftc_version = ""
         self.switched: dict[str, str] = {}
-        self.unmarked: set[tuple[str, str]] = set()
+        self.marked: set[tuple[str, str]] = set()
         self.unit_classes: dict[str, list[str]] = {}
-        self.durations: dict[TestRef, float] = {}
+        self.durations: dict[tuple[str, str], float] = {}   # (class, name) -> seconds, from the first baseline
         self.dropped = None
         self.i = 0
         self.closed = False
+        self.creating = False
+        self.project: Path | None = None
+        self.workspace: Path | None = None
 
     def _work(self) -> Path:
         return Path(self.work.path)
@@ -211,6 +234,10 @@ class IosEngine:
             raise JobFailed(None, getattr(e, "code", "clone-failed"), str(e)) from e
         self.copy_map = self.wd.CopyMap(clone_root, clone, Path(self.store.repo_root))
         self.cwd = clone / cwd_rel
+        self.project = (config_path(cfg.cwd, self.raw["project"], clone_root, clone, "ios", "project")
+                        if self.raw.get("project") else None)
+        self.workspace = (config_path(cfg.cwd, self.raw["workspace"], clone_root, clone, "ios", "workspace")
+                          if self.raw.get("workspace") and not self.raw.get("project") else None)
         for job in self.jobs:
             changed = self.wd.check_inputs(job.run, self.copy_map)
             if changed:
@@ -228,7 +255,7 @@ class IosEngine:
             self._write_switched()
             i = self._next()
             o, e = self._logs(i)
-            res = proc.run_native(build_argv(self.raw, self.cwd, self.udid, derived, packages), cwd=self.cwd,
+            res = proc.run_native(build_argv(self.raw, self.project, self.workspace, self.udid, derived, packages), cwd=self.cwd,
                                   env=self._env(), timeout_sec=BUILD_TIMEOUT_S, stdout_path=o, stderr_path=e)
             if res.exit == 0 and not res.timed_out:
                 break
@@ -270,13 +297,20 @@ class IosEngine:
         kind = device_source(listed, source_udid)
         if kind is None:
             raise JobFailed(None, "tool-missing", f"could not create a simulator: {source_udid} is not listed")
-        code, out, err = self._capture(["xcrun", "simctl", "create", self.work.simulator_name, kind[0], kind[1]])
-        udid = out.strip()
-        if code != 0 or not udid:
-            raise JobFailed(None, "tool-missing",
-                            f"could not create a simulator: {(err.strip().splitlines() or [''])[0]}")
-        self.udid = udid
-        self.work.add_simulator(udid)
+        from . import proc
+        held = proc.hold_interrupts()   # from create until the UDID is in lock.json (07 §7.2.2)
+        try:
+            self.creating = True
+            code, out, err = self._capture(["xcrun", "simctl", "create", self.work.simulator_name, kind[0], kind[1]])
+            udid = out.strip()
+            if code != 0 or not udid:
+                raise JobFailed(None, "tool-missing",
+                                f"could not create a simulator: {(err.strip().splitlines() or [''])[0]}")
+            self.udid = udid
+            self.work.add_simulator(udid)
+            self.creating = False
+        finally:
+            proc.release_interrupts(held)
         code, out, err = self._capture(["xcrun", "simctl", "bootstatus", udid, "-b"], timeout_sec=300)
         if code != 0:
             raise JobFailed(None, "tool-missing",
@@ -294,7 +328,7 @@ class IosEngine:
             if target is None:
                 raise JobFailed(None, "unsupported-config",
                                 f"{path} is outside test.verify.mutate.cloneRoot ({self.copy_map.src}) — widen cloneRoot")
-            Path(target).write_text(text, encoding="utf-8")
+            checked_target(Path(target), self.copy_map.clone, path).write_text(text, encoding="utf-8")
         self.switched = texts
 
     def _mark_tests(self) -> None:
@@ -307,9 +341,10 @@ class IosEngine:
                 target = self.copy_map.to_copy(t.file)
                 if target is None:
                     continue
-                marked, names = ms.mark_generated_tests(Path(target).read_text(encoding="utf-8"), "swift")
-                Path(target).write_text(marked, encoding="utf-8")
-                self.unmarked |= {(t.container, n) for n in names}
+                target = checked_target(Path(target), self.copy_map.clone, t.file)
+                marked, got = ms.mark_generated_tests(target.read_text(encoding="utf-8"), "swift")
+                target.write_text(marked, encoding="utf-8")
+                self.marked |= got
                 done.add(t.file)
             classes: list[str] = []
             for u in job.unit_sites:
@@ -324,26 +359,28 @@ class IosEngine:
                     target = self.copy_map.to_copy(rec)
                     if target is None:
                         continue
-                    marked, missed = ms.mark_unit_tests(Path(target).read_text(encoding="utf-8"), "swift")
-                    Path(target).write_text(marked, encoding="utf-8")
-                    self.unmarked |= set(missed)
+                    target = checked_target(Path(target), self.copy_map.clone, rec)
+                    marked, got = ms.mark_unit_tests(target.read_text(encoding="utf-8"), "swift")
+                    target.write_text(marked, encoding="utf-8")
+                    self.marked |= got
                     done.add(rec)
             self.unit_classes[job.screen] = classes
 
     def unmarked_refs(self, tests: list[TestRef]) -> frozenset:
-        return frozenset(t for t in tests if (t.container, t.name) in self.unmarked)
+        """The tests that got no row mark: their reach is unknown, never empty (07 §6.5's last item)."""
+        return frozenset(t for t in tests if (t.container, t.name) not in self.marked)
 
     # -- 07 §7.5.2 --
     def run(self, job: Job, tests: list[TestRef], mutant: int, reach: bool, timeout_s: float) -> RunResult:
         from . import proc
-        from .runners import read_xcresult
         baseline = reach   # the first baseline is the only run that records its reach (07 §8)
         i = self._next()
         reach_path = self._work() / "reach" / f"{i}.tsv" if reach else None
         if reach_path is not None:
             reach_path.write_text("", encoding="utf-8")   # the Swift switch appends to an existing file
         ms.write_control(self._work(), mutant, reach_path)
-        allow = BASELINE_ALLOWANCE_S if baseline else allowance([self.durations.get(t, 0.05) for t in tests])
+        allow = BASELINE_ALLOWANCE_S if baseline else allowance([self.durations.get((t.container, t.name), 0.05)
+                                                                   for t in tests])
         bundle = self._work() / "ios" / "results" / f"{i}.xcresult"
         only = only_testing(self.raw["testTarget"], tests, baseline, self.unit_classes.get(job.screen, []))
         o, e = self._logs(i)
@@ -355,7 +392,7 @@ class IosEngine:
                 self._capture(["xcrun", "simctl", "terminate", self.udid, host])
         out_dir = self._work() / "ios" / "results" / f"{i}"
         out_dir.mkdir(parents=True, exist_ok=True)
-        rows = read_xcresult(bundle, o, out_dir) if bundle.exists() else None
+        rows = read_bundle(bundle, self._capture) if bundle.exists() else None
         shutil.rmtree(bundle, ignore_errors=True)
         shutil.rmtree(out_dir, ignore_errors=True)
         by_key: dict = {}
@@ -367,18 +404,17 @@ class IosEngine:
             if not hits:
                 verdicts[t] = Verdict("none", 0.0, "")
                 continue
-            r = hits[0]
-            message = r.failure or ""
-            if r.status == "passed":
-                status = "passed"
-            elif r.status == "failed":
-                status = "timeout" if message.startswith(TIMEOUT_MARK) else "failed"
-            else:
-                status = "none"
-            verdicts[t] = Verdict(status, max((r.duration_ms or 0) / 1000, 0.0), message[:500])
-        if baseline:
-            for t, v in verdicts.items():
-                self.durations[t] = max(v.duration_s, 0.05)
+            def status_of(r):
+                if r.status == "passed":
+                    return "passed"
+                if r.status == "failed":
+                    return "timeout" if (r.failure or "").startswith(TIMEOUT_MARK) else "failed"
+                return "none"
+            r, status = worst_hit(hits, status_of)
+            verdicts[t] = Verdict(status, max((r.duration_ms or 0) / 1000, 0.0), (r.failure or "")[:500])
+        if baseline:   # every test of the run, unit tests included (07 §8 step 5)
+            for r in rows or []:
+                self.durations[(r.container, r.name)] = max((r.duration_ms or 0) / 1000, 0.05)
         process = "timeout" if res.timed_out else ("crash" if rows is None else "ok")
         got_reach = None
         if reach_path is not None:
@@ -388,14 +424,24 @@ class IosEngine:
 
     # -- 07 §7.5.3 --
     def close(self) -> None:
+        """07 §7.5.3. The caller holds the signals around the whole close (07 §7.2.2); nothing here releases them."""
         if self.closed:
             return
         self.closed = True
-        if self.udid:
+        udid = self.udid
+        if udid is None and self.creating:   # create was stopped before it gave the UDID: find it by its name
+            code, out, _err = self._capture(["xcrun", "simctl", "list", "devices", "-j"])
+            try:
+                listed = json.loads(out) if code == 0 else {}
+            except ValueError:
+                listed = {}
+            udid = next((d.get("udid") for g in (listed.get("devices") or {}).values() for d in g or []
+                         if isinstance(d, dict) and d.get("name") == self.work.simulator_name), None)
+        if udid:
             from .runners import _shutdown_uninterrupted
             try:
-                _shutdown_uninterrupted(self.udid)
+                _shutdown_uninterrupted(udid)
             finally:
-                self._capture(["xcrun", "simctl", "delete", self.udid])
+                self._capture(["xcrun", "simctl", "delete", udid])
                 self.udid = None
 
