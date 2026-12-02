@@ -20,7 +20,8 @@ HERE = Path(__file__).resolve().parent
 APP = HERE / "fixtures" / "verify-app"
 
 #: The pinned versions. run-suites.sh prints them on one line (as it does _android_runtime.PINNED).
-GRADLE = "8.14"            # ~/.gradle/wrapper/dists/gradle-8.14-all/*/gradle-8.14/bin/gradle
+GRADLE = "8.13"            # ~/.gradle/wrapper/dists/gradle-8.13-bin (else -all)/*/gradle-8.13/bin/gradle; 8.14
+                           # stops AGP 8.13's unit-test coverage (jacocoCoverageOutputFile, 06 section 19.3)
 AGP = "8.13.2"             # com.android.tools.build:gradle (from Gradle's cache; --offline)
 KOTLIN = "2.2.20"          # org.jetbrains.kotlin.android
 SWIFT_TOOLS = "6.2"        # ios/Package.swift's swift-tools-version (.defaultIsolation needs 6.2)
@@ -80,9 +81,12 @@ def android_sdk() -> Path | None:
 
 
 def gradle_dist() -> Path | None:
-    found = sorted((Path.home() / ".gradle" / "wrapper" / "dists" / f"gradle-{GRADLE}-all").glob(f"*/gradle-{GRADLE}"))
-    found = [d for d in found if (d / "bin" / "gradle").is_file()]
-    return found[0] if found else None
+    dists = Path.home() / ".gradle" / "wrapper" / "dists"
+    for kind in ("bin", "all"):
+        found = [d for d in sorted((dists / f"gradle-{GRADLE}-{kind}").glob(f"*/gradle-{GRADLE}")) if (d / "bin" / "gradle").is_file()]
+        if found:
+            return found[0]
+    return None
 
 
 def _cached(group_artifact: str, version: str) -> bool:
