@@ -43,6 +43,28 @@ class NativeResult:
 #: Children still running, so an interrupted run can stop them.
 _LIVE: set[subprocess.Popen] = set()
 
+#: Told of each child run_native starts and finishes: observer("start" | "end", pid). verify mutate's work directory
+#: records them in its lock.json so a later run can stop exactly them (07 §7.2.2).
+_CHILD_OBSERVER = None
+
+
+def set_child_observer(observer) -> None:
+    global _CHILD_OBSERVER
+    _CHILD_OBSERVER = observer
+
+
+def child_observer():
+    return _CHILD_OBSERVER
+
+
+def _tell(event: str, pid: int) -> None:
+    observer = _CHILD_OBSERVER
+    if observer is not None:
+        try:
+            observer(event, pid)
+        except Exception:   # the record is a help for the next run's clean-up; never fail the run for it
+            pass
+
 #: Where `capture` writes the outputs of its commands: <run dir>/capture once
 #: `set_run_dir` was called, None otherwise (a fresh temporary folder per call).
 CAPTURE_DIR: Path | None = None
@@ -90,6 +112,7 @@ def run_native(argv: list[str], *, cwd: Path, env: dict[str, str], timeout_sec: 
                                     stdout=out, stderr=err, start_new_session=True,
                                     preexec_fn=_unblock_in_child if held is not None else None)
             _LIVE.add(proc)
+            _tell("start", proc.pid)
         finally:
             release_interrupts(held)
         try:
@@ -102,6 +125,7 @@ def run_native(argv: list[str], *, cwd: Path, env: dict[str, str], timeout_sec: 
             if proc.poll() is None:
                 _kill_group(proc)
             _LIVE.discard(proc)
+            _tell("end", proc.pid)
     duration_ms = int((time.monotonic() - started) * 1000)
     if timed_out:
         code = 124
@@ -299,13 +323,25 @@ class Interrupted(BaseException):
 _SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 
 
+_INTERRUPTED = False
+
+
 def _raise_interrupted(signum, _frame):
+    """Raise Interrupted for the first of the three signals only: a second one (another kind, held and delivered
+    together, or during the clean-up) does nothing, so one Interrupted ends the command with 128 + the first
+    signal (07 §7.2.2)."""
+    global _INTERRUPTED
+    if _INTERRUPTED:
+        return
+    _INTERRUPTED = True
     raise Interrupted(signum)
 
 
 def trap_interrupts() -> dict | None:
-    """Raise Interrupted on the three signals. Returns the handlers to restore,
+    """Raise Interrupted on the three signals (once). Returns the handlers to restore,
     or None off the main thread (where signal handlers cannot be set)."""
+    global _INTERRUPTED
+    _INTERRUPTED = False
     try:
         return {sig: signal.signal(sig, _raise_interrupted) for sig in _SIGNALS}
     except ValueError:
