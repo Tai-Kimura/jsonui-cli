@@ -39,6 +39,11 @@ class RunResult:
     wall_s: float
     reach: dict | None         # only for a run that recorded its reach (07 §6.6)
     log_tail: str              # the last 4,000 characters of the run's stdout and stderr files
+    raw: list | None = None    # the first baseline only (reach=True): every runners.RawResult read, so mutate.py can
+                               # make the unit tests' TestRefs (07 §7.1, 06 §7.3 step 2)
+    errors: list = field(default_factory=list)   # build_error: the CompileErrors read (07 §7.6), for recover
+    reach_file: object = None  # the reach record of a run that recorded it, so mutate.py can read the unit tests' reach
+                               # with mutant_switch.read_reach once it has made their TestRefs
 
 
 @dataclass
@@ -53,6 +58,26 @@ class Job:
     units: list = field(default_factory=list)       # list[TestRef] of the unit tests, from the first baseline
     scopes: dict = field(default_factory=dict)      # plan_scopes' result
     mutants: list = field(default_factory=list)     # the pair's mutants (number, id, owner, state)
+
+
+@dataclass(frozen=True)
+class CompileError:
+    """One error line of a build (07 §7.6): `path` is the record path (None when the file is outside the switched
+    sources; `real` is then the path the compiler printed)."""
+    path: str | None
+    line: int
+    col: int
+    msg: str
+    real: str
+
+
+class JobFailed(Exception):
+    """A pair that cannot go on: mutate.py writes `failed: <code>` with `text` (07 §2.3). `screen` None means every
+    job the engine was prepared with (one build serves them all)."""
+
+    def __init__(self, screen: str | None, code: str, text: str):
+        super().__init__(text)
+        self.screen, self.code, self.text = screen, code, text
 
 
 class Engine(Protocol):
