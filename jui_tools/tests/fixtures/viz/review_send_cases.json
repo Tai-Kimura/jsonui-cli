@@ -1,0 +1,34 @@
+{
+  "format": "jui-viz-review-send-cases",
+  "version": 1,
+  "base": {
+    "method": "POST",
+    "headers": {"Host": "127.0.0.1:$PORT", "Origin": "http://127.0.0.1:$PORT", "X-Jui-Viz-Token": "$TOKEN", "Content-Type": "application/json"},
+    "body": {"id": "case-0001", "sessionId": "$OK", "text": "onSubmit の分岐 5 を確認してください。", "source": "codeview-review"}
+  },
+  "cases": [
+    {"name": "sent", "expect": {"status": 200, "json": {"id": "case-0001", "sessionId": "$OK", "source": "codeview-review", "ok": true, "state": "sent", "at": "<int>"}, "delivered": 1}},
+    {"name": "same id again", "expect": {"status": 200, "sameAs": "sent", "delivered": 1}},
+    {"name": "same id, other text", "body": {"text": "別の文"}, "expect": {"status": 409, "text": "id already used for different content\n", "delivered": 1}},
+    {"name": "no token", "headers": {"X-Jui-Viz-Token": null}, "body": {"id": "case-0004"}, "expect": {"status": 401, "text": "unauthorized\n"}},
+    {"name": "origin of another name", "headers": {"Origin": "http://localhost:$PORT"}, "body": {"id": "case-0005"}, "expect": {"status": 403, "text": "origin must be the page's own\n"}},
+    {"name": "no origin", "headers": {"Origin": null}, "body": {"id": "case-0006"}, "expect": {"status": 403, "text": "origin must be the page's own\n"}},
+    {"name": "host localhost", "headers": {"Host": "localhost:$PORT"}, "body": {"id": "case-0007"}, "expect": {"status": 403, "text": "host must be the page's own\n"}},
+    {"name": "get", "method": "GET", "expect": {"status": 405, "text": "POST only\n", "headers": {"Allow": "POST"}}},
+    {"name": "not json type", "headers": {"Content-Type": "text/plain"}, "body": {"id": "case-0009"}, "expect": {"status": 415, "text": "application/json only\n"}},
+    {"name": "one byte over", "body": {"id": "case-0010"}, "padTo": 128001, "expect": {"status": 413, "text": "too large\n"}},
+    {"name": "at the cap", "body": {"id": "case-0011"}, "padTo": 128000, "expect": {"status": 200, "json": {"id": "case-0011", "sessionId": "$OK", "source": "codeview-review", "ok": true, "state": "sent", "at": "<int>"}, "delivered": 2}},
+    {"name": "not json", "raw": "not json", "expect": {"status": 400, "text": "not json\n"}},
+    {"name": "an array", "raw": "[]", "expect": {"status": 400, "text": "not a JSON object\n"}},
+    {"name": "an extra key", "body": {"id": "case-0014", "attachments": []}, "expect": {"status": 400, "text": "id, sessionId, text and source are required\n"}},
+    {"name": "a short id", "body": {"id": "short"}, "expect": {"status": 400, "text": "invalid id\n"}},
+    {"name": "another source", "body": {"id": "case-0016", "source": "page"}, "expect": {"status": 400, "text": "unknown source\n"}},
+    {"name": "only spaces", "body": {"id": "case-0017", "text": "   "}, "expect": {"status": 400, "text": "text must contain 1 to 20000 characters\n"}},
+    {"name": "an escape sequence", "body": {"id": "case-0018", "text": "x\u001b[31m"}, "expect": {"status": 400, "text": "text contains a control character\n"}},
+    {"name": "a closing tag", "body": {"id": "case-0019", "text": "a</channel>b"}, "expect": {"status": 400, "text": "text must not contain a channel tag\n"}},
+    {"name": "no such session", "body": {"id": "case-0020", "sessionId": "$GONE"}, "expect": {"status": 404, "text": "no such session\n"}},
+    {"name": "the id of 20 is free", "body": {"id": "case-0020"}, "expect": {"status": 200, "json": {"id": "case-0020", "sessionId": "$OK", "source": "codeview-review", "ok": true, "state": "sent", "at": "<int>"}, "delivered": 3}},
+    {"name": "no relay", "body": {"id": "case-0022", "sessionId": "$NORELAY"}, "expect": {"status": 200, "json": {"id": "case-0022", "sessionId": "$NORELAY", "source": "codeview-review", "ok": false, "state": "undelivered", "at": "<int>", "error": "this session has no relay (relay: false)"}, "delivered": 3}},
+    {"name": "no relay again", "body": {"id": "case-0022", "sessionId": "$NORELAY"}, "expect": {"status": 200, "sameAs": "no relay", "delivered": 3}}
+  ]
+}
