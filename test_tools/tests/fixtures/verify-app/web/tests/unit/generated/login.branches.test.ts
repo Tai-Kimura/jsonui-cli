@@ -2,11 +2,15 @@
 import { describe, it } from "vitest";
 
 describe("login.onLogin", () => {
-  it("branch 1: data.email=\"\"", async () => {});
-  it("branch 2: data.password=\"\"", async () => {});
-  it("branch 3: data.email=\"a@example.com\" & data.password=\"x\"", async () => {});
+  it("branch 1: data.email=\"\"", async () => {
+  });
+  it("branch 2: data.password=\"\"", async () => {
+  });
+  it("branch 3: data.email=\"a@example.com\" & data.password=\"x\"", async () => {
+  });
 });
 
 describe("login.onForgotTap", () => {
-  it("branch 1: (empty when)", async () => {});
+  it("branch 1: (empty when)", async () => {
+  });
 });

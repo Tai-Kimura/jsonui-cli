@@ -2,8 +2,12 @@
 import XCTest
 
 nonisolated final class LoginBranchesTest: XCTestCase {
-  @MainActor func test_onLogin_branch_1() {}
-  @MainActor func test_onLogin_branch_2() {}
-  @MainActor func test_onLogin_branch_3() {}
-  @MainActor func test_onForgotTap_branch_1() {}
+  @MainActor func test_onLogin_branch_1() {
+  }
+  @MainActor func test_onLogin_branch_2() {
+  }
+  @MainActor func test_onLogin_branch_3() {
+  }
+  @MainActor func test_onForgotTap_branch_1() {
+  }
 }
