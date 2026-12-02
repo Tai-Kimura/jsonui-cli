@@ -281,3 +281,21 @@ def test_a_contract_key_without_a_range_is_noted_on_web(tmp_path):
     rows, _b, notes = _extents(root, web, cov, spec=spec)
     assert "no source extent for onMissing on web" in notes
     assert not any(r["owner"]["name"] == "onMissing" for r in rows)
+
+
+def test_keeps_leaves_out_every_skipped_folder(tmp_path):
+    """§8 / §9.3: files under node_modules, build, .gradle, .kotlin, DerivedData, .build, Pods, dist, .next
+    and any dot-folder are not kept; ios/Pods/X/A.swift included."""
+    from jsonui_test_cli.verify.coverage import keeps
+    from jsonui_test_cli.verify.unexecuted import SKIP_DIRS
+    root = tmp_path / "repo"
+    for name in [*sorted(SKIP_DIRS), ".cache"]:
+        write(root / "src" / name / "x" / "a.ts", "x\n")
+    write(root / "src/ok/a.ts", "x\n")
+    write(root / "ios/Pods/X/A.swift", "x\n")
+    write(root / "ios/App/B.swift", "x\n")
+    ctx = CoverageContext(record.canonical_path(root), ((root / "src").resolve(), (root / "ios").resolve()), [], False)
+    for name in [*sorted(SKIP_DIRS), ".cache"]:
+        assert not keeps(root / "src" / name / "x" / "a.ts", ctx), name
+    assert not keeps(root / "ios/Pods/X/A.swift", ctx)
+    assert keeps(root / "src/ok/a.ts", ctx) and keeps(root / "ios/App/B.swift", ctx)

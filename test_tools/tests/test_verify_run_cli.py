@@ -563,6 +563,7 @@ def test_real_case_c(app, web, capsys):
     doc = _record(summary)
     assert record.validate_record(doc, strict=True) is None
     assert doc["responses"] == {"measured": False, "openapi": [], "ops": []}
+    assert doc["scope"]["mocked"] == []
     assert [(b["start"]["line"], b["kind"]) for b in doc["unexecuted"]["branches"]] == [(3, "ternary-else")]
 
 
@@ -680,8 +681,11 @@ def test_no_record_in_any_cannot_start_case(app, monkeypatch, capsys):
     assert summary.exit == 2 and _no_record(summary, app)
     (app / "docs/screens/json/_app.spec.json").unlink()
     # 4. nothing to run
+    store = record.locate_store(app).dir
+    before = sorted(p.name for p in store.glob("*.run.json")) if store.is_dir() else []
     summary, _o, _e = _verify(app, capsys, platforms=("ios",))
-    assert summary.exit == 2 and _no_record(summary, app)
+    assert summary.exit == 2
+    assert (sorted(p.name for p in store.glob("*.run.json")) if store.is_dir() else []) == before == []
     assert native.calls == []
 
 
@@ -741,3 +745,36 @@ def test_an_input_that_cannot_be_recorded_names_its_path(app, monkeypatch, capsy
     assert any(f"cannot start — cannot record {app.resolve() / 'src/viewmodels/RegisterViewModel.ts'} as an input: "
                in line or f"cannot record {app / 'src/viewmodels/RegisterViewModel.ts'} as an input: " in line
                for line in err), err
+
+
+def test_a_platform_interrupted_before_any_pair_finished_is_left_out(app, monkeypatch, capsys):
+    """§16.1: no `[web] exit 0 (pass)` for a platform whose first pair was interrupted."""
+    import signal
+    _case_b(app, monkeypatch, before=lambda: os.kill(os.getpid(), signal.SIGINT))
+    summary, out, _e = _verify(app, capsys)
+    assert summary.exit == 130 and summary.platforms == []
+    assert not any(line.startswith("[web] exit") for line in out)
+
+
+def test_a_node_that_cannot_be_started_fails_that_pair_only(app, monkeypatch, capsys):
+    """§6.5 step 1 (web share): an OSError starting the process makes the pair cannot_start; the next pair runs."""
+    write(app / "docs/screens/json/second.spec.json", {
+        "type": "screen_spec", "metadata": {"name": "Second"},
+        "unitContracts": [{"target": "PasswordStrength", "cases": [{"name": "empty_is_none"}]}]})
+    native = _case_b(app, monkeypatch)
+    real_call = native.__call__
+    calls = []
+
+    def flaky(argv, **kw):
+        if argv[0] == sys.executable:
+            calls.append(1)
+            if len(calls) == 1:
+                raise FileNotFoundError(2, "No such file or directory")
+        return real_call(argv, **kw)
+    from jsonui_test_cli.verify import proc
+    monkeypatch.setattr(proc, "run_native", flaky)
+    summary, _o, err = _verify(app, capsys, screens=("register", "second"))
+    verdicts = {s.screen: s.verdict for s in summary.platforms[0].screens}
+    assert verdicts["register"] == "cannot_start"
+    assert verdicts["second"] != "cannot_start" and len(calls) == 2
+    assert f"verify run: [web] register: cannot start — cannot start {sys.executable}: No such file or directory" in err

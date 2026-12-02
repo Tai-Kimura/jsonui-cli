@@ -287,7 +287,10 @@ def _ts_type_braces(code: str, open_pos: int, close_pos: int, classifying: int |
     while k < len(code) and code[k].isspace():
         k += 1
     after = ">|&[" if arrow else ">),|&["
-    return k < len(code) and (code[k] in after or (classifying is not None and k == classifying))
+    if k < len(code) and (code[k] in after or (classifying is not None and k == classifying)):
+        return True
+    # An arrow property's return type: `parse = (s: string): { ok: boolean } => { … }`.
+    return j >= 0 and code[j] == ":" and code[k:k + 2] == "=>"
 
 
 def _head_start(code: str, open_pos: int, language: str | None = None) -> int:

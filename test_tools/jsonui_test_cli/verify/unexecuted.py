@@ -485,6 +485,14 @@ def _body(arm: Arm, f: _File, language: str) -> str | None:
     text = code[arm.start:arm.end]
     if arm.kind in ("switch-case", "switch-default"):
         text = _CASE_HEAD.sub("", text, count=1)
+        # A case body in braces: the body is what is inside them (§12.6).
+        stripped = text.strip()
+        if stripped.startswith("{"):
+            lead = len(text) - len(text.lstrip())
+            open_at = arm.end - len(text) + lead
+            close = _matching(code, open_at, "{", "}")
+            if close is not None and not code[close + 1:arm.end].strip(" \t\r\n;"):
+                return code[open_at + 1:close]
     return text
 
 

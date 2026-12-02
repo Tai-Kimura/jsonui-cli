@@ -336,6 +336,9 @@ def run_verify(app_dir: Path, *, screens, platforms, coverage, timeout, lock_wai
         summary.exit = compose_exit(composed)
         return summary
     except proc.Interrupted as e:
+        # A platform interrupted before any pair finished is left out (§16.1).
+        summary.platforms = [p for p in summary.platforms if p.screens or p.note is not None
+                             or p.verdict != "pass"]
         for p in summary.platforms:
             _compose_platform(p)
         summary.exit = 128 + int(e.args[0])
@@ -514,7 +517,7 @@ class _Session:
         started = time.monotonic()
         try:
             pair = self._run_pair(platform, screen, cfg, runner)
-        except _CannotStart as e:
+        except (_CannotStart, runners.PairCannotStart) as e:
             pair = PairSummary(screen, EXIT_CANNOT_START, "cannot_start", notes=[str(e.args[0])])
         except NotImplementedError as e:
             pair = PairSummary(screen, EXIT_CANNOT_START, "cannot_start",
