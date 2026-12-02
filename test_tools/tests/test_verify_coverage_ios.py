@@ -199,3 +199,19 @@ def test_the_udid_of_the_environment_wins(monkeypatch, tmp_path):
     with pytest.raises(runners.PlatformCannotStart, match="no available simulator with UDID U9"):
         with runner.session(tmp_path, cfg, tmp_path / "run", 1):
             pass
+
+
+def test_the_packages_are_kept_in_one_place(tmp_path, monkeypatch):
+    """06 §6.5 after the P1 trial: -clonedSourcePackagesDirPath right after -derivedDataPath; the folder is the
+    setting's (from cwd), else <base>/<store key>/_ios-packages."""
+    cfg = SimpleNamespace(raw={"scheme": "S", "testTarget": "T"}, cwd=tmp_path / "ios")
+    argv = runners.ios_argv(cfg, "U1", [], Path("/d"), Path("/o"), False, cloned_packages=Path("/p"))
+    i = argv.index("-derivedDataPath")
+    assert argv[i:i + 4] == ["-derivedDataPath", "/d", "-clonedSourcePackagesDirPath", "/p"]
+    assert "-clonedSourcePackagesDirPath" not in runners.ios_argv(cfg, "U1", [], Path("/d"), Path("/o"), False)
+    cfg.raw["clonedPackagesDir"] = "../pkgs"
+    assert runners.ios_packages_dir(SimpleNamespace(cfg=cfg, app_dir=tmp_path)) == tmp_path / "ios" / "../pkgs"
+    del cfg.raw["clonedPackagesDir"]
+    from jsonui_test_cli.verify import record
+    monkeypatch.setattr(record, "locate_store", lambda app: SimpleNamespace(dir=tmp_path / "base" / "k1"))
+    assert runners.ios_packages_dir(SimpleNamespace(cfg=cfg, app_dir=tmp_path)) == tmp_path / "base" / "k1" / "_ios-packages"

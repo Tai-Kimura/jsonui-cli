@@ -14,6 +14,7 @@ import json
 import os
 import re
 import shutil
+import sys
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -169,8 +170,9 @@ def android_argv(cfg, classes: list[str], run_dir: Path, coverage: bool, rerun: 
     return argv
 
 
-def ios_argv(cfg, udid: str, classes: list[str], derived_data: Path, out: Path, coverage: bool) -> list[str]:
-    """xcodebuild test … (06 §6.5)."""
+def ios_argv(cfg, udid: str, classes: list[str], derived_data: Path, out: Path, coverage: bool,
+             cloned_packages: Path | None = None) -> list[str]:
+    """xcodebuild test … (06 §6.5). cloned_packages: where the Swift packages are kept between runs (P1)."""
     raw = cfg.raw
     argv = ["xcodebuild", "test"]
     if raw.get("project"):
@@ -178,7 +180,10 @@ def ios_argv(cfg, udid: str, classes: list[str], derived_data: Path, out: Path, 
     elif raw.get("workspace"):
         argv += ["-workspace", raw["workspace"]]
     argv += ["-scheme", raw["scheme"], "-destination", f"platform=iOS Simulator,id={udid}",
-             "-derivedDataPath", str(derived_data), "-resultBundlePath", str(Path(out) / "result.xcresult"),
+             "-derivedDataPath", str(derived_data)]
+    if cloned_packages is not None:
+        argv += ["-clonedSourcePackagesDirPath", str(cloned_packages)]
+    argv += ["-resultBundlePath", str(Path(out) / "result.xcresult"),
              "-parallel-testing-enabled", "NO"]
     if coverage:
         argv += ["-enableCodeCoverage", "YES"]
@@ -761,6 +766,16 @@ def ios_classes(job) -> tuple[list[str], dict]:
     return classes, reasons
 
 
+def ios_packages_dir(job) -> Path:
+    """test.verify.ios.clonedPackagesDir (from cwd), else <base>/<store key>/_ios-packages: kept next to the records,
+    removable, never removed by verify run (06 §3.1, §6.5)."""
+    value = job.cfg.raw.get("clonedPackagesDir")
+    if value:
+        return Path(job.cfg.cwd) / value
+    from . import record
+    return Path(record.locate_store(job.app_dir).dir) / "_ios-packages"
+
+
 class IosRunner(Runner):
     platform, language = "ios", "swift"
 
@@ -815,7 +830,13 @@ class IosRunner(Runner):
         out = Path(job.out)
         out.mkdir(parents=True, exist_ok=True)
         classes, reasons = ios_classes(job)
-        argv = ios_argv(job.cfg, self.udid, classes, self.derived_data, out, job.coverage)
+        packages = ios_packages_dir(job)
+        if not packages.is_dir() or not any(packages.iterdir()):
+            # the first run: xcodebuild fetches the packages once (06 §6.5, the P1 trial)
+            print(f"verify run: [ios] Swift packages are not in {packages} yet — xcodebuild will fetch them once",
+                  file=sys.stderr)
+        packages.mkdir(parents=True, exist_ok=True)
+        argv = ios_argv(job.cfg, self.udid, classes, self.derived_data, out, job.coverage, cloned_packages=packages)
         at = proc.utc_now()
         res = proc.run_native(argv, cwd=Path(job.cfg.cwd), env=proc.child_env(), timeout_sec=job.timeout_sec,
                               stdout_path=out / "stdout.log", stderr_path=out / "stderr.log")
