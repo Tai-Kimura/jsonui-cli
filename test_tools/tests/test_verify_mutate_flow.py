@@ -16,7 +16,6 @@ from jsonui_test_cli.verify import mutator as M
 from jsonui_test_cli.verify import record
 from jsonui_test_cli.verify.mutant_switch import Reach
 from jsonui_test_cli.verify.mutate_types import Job, RunResult, TestRef, Verdict
-from tests._verify_mutate_safety import no_real_kills  # noqa: F401 (autouse: no real kill, 07 §15.4)
 
 PATH = "src/a.ts"
 SOURCE = "x" * 100 + "\n"
@@ -190,8 +189,9 @@ def test_the_budget_after_run_2(tmp_path, monkeypatch):
 def test_a_failed_closing_baseline(tmp_path):
     w = _world(tmp_path, engine=Engine(closing_fails={R3}))
     doc, state = _go(w)
-    assert {r[2] for r in _rows(doc)} == {"unknown"} and doc["complete"] is True
-    assert [r[4] for r in _rows(doc)] == [2, 1, 2, 1]
+    assert _rows(doc) == [(1, None, "unknown", None, 2), (2, None, "unknown", None, 1), (2, "429", "unknown", None, 2),
+                          (3, None, "unknown", None, 1)]
+    assert doc["complete"] is True and w.pair.report.incomplete == []
     assert w.pair.report.exit == 3 == doc["run"]["exit"]
     assert mt.to_json(mt.MutateReport(pairs=[w.pair.report]))["pairs"][0]["baselineUnstable"] is True
     assert state["baselineUnstable"] is True and state["tests"] == [] and state["mutants"] == {}
@@ -215,8 +215,9 @@ def test_m5_carried_results_only_for_present_candidates(tmp_path):
     # the candidates that stayed were carried: neither (m4, r2a) nor (m5, r3) ran again
     assert (4, ("r2a",), False) not in w2.engine.calls and (5, ("r3",), False) not in w2.engine.calls
     assert not any(c[0] in (1, 2, 4, 5) for c in w2.engine.calls)
-    r2 = next(r for r in doc["rows"] if (r["branch"], r["also"]) == (2, None))
-    assert r2["killer"] != _id(3)
+    # r2 loses m3 (no longer a candidate): its carried settled kill by m2 decides it; the others keep theirs
+    assert _rows(doc) == [(1, None, "no", None, 2), (2, None, "yes", _id(2), 0), (2, "429", "yes", _id(4), 1),
+                          (3, None, "yes", _id(5), 1)]
     m3 = next(m for m in doc["mutants"] if m["id"] == _id(3))
     assert m3["status"] == "no_coverage" and m3["killedBy"] == []
 
@@ -336,3 +337,50 @@ def test_r12_an_unexpected_error_fails_the_open_pairs_and_ends_with_the_last_lin
     pair = mt.to_json(report)["pairs"][0]
     assert (pair["state"], pair["exit"], pair["rows"]) == ("failed", 2, None)
     assert lines[-1].startswith("verify mutate: 1 pair(s) — 0 written, 0 cached, 0 skipped, 1 failed")
+    assert "verify mutate: s [web] failed — RuntimeError: boom" in lines
+    assert (pair["reason"], pair["incomplete"], pair["carriedUnits"], pair["record"]) == (None, [], [], None)
+
+
+class _PrepEngine:
+    def __init__(self, name, log, fail=None):
+        self.name, self.log, self.fail = name, log, fail
+        self.prepared = []
+
+    def prepare(self, jobs):
+        self.prepared.append([j.screen for j in jobs])
+        self.log.append(("prepare", self.name, tuple(j.screen for j in jobs)))
+        if self.fail is not None:
+            raise self.fail
+
+    def close(self):
+        self.log.append(("close", self.name))
+
+
+def test_a_per_pair_prepare_failure(tmp_path, monkeypatch):
+    """07 §7.2.3 / §3: a JobFailed naming pairs (screens) fails those pairs only; the engine is closed, then the
+    copy removed, signals held; a new engine — kept where _platform's finally closes it — prepares the rest."""
+    from jsonui_test_cli.verify.mutate_types import JobFailed
+    log = []
+    failure = JobFailed("a", "unsupported-config", "web/src/x.ts resolves outside the copy (/r) — it is reached "
+                                                   "through a link")
+    failure.screens = ("a", "b")
+    first = _PrepEngine("first", log, failure)
+    second = _PrepEngine("second", log)
+    runner = mt._Run(tmp_path, mt.MutateOptions(), (lines := []).append, None)
+    runner.say = lines.append
+    pairs = [mt.Pair(s, "web", mt.PairReport(s, "web"), run={}) for s in ("a", "b", "c")]
+    jobs = {s: Job(s, "web", None, {}, {}) for s in ("a", "b", "c")}
+    removed = []
+    work = SimpleNamespace(path=tmp_path, remove_inside=lambda n: (removed.append(n), log.append(("remove", n))))
+    monkeypatch.setattr(mt._Run, "_engine", lambda self, *a: second)
+    held = []
+    real_hold = mt.proc.hold_interrupts
+    monkeypatch.setattr(mt.proc, "hold_interrupts", lambda: held.append(1) or real_hold())
+    current = {"engine": first}
+    live = runner._prepare(current, "web", pairs, jobs, work, None, SimpleNamespace())
+    assert [p.screen for p in live] == ["c"] and current["engine"] is second
+    assert [(p.report.state, p.report.reason) for p in pairs[:2]] == [("failed", "unsupported-config")] * 2
+    assert log == [("prepare", "first", ("a", "b", "c")), ("close", "first"), ("remove", "clone"), ("remove", "web"),
+                   ("prepare", "second", ("c",))]
+    assert held == [1] and removed == ["clone", "web"]
+    assert any(x.startswith("verify mutate: a [web] failed — web/src/x.ts resolves outside the copy") for x in lines)

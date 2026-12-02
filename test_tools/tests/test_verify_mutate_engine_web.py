@@ -12,6 +12,7 @@ import pytest
 from jsonui_test_cli.verify import engine_web as ew
 from jsonui_test_cli.verify import proc
 from jsonui_test_cli.verify.mutate_types import Job, JobFailed, TestRef
+from tests._verify_mutate_safety import token
 
 
 def _app(tmp_path):
@@ -32,7 +33,7 @@ def _app(tmp_path):
 class World:
     def __init__(self, tmp_path, monkeypatch, outputs):
         self.repo, self.web = _app(tmp_path)
-        self.work = SimpleNamespace(path=tmp_path / "work", token="abcdef")
+        self.work = SimpleNamespace(path=tmp_path / "work", token=token())
         Path(self.work.path).mkdir()
         self.calls = []
         self.outputs = list(outputs)
@@ -147,7 +148,7 @@ def test_the_pattern_and_the_split():
 def test_tool_missing(tmp_path, monkeypatch):
     repo, web = _app(tmp_path)
     monkeypatch.setattr("jsonui_test_cli.verify.runners.which", lambda name: None)
-    work = SimpleNamespace(path=tmp_path / "w", token="t")
+    work = SimpleNamespace(path=tmp_path / "w", token=token())
     engine = ew.WebEngine(web, SimpleNamespace(repo_root=str(repo)), work, None, lambda j, d: {})
     job = Job("s", "web", SimpleNamespace(cwd=web, raw={}), {}, {"inputs": {"files": []}})
     with pytest.raises(JobFailed) as e:
