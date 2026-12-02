@@ -89,7 +89,7 @@ def test_the_marks_of_the_generated_tests():
         if language == "kotlin":   # the clearing rule, once, right after the class body's "{"
             assert marked.count("juiMutantRowClear") == 1
             (line,) = [x for x in marked.splitlines() if "juiMutantRowClear" in x]
-            assert line.startswith("class RegisterBranchesTest") and line.endswith("{" + ms.kotlin_row_clear("RegisterBranchesTest"))
+            assert line.startswith("class RegisterBranchesTest") and line.endswith("{" + ms.kotlin_row_clear("", "RegisterBranchesTest"))
         else:
             assert "UserDefaults.standard.set(" not in marked
 
@@ -444,8 +444,10 @@ def test_junit5_classes_get_no_rule_and_no_mark():
     """The review's z3: a JUnit 4 rule does not run under Jupiter, so a JUnit 5 file is left unmarked (unknown)."""
     k = "import org.junit.jupiter.api.Test\n\nclass T {\n    @Test fun a() {\n    }\n}\n"
     assert ms.mark_unit_tests(k, "kotlin") == (k, set())
-    assert ms.kotlin_is_junit4("class T {\n    @org.junit.Test fun a() {\n    }\n}\n")
+    assert not ms.kotlin_is_junit4("class T {\n    @org.junit.Test fun a() {\n    }\n}\n")   # qualified only
     assert not ms.kotlin_is_junit4(k)
+    assert not ms.kotlin_is_junit4("import org.junit.Test\nimport org.junit.jupiter.api.Test as J\n")   # mixed
+    assert ms.kotlin_is_junit4("import org.junit.*\n")
     k4 = "import org.junit.Test\n\nclass T {\n    @Test fun a() {\n    }\n}\n"
     assert ms.mark_unit_tests(k4, "kotlin")[1] == {("T", "a")}
 
@@ -476,7 +478,8 @@ def test_a_base_class_and_its_subclass_both_marked_compile(tmp_path):
     compiler_cp, target_cp = ar.classpath()
     tests, got = ms.mark_unit_tests(KOTLIN_BASE_AND_SUB, "kotlin")
     assert got == {("BaseTest", "base"), ("SubTest", "sub")}
-    assert ms.kotlin_row_clear("BaseTest") != ms.kotlin_row_clear("SubTest")
+    assert ms.kotlin_row_clear("", "BaseTest") != ms.kotlin_row_clear("", "SubTest")
+    assert ms.kotlin_row_clear("a/T.kt", "T") != ms.kotlin_row_clear("b/T.kt", "T")   # same name, another package
     tag = ms.file_tag("app/src/main/java/probe/Code.kt")
     (tmp_path / "Code.kt").write_text("package probe\n\nobject Code {\n"
                                       f"    fun f(k: Int): Int {{ JuiMutant_{tag}.on(-k); return k }}\n}}\n"

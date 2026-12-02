@@ -195,21 +195,24 @@ _KOTLIN_BRANCHES_CLASS = re.compile(r"\bclass\s+(\w+BranchesTest)\b")
 _SWIFT_BRANCHES_CLASS = re.compile(r"\bclass\s+(\w+BranchesTest)\b")
 
 
-def kotlin_row_clear(nested_name: str) -> str:
+def kotlin_row_clear(record_path: str, nested_name: str) -> str:
     """The rule that clears the mark after each test (07 §6.5), named per class: juiMutantRowClear_<8 hex of the sha1 of
-    the class's nested name> (a base class and a class extending it may both hold tests)."""
-    tag = hashlib.sha1(nested_name.encode("utf-8")).hexdigest()[:8]
+    "<record path>#<the class's nested name>"> (a base class and a class extending it may both hold tests, also two
+    classes of one name in different packages)."""
+    tag = hashlib.sha1(f"{record_path}#{nested_name}".encode("utf-8")).hexdigest()[:8]
     return (f' @get:org.junit.Rule val juiMutantRowClear_{tag} = object : org.junit.rules.ExternalResource()'
             ' { override fun after() { System.clearProperty("jui.mutant.row") } };')
 
 
-_JUNIT4 = re.compile(r"^\s*import\s+org\.junit\.Test\s*;?\s*$|@org\.junit\.Test\b", re.M)
+_JUNIT4_IMPORT = re.compile(r"^\s*import\s+org\.junit\.(Test|\*)\s*;?\s*$", re.M)
+_JUPITER_IMPORT = re.compile(r"^\s*import\s+org\.junit\.jupiter\.api\.(Test|\*)(\s+as\s+\w+)?\s*;?\s*$", re.M)
 
 
 def kotlin_is_junit4(text: str) -> bool:
-    """The file's tests are JUnit 4 (07 §6.5): it imports org.junit.Test or writes @org.junit.Test. A JUnit 5 class gets
-    no rule and no mark (the rule would not run there), so its tests' reach is unknown."""
-    return _JUNIT4.search(text) is not None
+    """The file's plain @Test is JUnit 4's (07 §6.5): it imports org.junit.Test or org.junit.*, and not Jupiter's Test.
+    A file mixing both, a file with only the qualified @org.junit.Test and a JUnit 5 file get no rule and no mark (a
+    JUnit 4 rule does not run under Jupiter), so their tests' reach is unknown."""
+    return _JUNIT4_IMPORT.search(text) is not None and _JUPITER_IMPORT.search(text) is None
 
 
 def _nested_name(bl, i: int) -> str:
@@ -248,7 +251,7 @@ def _kotlin_class_open(bl, name: str, before: int | None = None):
     return None
 
 
-def mark_generated_tests(text: str, language: str) -> tuple[str, set[tuple[str, str]]]:
+def mark_generated_tests(text: str, language: str, record_path: str = "") -> tuple[str, set[tuple[str, str]]]:
     """A generated branch test file (branch_tests.py's output) with the row mark at the start of each test body and,
     in Kotlin, the rule that clears it after each test at the class body's "{" (07 §6.5).
     Returns (text, {(class, name)} of the tests that got a mark); a test not in the set has no mark."""
@@ -273,11 +276,11 @@ def mark_generated_tests(text: str, language: str) -> tuple[str, set[tuple[str, 
         if opened is None:
             return text, set()
         index = next(i for i, b in enumerate(bl) if b.kind == "type" and b.open == opened)
-        positions.append((opened, kotlin_row_clear(_nested_name(bl, index))))
+        positions.append((opened, kotlin_row_clear(record_path, _nested_name(bl, index))))
     return _insert(text, positions), {(cls, h.group("name")) for h in heads}
 
 
-def mark_unit_tests(text: str, language: str) -> tuple[str, set[tuple[str, str]]]:
+def mark_unit_tests(text: str, language: str, record_path: str = "") -> tuple[str, set[tuple[str, str]]]:
     """A unit test file (an ExpectedUnit site) with the row mark at the start of each test body and, in Kotlin, the
     clearing rule once in each class that got a mark (07 §6.5). Returns (text, {(class, name)} that got a mark)."""
     from ..unit_contracts import _kotlin_test_funs, _swift_tests, _without_comments
@@ -304,7 +307,7 @@ def mark_unit_tests(text: str, language: str) -> tuple[str, set[tuple[str, str]]
             positions.append((body.open, kotlin_mark(owner.name, name)))
             if owner.open not in ruled:
                 ruled.add(owner.open)
-                positions.append((owner.open, kotlin_row_clear(_nested_name(bl, parent))))
+                positions.append((owner.open, kotlin_row_clear(record_path, _nested_name(bl, parent))))
             marked.add((owner.name, name))
     elif language == "swift":
         bl = blocks(mask(text, "swift"), "swift")

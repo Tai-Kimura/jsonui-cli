@@ -75,9 +75,11 @@ class JobFailed(Exception):
     """A pair that cannot go on: mutate.py writes `failed: <code>` with `text` (07 §2.3). `screen` None means every
     job the engine was prepared with (one build serves them all)."""
 
-    def __init__(self, screen: str | None, code: str, text: str):
+    def __init__(self, screen: str | None, code: str, text: str, screens: tuple[str, ...] | None = None):
         super().__init__(text)
         self.screen, self.code, self.text = screen, code, text
+        #: every pair the failure is about (several pairs may share one switched file); (screen,) by default
+        self.screens: tuple[str, ...] = tuple(screens) if screens else ((screen,) if screen is not None else ())
 
 
 class Engine(Protocol):

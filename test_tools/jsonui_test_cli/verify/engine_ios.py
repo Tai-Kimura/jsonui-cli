@@ -21,12 +21,14 @@ import sys
 from pathlib import Path
 
 from . import mutant_switch as ms
-from .engine_android import checked_target, config_path, last_error_line, tail, worst_hit
+from .engine_android import _under, checked_target, config_path, last_error_line, real_existing, tail, worst_hit
 from .mutate_types import CompileError, Job, JobFailed, RunResult, TestRef, Verdict
 
 BUILD_TIMEOUT_S = 2700
 BASELINE_ALLOWANCE_S = 120
 TIMEOUT_MARK = "Test exceeded execution time allowance"
+#: what simctl create must print to be recorded as a UDID (simctl also takes "all" and "booted" there, 07 §7.2.2)
+UDID_FORM = re.compile(r"^[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$")
 SWIFT_ERROR = re.compile(r"^(?P<path>/.+?\.swift):(?P<line>\d+):(?P<col>\d+): error: (?P<msg>.*)$", re.M)
 
 
@@ -234,6 +236,9 @@ class IosEngine:
             raise JobFailed(None, getattr(e, "code", "clone-failed"), str(e)) from e
         self.copy_map = self.wd.CopyMap(clone_root, clone, Path(self.store.repo_root))
         self.cwd = clone / cwd_rel
+        if not _under(real_existing(str(self.cwd)), os.path.realpath(clone)):   # a directory on the way links out
+            raise JobFailed(None, "unsupported-config", f"{cfg.cwd} resolves outside the copy "
+                                                        f"({real_existing(str(self.cwd))}) — it is reached through a link")
         self.project = (config_path(cfg.cwd, self.raw["project"], clone_root, clone, "ios", "project")
                         if self.raw.get("project") else None)
         self.workspace = (config_path(cfg.cwd, self.raw["workspace"], clone_root, clone, "ios", "workspace")
@@ -303,7 +308,7 @@ class IosEngine:
             self.creating = True
             code, out, err = self._capture(["xcrun", "simctl", "create", self.work.simulator_name, kind[0], kind[1]])
             udid = out.strip()
-            if code != 0 or not udid:
+            if code != 0 or not UDID_FORM.fullmatch(udid):   # not a UDID: never recorded; close finds it by name
                 raise JobFailed(None, "tool-missing",
                                 f"could not create a simulator: {(err.strip().splitlines() or [''])[0]}")
             self.udid = udid
@@ -316,9 +321,10 @@ class IosEngine:
             raise JobFailed(None, "tool-missing",
                             f"could not create a simulator: {(err.strip().splitlines() or [''])[0]}")
 
-    def _in_copy(self, rec: str, screen: str) -> Path:
+    def _in_copy(self, rec: str, screen: str | tuple[str, ...]) -> Path:
         """The copy's file of record path rec, checked to stay inside the copy (07 §7.2.3, §7.2.4). A path that
-        leaves it fails that pair only (screen), not every pair of the platform."""
+        leaves it fails the pairs it belongs to only (screen, or every screen that rendered it), not every pair."""
+        screens = (screen,) if isinstance(screen, str) else tuple(screen)
         try:
             target = self.copy_map.to_copy(rec)
             if target is None:
@@ -327,20 +333,21 @@ class IosEngine:
             return checked_target(Path(target), self.copy_map.clone, rec)
         except JobFailed as e:
             if e.screen is None:
-                raise JobFailed(screen, e.code, e.text) from None
+                raise JobFailed(screens[0], e.code, e.text, screens=screens) from None
             raise
 
     def _write_switched(self) -> None:
         texts: dict[str, str] = {}
-        owner: dict[str, str] = {}
+        owner: dict[str, list[str]] = {}
         for job in self.jobs:
             for path, text in (self.render(job, self.dropped) or {}).items():
                 if path in texts and texts[path] != text:
                     raise JobFailed(None, "build-failed", f"{path} was rendered twice with different text")
                 texts[path] = text
-                owner.setdefault(path, job.screen)
+                if job.screen not in owner.setdefault(path, []):
+                    owner[path].append(job.screen)
         for path, text in texts.items():
-            self._in_copy(path, owner[path]).write_text(text, encoding="utf-8")
+            self._in_copy(path, tuple(owner[path])).write_text(text, encoding="utf-8")
         self.switched = texts
 
     def _mark_tests(self) -> None:
@@ -351,7 +358,7 @@ class IosEngine:
                 if t.file in done:
                     continue
                 target = self._in_copy(t.file, job.screen)
-                marked, got = ms.mark_generated_tests(target.read_text(encoding="utf-8"), "swift")
+                marked, got = ms.mark_generated_tests(target.read_text(encoding="utf-8"), "swift", t.file)
                 target.write_text(marked, encoding="utf-8")
                 self.marked |= got
                 done.add(t.file)
@@ -366,7 +373,7 @@ class IosEngine:
                     if rec in done:
                         continue
                     target = self._in_copy(rec, job.screen)
-                    marked, got = ms.mark_unit_tests(target.read_text(encoding="utf-8"), "swift")
+                    marked, got = ms.mark_unit_tests(target.read_text(encoding="utf-8"), "swift", rec)
                     target.write_text(marked, encoding="utf-8")
                     self.marked |= got
                     done.add(rec)
@@ -394,7 +401,7 @@ class IosEngine:
                               env=self._env(), timeout_sec=math.ceil(timeout_s), stdout_path=o, stderr_path=e)
         if res.timed_out:
             host = host_bundle_id(self.xctestrun)
-            if host:
+            if host and self.udid and UDID_FORM.fullmatch(self.udid):   # only this run's own, checked UDID
                 self._capture(["xcrun", "simctl", "terminate", self.udid, host])
         out_dir = self._work() / "ios" / "results" / f"{i}"
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -431,24 +438,13 @@ class IosEngine:
 
     # -- 07 §7.5.3 --
     def close(self) -> None:
-        """07 §7.5.3. The caller holds the signals around the whole close (07 §7.2.2); nothing here releases them."""
+        """07 §7.5.3. The device is shut down and deleted only through the work directory's one checked function
+        (07 §7.2.2: the UDID's form, this run's name, read again from the list at that moment); a create stopped before
+        its UDID came back is found there by this run's name. The caller holds the signals around the whole close."""
         if self.closed:
             return
         self.closed = True
-        udid = self.udid
-        if udid is None and self.creating:   # create was stopped before it gave the UDID: find it by its name
-            code, out, _err = self._capture(["xcrun", "simctl", "list", "devices", "-j"])
-            try:
-                listed = json.loads(out) if code == 0 else {}
-            except ValueError:
-                listed = {}
-            udid = next((d.get("udid") for g in (listed.get("devices") or {}).values() for d in g or []
-                         if isinstance(d, dict) and d.get("name") == self.work.simulator_name), None)
-        if udid:
-            from .runners import _shutdown_uninterrupted
-            try:
-                _shutdown_uninterrupted(udid)
-            finally:
-                self._capture(["xcrun", "simctl", "delete", udid])
-                self.udid = None
+        if self.udid or self.creating:
+            self.work.delete_simulator(self.udid)
+            self.udid = None
 

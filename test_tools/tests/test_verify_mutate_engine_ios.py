@@ -14,6 +14,7 @@ import os
 import plistlib
 import shutil
 import sys
+import uuid
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -77,13 +78,13 @@ if args[:3] == ["simctl", "list", "devices"]:
                                                  "state": "Shutdown", "deviceTypeIdentifier": "dt.iPhone-17"}] + own}}))
 elif args[:2] == ["simctl", "create"]:
     assert args[2].startswith("jsonui-verify-mutate-"), args
-    json.dump(own + [{"udid": "OWN-UDID", "name": args[2], "isAvailable": True, "state": "Shutdown"}], open(made, "w"))
+    json.dump(own + [{"udid": os.environ["FAKE_UDID"], "name": args[2], "isAvailable": True, "state": "Shutdown"}], open(made, "w"))
     if os.environ.get("FAKE_CREATE_STOPS"):
         sys.exit(1)   # stopped before it printed the UDID: the device exists all the same
-    print("OWN-UDID")
+    print(os.environ.get("FAKE_CREATE_PRINTS", os.environ["FAKE_UDID"]))
 elif args[:2] == ["simctl", "bootstatus"] or args[:2] in (["simctl", "shutdown"], ["simctl", "delete"],
                                                          ["simctl", "terminate"]):
-    assert args[2] == "OWN-UDID", args
+    assert args[2] == os.environ["FAKE_UDID"], args
     if args[1] == "delete":
         json.dump([d for d in own if d["udid"] != args[2]], open(made, "w"))
 elif args[:2] == ["swiftc", "--version"]:
@@ -185,6 +186,8 @@ def world(tmp_path, monkeypatch):
     assert shutil.which("xcrun") == str(bin_dir / "xcrun") and shutil.which("xcodebuild") == str(bin_dir / "xcodebuild")
     log = tmp_path / "calls.txt"
     monkeypatch.setenv("FAKE_LOG", str(log))
+    udid = str(uuid.uuid4()).upper()   # a real-form UDID, random per test (07 15.4)
+    monkeypatch.setenv("FAKE_UDID", udid)
     app = tmp_path / "app"
     (app / "ios" / "Sources").mkdir(parents=True)
     (app / "ios" / "Sources" / "A.swift").write_text("struct A {}\n", encoding="utf-8")
@@ -202,7 +205,7 @@ def world(tmp_path, monkeypatch):
                     "ABranchesTest", f"test_onSubmit_branch_{n}") for n in (1, 2)]
     job = Job("register", "ios", cfg, {}, {"inputs": {"files": []}}, rows=rows)
     store = SimpleNamespace(repo_root=app, key="key", dir=store_dir)
-    return SimpleNamespace(app=app, work=work, job=job, rows=rows, store=store, log=log)
+    return SimpleNamespace(app=app, work=work, job=job, rows=rows, store=store, log=log, udid=udid)
 
 
 def engine(w, render, recover=None):
@@ -215,7 +218,7 @@ def test_one_build_then_runs_on_its_own_simulator(world):
     before = {p: p.read_bytes() for p in w.app.rglob("*") if p.is_file()}
     e = engine(w, lambda job, dropped: {SRC: "struct A { var x = JuiMutant_cedf17.pick(1, 1, 2) }\n"})
     e.prepare([w.job])
-    assert e.swiftc_version.startswith("Apple Swift version 6.2") and w.work.sims == ["OWN-UDID"]
+    assert e.swiftc_version.startswith("Apple Swift version 6.2") and w.work.sims == [w.udid]
     marked = (w.work.path / "clone" / w.rows[0].file).read_text()
     assert ('UserDefaults.standard.register(defaults: ["JuiMutantRow": "ABranchesTest/test_onSubmit_branch_1"]);'
             ' defer { UserDefaults.standard.register(defaults: ["JuiMutantRow": ""]) };') in marked
@@ -234,11 +237,11 @@ def test_one_build_then_runs_on_its_own_simulator(world):
     assert "-only-testing:AppTests/ABranchesTest/test_onSubmit_branch_1" in w.log.read_text()
     stopped = e.run(w.job, [w.rows[0]], 9, False, 1)
     assert stopped.process == "timeout" and stopped.verdicts[w.rows[0]].status == "none"
-    assert "xcrun\tsimctl\tterminate\tOWN-UDID\tx.host" in w.log.read_text()
+    assert f"xcrun\tsimctl\tterminate\t{w.udid}\tx.host" in w.log.read_text()
     e.close()
     e.close()
     tail = w.log.read_text().splitlines()[-2:]
-    assert tail == ["xcrun\tsimctl\tshutdown\tOWN-UDID", "xcrun\tsimctl\tdelete\tOWN-UDID"]
+    assert tail == [f"xcrun\tsimctl\tshutdown\t{w.udid}", f"xcrun\tsimctl\tdelete\t{w.udid}"]
     assert "USER-UDID" not in "".join(x for x in w.log.read_text().splitlines() if not x.startswith("xcrun\tsimctl\tlist"))
     assert {p: p.read_bytes() for p in w.app.rglob("*") if p.is_file()} == before
 
@@ -363,7 +366,7 @@ def test_a_create_stopped_before_its_udid_leaves_no_device(world, monkeypatch):
     with pytest.raises(JobFailed):
         e.prepare([w.job])
     e.close()
-    assert "xcrun\tsimctl\tdelete\tOWN-UDID" in w.log.read_text()
+    assert f"xcrun\tsimctl\tdelete\t{w.udid}" in w.log.read_text()
     assert json.loads((w.log.parent / "made.json").read_text()) == []
 
 
@@ -410,3 +413,18 @@ def test_create_is_held_until_its_udid_is_recorded(world, monkeypatch):
     mine = [x for x in events[:i] if x.startswith("hold ")][-1].split()[1]
     assert events.index(f"release {mine}") > events.index("add") > i
     e.close()
+
+
+def test_a_create_output_not_of_udid_form_is_never_used(world, monkeypatch):
+    """The review's S1: simctl takes "all" and "booted" where a UDID goes; a create that prints such a word is not
+    recorded, and the device is removed through the work directory's one function, by this run's name only."""
+    monkeypatch.setenv("FAKE_CREATE_PRINTS", "all")
+    w = world
+    e = engine(w, lambda job, dropped: {SRC: "struct A {}\n"})
+    with pytest.raises(JobFailed):
+        e.prepare([w.job])
+    assert e.udid is None and w.work.sims == []
+    e.close()
+    log = w.log.read_text()
+    assert "\tall" not in log and "booted" not in log.replace("bootstatus", "")
+    assert f"xcrun\tsimctl\tdelete\t{w.udid}" in log
