@@ -362,3 +362,9 @@ def test_r4_an_object_key_named_default_is_no_label():
     body = '    const o = {\n      default:\n        this.make(),\n    };\n    this.data.o = o;'
     source, mutants = F.small("web", body)
     assert [(line, op) for line, op, _e in F.described(source, mutants)] == [("this.data.o = o;", "field_drop")]
+
+
+def test_r2_the_closing_line_of_a_multi_line_string_can_continue_the_statement():
+    body = '    const s = `a\n  b` +\n      this.data.go();\n    this.data.s = s;'
+    source, mutants = F.small("web", body)
+    assert [(line, op) for line, op, _e in F.described(source, mutants)] == [("this.data.s = s;", "field_drop")]

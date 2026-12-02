@@ -630,7 +630,12 @@ def _statements(sf: SourceFile) -> list[Statement]:
                     end = last + 1
                 if end > p:
                     out.append(Statement(p, end, semi_end, _more_on_line(sf, p, end)))
-        prev_last, prev_line_start = _last_solid(sf, ls, le), ls
+        # the logical line ends at the first newline outside a string: a multi-line string's closing line counts
+        le_logical = le
+        while le_logical < len(code) and sf.flags[le_logical]:
+            le_logical = _line_end(sf.source, le_logical + 1)
+        last_ls = sf.code.rfind("\n", 0, le_logical) + 1 if le_logical > le else ls
+        prev_last, prev_line_start = _last_solid(sf, last_ls, le_logical), last_ls
     return out
 
 
