@@ -550,6 +550,23 @@ def _starts_lead(sf: SourceFile, p: int) -> bool:
 _LAMBDA_HEAD = re.compile(r"^[\w\s,:<>?.()]*->$")
 
 
+def _in_switch_body(sf: SourceFile, i: int) -> bool:
+    """The innermost block holding i is a switch's body or one of its cases (§5.2: a label, not an object key)."""
+    inner = None
+    for b in sf.blocks:
+        if b.open < i < b.close and (inner is None or b.open > inner.open):
+            inner = b
+    return inner is not None and inner.kind in ("switch-body", "switch-case", "switch-default")
+
+
+def _logical_line_start(sf: SourceFile, i: int) -> int:
+    """The start of the line holding i, counting only newlines outside strings and comments (§5.2)."""
+    k = sf.code.rfind("\n", 0, i + 1 if i < len(sf.code) and sf.code[i] != "\n" else i)
+    while k >= 0 and sf.flags[k]:
+        k = sf.code.rfind("\n", 0, k)
+    return k + 1
+
+
 def _ends_trail(sf: SourceFile, j: int, line_start: int) -> bool:
     """The code line ending at j ends with a continuation symbol (§5.2), unless it is a `case` / `default` label
     or a Kotlin lambda's parameter line (`items.forEach { item ->`): those lines start no continuation."""
@@ -559,7 +576,8 @@ def _ends_trail(sf: SourceFile, j: int, line_start: int) -> bool:
     if not text.endswith(_TRAIL):
         return False
     stripped = text.strip()
-    if sf.language in ("ts", "swift") and stripped.endswith(":") and re.match(r"(?:case|default)\b", stripped):
+    if sf.language in ("ts", "swift") and stripped.endswith(":") and re.match(r"(?:case|default)\b", stripped) \
+            and _in_switch_body(sf, j):
         return False
     if sf.language == "kotlin" and stripped.endswith("->"):
         opens = []
@@ -580,6 +598,8 @@ def _statements(sf: SourceFile) -> list[Statement]:
     code = sf.code
     firsts: dict[int, int] = {}          # first solid index of a line -> its line start
     for ls in sf.line_starts:
+        if ls > 0 and sf.flags[ls - 1]:
+            continue                      # §5.2: the line goes on inside a multi-line string
         le = _line_end(sf.source, ls)
         p = _first_solid(sf, ls, le)
         if p >= 0:
@@ -645,7 +665,7 @@ def _statement_end(sf: SourceFile, p: int) -> int | None:
             depth -= 1
             if depth < 0:
                 return None   # the statement closes an enclosing bracket on its own line: not read
-        elif ch == "\n" and depth == 0:
+        elif ch == "\n" and depth == 0 and not sf.flags[i]:      # §5.2: not a newline inside a string
             last = _last_solid(sf, sf.line_starts[sf.line_of(i) - 1], i)
             if last >= 0 and _ends_trail(sf, last, sf.line_starts[sf.line_of(i) - 1]):
                 i += 1
@@ -1187,7 +1207,7 @@ class _Finder:
                     return i, False
                 depth -= 1
             elif depth == 0:
-                if ch == "\n":
+                if ch == "\n" and not self.sf.flags[i - 1]:
                     return i, True
                 if ch in ",;:":
                     return i, False
@@ -1203,16 +1223,26 @@ class _Finder:
         return 0, True
 
     def _continues_previous(self, p: int) -> bool:
-        """The code line holding p goes on from the line before (§5.2's continuation rules)."""
+        """The condition T, starting at the head of p's line, goes on from the line before (§5.3.2): the line starts
+        with a §5.2 leading symbol, or the previous code line ends with a trailing symbol that is not one of T's
+        own delimiters (`(` `[` `,` a lone `=` `:` `=>` end a previous line without continuing T)."""
         sf = self.sf
-        line = sf.line_of(p)
         if _starts_lead(sf, p):
             return True
-        for ln in range(line - 1, 0, -1):
-            ls = sf.line_starts[ln - 1]
-            last = _last_solid(sf, ls, _line_end(sf.source, ls))
+        head = _logical_line_start(sf, p)
+        while head > 0:
+            prev = _logical_line_start(sf, head - 1)
+            last = _last_solid(sf, prev, head - 1)
             if last >= 0:
-                return _ends_trail(sf, last, ls)
+                if not _ends_trail(sf, last, prev):
+                    return False
+                text = sf.code[prev:last + 1].rstrip()
+                if text.endswith(("(", "[", ",", ":", "=>")) and not text.endswith(("?:", "::")):
+                    return False
+                if text.endswith("=") and not re.search(r"[=!<>+\-*/%&|^?]=$", text):
+                    return False          # a lone "="
+                return True
+            head = prev
         return False
 
     # -- statements (§5.3.5, §5.3.7, §5.3.8) --
@@ -1761,12 +1791,14 @@ def render_schema(source: str, language: str, sites, entries, switch: Switch) ->
             if s.elem_short:
                 return f"...({S(k)} ? {{}} : {{ {s.elem_key} }})"
             vs, ve = s.elem_value
-            return f"...({S(k)} ? {{}} : {{ {s.elem_key}: {render(vs, ve, sub)} }})"
+            gap = "\n" * source.count("\n", s.start, vs)          # §5.7: no line is added or lost
+            return f"...({S(k)} ? {{}} : {{ {s.elem_key}:{gap} {render(vs, ve, sub)} }})"
         if kind == "elem_kt":
             s, k = items[0]
             vs, ve = s.elem_value
             uses.add("pick")
-            return f"{s.elem_key} = {name}.pick({k}, {render(vs, ve, sub)}, {s.receiver}.{s.elem_key})"
+            gap = "\n" * source.count("\n", s.start, vs)
+            return f"{s.elem_key} ={gap} {name}.pick({k}, {render(vs, ve, sub)}, {s.receiver}.{s.elem_key})"
         raise ValueError(f"not a node kind: {kind}")
 
     body = render(0, len(source), ordered)
