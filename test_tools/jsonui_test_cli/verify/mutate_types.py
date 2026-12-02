@@ -1,0 +1,74 @@
+"""The shapes verify mutate and its engines share (07 §7.1).
+
+mutate.py builds Jobs and drives an Engine per platform (engine_web.py, engine_android.py, engine_ios.py); an Engine
+runs chosen tests with one mutant on (or none) and answers a RunResult. The reach record of a run is read by
+mutant_switch.read_reach.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Protocol
+
+#: How bad a verdict is, when one unit test case has several results (the worst one counts, 07 §7.1).
+VERDICT_ORDER = {"failed": 3, "timeout": 2, "none": 1, "passed": 0}
+
+
+@dataclass(frozen=True)
+class TestRef:
+    key: tuple                 # ("row", method, branch, also) or ("unit", target, case)
+    unit: str                  # "method:<M>" or "helper:<T>"
+    file: str                  # the test file (record path)
+    titles: tuple[str, ...]    # web: every ancestor describe's title + the test's title. Android / iOS: ()
+    container: str             # web: titles[0] ("" without a describe). Android: the class's full name. iOS: the class name
+    name: str                  # web: the test's title (titles[-1]). Android / iOS: the test function's name
+
+    __test__ = False           # not a pytest class
+
+
+@dataclass(frozen=True)
+class Verdict:
+    status: str                # "passed" | "failed" | "timeout" | "none"
+    duration_s: float
+    message: str               # the failure's first 500 characters ("" without one)
+
+
+@dataclass
+class RunResult:
+    process: str               # "ok" | "timeout" | "crash" | "build_error"
+    verdicts: dict             # TestRef -> Verdict
+    wall_s: float
+    reach: dict | None         # only for a run that recorded its reach (07 §6.6)
+    log_tail: str              # the last 4,000 characters of the run's stdout and stderr files
+
+
+@dataclass
+class Job:
+    screen: str                # a screen id or "_app"
+    platform: str
+    cfg: object                # config.PlatformConfig (06 §3.2)
+    spec: dict                 # the merged spec
+    run: dict                  # the run.json read
+    rows: list = field(default_factory=list)        # list[TestRef] of the rows (run.expected's order, no control copy)
+    unit_sites: list = field(default_factory=list)  # the pair's ExpectedUnit (06 §5.4)
+    units: list = field(default_factory=list)       # list[TestRef] of the unit tests, from the first baseline
+    scopes: dict = field(default_factory=dict)      # plan_scopes' result
+    mutants: list = field(default_factory=list)     # the pair's mutants (number, id, owner, state)
+
+
+class Engine(Protocol):
+    platform: str
+
+    def prepare(self, jobs: list[Job]) -> None:
+        """The work directory, (the throwaway copy,) the switched sources, the build."""
+
+    def run(self, job: Job, tests: list[TestRef], mutant: int, reach: bool, timeout_s: float) -> RunResult:
+        """`mutant` is k (0 = none on). With every test of the job (a baseline) the run is per file / class and
+        results not in `tests` are dropped (07 §8)."""
+
+    def close(self) -> None:
+        """Clean up (may be called more than once)."""
+
+
+def worst(verdicts: list[Verdict]) -> Verdict:
+    """The worst of several results of one unit test case (failed > timeout > none > passed)."""
+    return max(verdicts, key=lambda v: VERDICT_ORDER.get(v.status, 3))
