@@ -269,3 +269,15 @@ def test_a_spec_named_class_without_executed_lines_gets_no_extent(tmp_path):
     cov = read_web(out, ctx)
     rows, _b, _n = _extents(root, web, cov)
     assert not any(r["owner"]["name"] == "UserRepository" for r in rows)
+
+
+def test_a_contract_key_without_a_range_is_noted_on_web(tmp_path):
+    """§11.4: a contracted method with no range is not in extents, and web names it in notes."""
+    import copy
+    root, web, out, ctx = _setup(tmp_path)
+    cov = read_web(out, ctx)
+    spec = copy.deepcopy(SPEC)
+    spec["branchContracts"]["methods"]["onMissing"] = {"branches": [{"when": {}, "then": {}}]}
+    rows, _b, notes = _extents(root, web, cov, spec=spec)
+    assert "no source extent for onMissing on web" in notes
+    assert not any(r["owner"]["name"] == "onMissing" for r in rows)

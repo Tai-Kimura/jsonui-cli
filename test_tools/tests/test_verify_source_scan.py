@@ -119,9 +119,29 @@ def test_ts_kinds():
     assert _kinds(TS, "ts") == [
         ("type", "A"), ("func", "run"), ("if-then", None), ("if-then", None), ("if-else", None),
         ("switch-body", None), ("loop", None), ("loop", None), ("try-body", None), ("catch", None),
-        # The arrow body passed to forEach reads as type braces under the amended rule
-        # (`=>` before "{", ")" after "}"): it is "member", no longer "closure".
-        ("finally", None), ("member", None), ("func", "v"), ("func", "tap"), ("func", "top")]
+        # An arrow body passed as an argument stays a closure: after "=>" a type literal needs
+        # one of > | & [ after its "}", not ")" or "," (06 §11.2 step 2).
+        ("finally", None), ("closure", None), ("func", "v"), ("func", "tap"), ("func", "top")]
+
+
+def test_arrow_bodies_passed_as_arguments_are_closures():
+    src = """class A {
+  run(): void {
+    f((x) => {
+      g(x);
+    }, y);
+  }
+  load(): Promise<(x: number) => { ok: boolean }> {
+    return h();
+  }
+  pick(): (x: number) => { ok: boolean } {
+    return k;
+  }
+}
+"""
+    kinds = _kinds(src, "ts")
+    assert ("closure", None) in kinds
+    assert ("func", "load") in kinds and ("func", "pick") in kinds
 
 
 KOTLIN = """class RegisterViewModel(private val useCase: UseCase) : ViewModel() {

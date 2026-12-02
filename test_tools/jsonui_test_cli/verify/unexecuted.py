@@ -820,6 +820,9 @@ def collect_extents(ctx: ExtentInputs, notes: list[str]) -> tuple[list[Extent], 
                     if ctx.language != "ts":
                         notes.append(f"no source extent for {key} on {ctx.platform} — declare "
                                      f"test.verify.{ctx.platform}.methodExtents.{ctx.screen}.{key}")
+                    else:
+                        # web reads no methodExtents, so the note names the method only (06 §11.4).
+                        notes.append(f"no source extent for {key} on web")
                     continue
                 used.add((e.start, e.end))
                 out.append(Extent(key, "method", e.start_line, e.end_line, e.start, e.end, e.via, rel, True))
