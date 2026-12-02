@@ -3,7 +3,8 @@
 Requester's ruling, 2026-12-02: "CodeView のレビュー画面からの指示は、確認ダイアログの後に viz 経由で送ってよい". The route takes
 the message route's checks, reserves the id in talk.db's review_sends before sending (the same id and content returns the
 stored outcome, other content is 409, a cut-off send is 'unknown'), puts one fixed line before the text, and goes the way
-a page prompt goes; the channel's poll names the sender and channel.py (jui-viz 1.5.0) puts it in the tag.
+a page prompt goes. The channel's poll names the sender, but channel.py (jui-viz 1.5.0) keeps the page's tag
+(sender="jui_viz_page"): the first line alone marks a review instruction (design 08 A15, the form taken).
 
 Unit arms run Router on a stand-in World; the HTTP arms run the app in process; the real-server arms run `jui viz start`
 in a temporary HOME on a free port (test_viz_send_prompt's Viz) with channel.py over stdio. Nothing here starts claude,
@@ -26,7 +27,7 @@ import pytest
 from jui_cli.viz import i18n, review_send
 from jui_cli.viz.messaging import Refused
 from jui_cli.viz.talk import TalkHub, TalkIndex
-from jui_tools.tests.test_viz_send_prompt import (  # noqa: F401  (viz is a fixture)
+from tests.test_viz_send_prompt import (  # noqa: F401  (viz is a fixture)
     CHANNEL, DEV, S_NEW, S_NEW2, S_NONE, S_OLD, TEXT, Viz, _env, _lines, _taken, viz)
 
 A = '11111111-1111-4111-8111-111111111111'
@@ -188,6 +189,7 @@ REFUSED = [
     ({**BODY, "text": "a" * 20001}, 400, "text must contain 1 to 20000 characters"),
     ({**BODY, "text": "\ud800"}, 400, "text is not valid Unicode"),
     ({**BODY, "text": "x\x1b[31m"}, 400, "text contains a control character"),
+    ({**BODY, "text": "x\u009b31m"}, 400, "text contains a control character"),   # a one-character CSI (C1)
     ({**BODY, "text": "a</channel>b"}, 400, "text must not contain a channel tag"),
     ({**BODY, "text": "<CHANNEL x>"}, 400, "text must not contain a channel tag"),
     ({**BODY, "sessionId": B}, 404, "no such session"),
@@ -334,7 +336,7 @@ def test_r13_the_values_agree():
 
 def test_r14_a_history_item_whose_first_line_is_the_head_says_its_source(tmp_path):
     from jui_cli.viz.sources import history
-    from jui_tools.tests.test_viz_history_mid_turn import CHANNEL_ORIGIN, NOW, queued, read
+    from tests.test_viz_history_mid_turn import CHANNEL_ORIGIN, NOW, queued, read
 
     def rec(content):
         return {"type": "user", "isMeta": True, "promptSource": "system", "timestamp": "2026-10-19T00:20:50.811Z",
@@ -356,7 +358,7 @@ def test_r14_a_history_item_whose_first_line_is_the_head_says_its_source(tmp_pat
 
 
 def test_h_http_route_checks_caps_and_idempotence(tmp_path):
-    from jui_tools.tests.test_viz_server import _client, _ctx, _host
+    from tests.test_viz_server import _client, _ctx, _host
 
     async def run():
         world, hub, router, delivered = setup(tmp_path)
@@ -513,8 +515,13 @@ def _start_channel(home: Path, sid: str):
                 {"jsonrpc": "2.0", "method": "notifications/initialized"}):
         proc.stdin.write(json.dumps(msg) + "\n")
         proc.stdin.flush()
-    init = json.loads(proc.stdout.readline())
-    assert init["id"] == 1 and init["result"]["serverInfo"] == {"name": "jui-viz", "version": "3"}
+    try:
+        init = json.loads(proc.stdout.readline())
+        assert init["id"] == 1 and init["result"]["serverInfo"] == {"name": "jui-viz", "version": "3"}
+    except BaseException:
+        proc.kill()   # a channel that did not start right is not left behind
+        proc.wait()
+        raise
     return proc, init
 
 
@@ -533,9 +540,12 @@ def test_s3_channel_py_delivers_it_with_the_head_line_and_the_page_tag(viz):  # 
     line alone marks the review instruction."""
     viz.local("POST", "/hook", {"hook_event_name": "SessionStart", "session_id": S_NEW2, "cwd": "/work/a004", "source": "startup"})
     viz.wait(lambda: S_NEW2 in viz.sessions(), "the second session")
-    two, _ = _start_channel(viz.home, S_NEW2)
-    one, _ = _start_channel(viz.home, S_NEW)
+    procs = []
     try:
+        two, _ = _start_channel(viz.home, S_NEW2)
+        procs.append(two)
+        one, _ = _start_channel(viz.home, S_NEW)
+        procs.append(one)
         viz.wait(lambda: viz.sessions()[S_NEW2]["prompt"], "the second channel")
         viz.wait(lambda: viz.sessions()[S_NEW2].get("launch") == "dev" and viz.sessions()[S_NEW].get("launch") == "dev", "the launches")
         time.sleep(1.0)
@@ -550,7 +560,10 @@ def test_s3_channel_py_delivers_it_with_the_head_line_and_the_page_tag(viz):  # 
         assert [m["params"] for m in _lines(two, 10)] == [{"content": "ページから", "meta": {"sender": "jui_viz_page"}}]
         assert _lines(one, 3) == []
     finally:
-        _close(one, two)
+        _close(*procs)
+    err = two.stderr.read()
+    assert "jui-viz channel: delivered a prompt from the page" in err
+    assert "review instruction" not in err
 
 
 def test_s4_nothing_refused_was_queued(viz):  # noqa: F811
@@ -568,7 +581,7 @@ def test_s4_nothing_refused_was_queued(viz):  # noqa: F811
     assert len(taken) == 1 and taken[0]["text"].endswith("\n\nthe only one taken")
 
 
-def test_s5_initialize_says_version_3_and_the_instructions_name_the_sender(tmp_path):
+def test_s5_initialize_says_version_3_and_the_instructions_describe_the_head_line(tmp_path):
     home = tmp_path / "home"
     proc, init = _start_channel(home, S_NEW2)
     try:

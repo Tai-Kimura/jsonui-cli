@@ -28,7 +28,7 @@ SESSION_MAX = 100
 UNKNOWN = "delivery outcome unknown; inspect the session before sending again"
 _HEAD_RE = re.compile(r"Instruction from the user, sent from CodeView's review screen by the user's action "
                       r"\(id: ([A-Za-z0-9_-]{8,100})\)\.")
-_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")   # every control character but tab and LF (C1 too)
 _TAG = re.compile(r"</?channel\b", re.I)
 _KEYS = {"id", "sessionId", "text", "source"}
 _UNAVAILABLE = "review sending is unavailable"
