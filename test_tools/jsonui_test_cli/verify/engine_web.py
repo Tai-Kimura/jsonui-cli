@@ -19,7 +19,7 @@ import sys
 from pathlib import Path
 
 from . import mutant_switch as ms
-from .mutate_types import CompileError, Job, JobFailed, RunResult, TestRef, Verdict
+from .mutate_types import CompileError, Job, JobFailed, RunResult, TestRef, Verdict, worst
 
 LOG_TAIL = 4000
 #: A per-test (or hook) time-out in failureMessages[0] (07 §9.2). vitest 4.1.11's makeTimeoutError leaves the
@@ -28,7 +28,11 @@ TIMEOUT_PREFIXES = ("Error: Test timed out in ", "Error: Hook timed out in ", "E
 PATTERN_LIMIT = 100_000
 PROJECTS_MARK = "jui-verify-mutate: test.projects"
 PROJECTS_TEXT = "the vitest config declares test.projects — verify mutate runs single-project configs only"
-LOAD_ERROR = re.compile(r"(?P<path>/[^\s:()'\"]+\.ts):(?P<line>\d+):(?P<col>\d+)")
+#: <work>/web/row.setup.mjs (07 §6.2): the test name cleared after each test, so code that runs outside a test
+#: (a later describe's beforeAll) is recorded under the empty mark, not the test that ran before it.
+ROW_SETUP = ('import { afterEach, expect } from "vitest";\n'
+             'afterEach(() => { try { expect.setState({ currentTestName: "" }); } catch {} });\n')
+_CONCURRENT = re.compile(r"\.concurrent\b")
 CONFIG_NAMES = [f"{stem}.config.{ext}" for stem in ("vitest", "vite") for ext in ("ts", "mts", "cts", "js", "mjs",
                                                                                    "cjs")]
 
@@ -67,12 +71,12 @@ def config_text(base: Path | None, cwd: str, web: Path) -> str:
             'const plugin = {\n'
             '  name: "jui-verify-mutate",\n'
             '  enforce: "pre",\n'
-            '  resolveId(id) { return id === "virtual:jui-mutant" ? HELPER : null; },\n'
-            '  load(id) {\n'
+            '  resolveId: { order: "pre", handler(id) { return id === "virtual:jui-mutant" ? HELPER : null; } },\n'
+            '  load: { order: "pre", handler(id) {\n'
             f'    if (id === HELPER) return readFileSync({q(str(web / "helper.mjs"))}, "utf8");\n'
             '    const served = MAP[id.split("?")[0]];\n'
             '    return served ? readFileSync(served, "utf8") : null;\n'
-            '  },\n'
+            '  } },\n'
             '};\n\n'
             'export default {\n'
             '  ...baseConfig,\n'
@@ -82,6 +86,8 @@ def config_text(base: Path | None, cwd: str, web: Path) -> str:
             '  test: {\n'
             '    ...(baseConfig.test ?? {}),\n'
             '    watch: false,\n'
+            f'    setupFiles: [...[baseConfig.test?.setupFiles ?? []].flat(), {q(str(web / "row.setup.mjs"))}],\n'
+            '    sequence: { ...(baseConfig.test?.sequence ?? {}), concurrent: false },\n'
             '    coverage: { ...(baseConfig.test?.coverage ?? {}), enabled: false },\n'
             '    experimental: { ...(baseConfig.test?.experimental ?? {}), fsModuleCache: false },\n'
             '  },\n'
@@ -106,20 +112,24 @@ def _doc(path: Path):
     return doc if isinstance(doc, dict) and isinstance(doc.get("testResults"), list) else None
 
 
-def load_errors(doc: dict, to_record) -> list[CompileError]:
-    """Errors of files vitest failed to load whose message names a switched source (07 §7.3.3, §7.6).
-    to_record(real path) -> record path of a switched source, or None."""
+def load_errors(doc: dict, switched: dict) -> list[CompileError]:
+    """The errors of files vitest failed to load (07 §7.3.3, §7.6). `switched`: real path -> record path of each
+    switched source; each is looked for in the message as re.escape(real path) + ":line:col". A failed load that
+    names none of them is an error with no path (outside the switched sources)."""
     out = []
     for tr in doc.get("testResults") or []:
         if not (isinstance(tr, dict) and tr.get("status") == "failed" and not tr.get("assertionResults")):
             continue
         message = tr.get("message") if isinstance(tr.get("message"), str) else ""
-        for m in LOAD_ERROR.finditer(message):
-            real = os.path.realpath(m.group("path"))
-            rec = to_record(real)
-            if rec is not None:
-                first = message.strip().split("\n", 1)[0]
-                out.append(CompileError(rec, int(m.group("line")), int(m.group("col")), first, real))
+        first = message.strip().split("\n", 1)[0]
+        found = False
+        for real, rec in switched.items():
+            for m in re.finditer(re.escape(real) + r":(\d+):(\d+)", message):
+                out.append(CompileError(rec, int(m.group(1)), int(m.group(2)), first, real))
+                found = True
+        if not found:
+            out.append(CompileError(None, 0, 0, first, os.path.realpath(tr["name"]) if isinstance(tr.get("name"), str)
+                                    else ""))
     return out
 
 
@@ -155,6 +165,7 @@ class WebEngine:
         self.real_of: dict[str, str] = {}      # real path -> record path (switched sources)
         self.unit_files: dict[str, list[str]] = {}
         self.dropped = None
+        self._concurrency: dict[str, bool] = {}
         self.i = 0
         self.closed = False
 
@@ -201,6 +212,7 @@ class WebEngine:
         (self._work() / "reach").mkdir(parents=True, exist_ok=True)
         (self._work() / "logs").mkdir(parents=True, exist_ok=True)
         (web / "helper.mjs").write_text(ms.web_module(), encoding="utf-8")
+        (web / "row.setup.mjs").write_text(ROW_SETUP, encoding="utf-8")
         (web / "vitest.mutate.config.mjs").write_text(config_text(base_config(Path(self.cwd)), self.cwd, web),
                                                       encoding="utf-8")
         repo = os.path.realpath(self.store.repo_root)
@@ -321,7 +333,7 @@ class WebEngine:
         elif doc is None:
             process = "crash"
         else:
-            errors = load_errors(doc, self._record)
+            errors = load_errors(doc, self.real_of)
             process = "build_error" if errors else "ok"
         timed = timeouts(doc) if doc is not None else set()
         by_key: dict = {}
@@ -332,20 +344,34 @@ class WebEngine:
             if process in ("timeout", "crash") or not hits:
                 verdicts[t] = Verdict("none", 0.0, "")
                 continue
-            r = hits[0]
-            if r.status == "passed":
-                status = "passed"
-            elif r.status == "failed":
-                status = "timeout" if (r.file, tuple(r.titles)) in timed else "failed"
-            else:
-                status = "none"
-            verdicts[t] = Verdict(status, max((r.duration_ms or 0) / 1000, 0.0), (r.failure or "")[:500])
-        got_reach = ms.read_reach(reach_path, list(tests), "web") if reach_path is not None else None
+            one = []
+            for r in hits:                # the same test reported more than once: the worse (07 §7.1)
+                if r.status == "passed":
+                    status = "passed"
+                elif r.status == "failed":
+                    status = "timeout" if (r.file, tuple(r.titles)) in timed else "failed"
+                else:
+                    status = "none"
+                one.append(Verdict(status, max((r.duration_ms or 0) / 1000, 0.0), (r.failure or "")[:500]))
+            verdicts[t] = worst(one)
+        got_reach = ms.read_reach(reach_path, list(tests), "web", self.unmarked_refs(tests)) \
+            if reach_path is not None else None
         return RunResult(process, verdicts, wall, got_reach, log, raw=list(raw or []) if reach else None,
                          errors=errors, reach_file=reach_path)
 
     def unmarked_refs(self, tests: list[TestRef]) -> frozenset:
-        return frozenset()
+        """Tests whose reach is unknown: their file runs tests concurrently itself (`.concurrent`, 07 §6.2)."""
+        return frozenset(t for t in tests if self._concurrent(t.file))
+
+    def _concurrent(self, record_path: str) -> bool:
+        if record_path not in self._concurrency:
+            from .source_scan import mask
+            try:
+                text = Path(self._original(record_path)).read_text(encoding="utf-8")
+                self._concurrency[record_path] = bool(_CONCURRENT.search(mask(text, "ts")))
+            except (OSError, UnicodeDecodeError):
+                self._concurrency[record_path] = False
+        return self._concurrency[record_path]
 
     def close(self) -> None:
         self.closed = True
