@@ -23,10 +23,12 @@ turning drift into a CI failure.
 ## Source provenance
 
 - Source repo: `Tai-Kimura/jsonui-test-runner`
-- Source path: `schemas/{actions,screen-test,flow-test,results,description,progress}.schema.json`
+- Source path: `schemas/{actions,screen-test,flow-test,results,description,progress,verify-record}.schema.json`, and `specs/vectors/verify-record/`
 - `progress.schema.json` vendored at commit: `49b4eb0` (jsonui-test-runner v1.15.0: the per-line progress record the three drivers emit for `jui viz`; first written as `d3048cf`, rebased onto main as `49b4eb0`, byte-identical). ⚠️ Order: this copy must reach jsonui-cli's main **before or with** the canonical file reaching jsonui-test-runner's main — the CI job `Canonical sync` checks out jsonui-test-runner unpinned and fails for a canonical schema with no copy here, while an extra copy here is not checked.
 - `results.schema.json` vendored at commit: `0b0f447` (jsonui-test-runner branch feat/results-run-app-file: optional `run` / `app` / `suites[].file`, written only in a driver's default-location file; re-point this line if it lands under another SHA). ⚠️ Byte-identical copy: the canonical file and this one must land together, or `Canonical sync` is red in between.
 - `actions.schema.json` vendored at commit: `cc65daf` (jsonui-test-runner branch docs/move-item-edge-rule: moveItem's release note reads the reorder rule's edge, ticket jui-collection-reorder-target-lags-one-row-behind-finger; re-point this line if it lands on main under another SHA). Byte-identical to the canonical file on that branch.
+- `verify-record.schema.json` (the `jsonui-test verify` record) has **no canonical commit yet**: this copy was written first, from the record-format design, and the canonical `schemas/verify-record.schema.json` lands in jsonui-test-runner **after** this copy reaches jsonui-cli's main, byte-identical to it. Re-point this line to that commit when it lands. ⚠️ Order: canonical `specs/vectors/verify-record/` first, then this copy (schema, samples, guard), then the canonical schema — `Canonical sync` is red for a canonical schema with no copy here, and for a vendored vector dir with no canonical dir.
+- `test_tools/tests/fixtures/verify-record/` (the shared verify-record samples: `vectors.json`, `expect.json`, `valid/`, `tolerated/`, `invalid/`) vendored from `specs/vectors/verify-record/` at commit: `a8a0fb41ad6c5047cda2d33a415b419579a99644` (jsonui-test-runner; re-point this line if it lands on main under another SHA). Guarded both ways, file by file, by `check_vector_dirs` in `dev-guide/ci/check-canonical-sync.py`.
 - Vendored at commit: `0eecf91` (feat/test-state-launch: f4e903a's initialState / launch / `state` texts, plus a4d3436's `when.state` reads the bridge and `condition.state.path` follows the state path rule; re-point this line if the contract lands under another SHA)
 
   ⚠️ Nothing reads that line. The byte guard is
@@ -54,9 +56,10 @@ When the canonical schemas change in jsonui-test-runner:
 
 ```bash
 TR=/path/to/jsonui-test-runner
-for s in actions screen-test flow-test results description; do
+for s in actions screen-test flow-test results description verify-record; do
   cp "$TR/schemas/$s.schema.json" test_tools/tests/schema_fixtures/$s.schema.json
 done
+cp -R "$TR/specs/vectors/verify-record/." test_tools/tests/fixtures/verify-record/
 cp "$TR/schemas/mock.schema.json" test_tools/jsonui_test_cli/static/mock.schema.json
 # update the "Vendored at commit" line above to `git -C "$TR" rev-parse HEAD`
 python -m pytest test_tools/tests/test_schema_drift.py   # must pass, or a real drift exists

@@ -1,0 +1,423 @@
+"""The verification record: store location, names, hashes, writing and checking (T1-T17).
+
+Reads the shared samples in fixtures/verify-record/ (a byte-identical copy of
+the canonical specs/vectors/verify-record/, guarded by
+dev-guide/ci/check-canonical-sync.py). Every test writes only under tmp_path:
+JSONUI_TEST_VERIFY_DIR points at tmp_path/"state", git runs with no system or
+global config, and the last test checks that the default record store under
+the home directory was not touched.
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import time
+from pathlib import Path
+
+import pytest
+
+from jsonui_test_cli.verify import proc
+from jsonui_test_cli.verify import record as vr
+
+SAMPLES = Path(__file__).parent / "fixtures" / "verify-record"
+VECTORS = json.loads((SAMPLES / "vectors.json").read_text("utf-8"))
+EXPECT = json.loads((SAMPLES / "expect.json").read_text("utf-8"))
+HOME_STORE = Path.home() / ".local" / "state" / "jsonui-test" / "verify"
+
+
+def _listing(path: Path):
+    return sorted(os.listdir(path)) if path.is_dir() else None
+
+
+HOME_STORE_BEFORE = _listing(HOME_STORE)
+
+GIT_C = ["-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid",
+         "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"]
+GIT_DATE = "2026-12-02T00:00:00Z"
+
+
+@pytest.fixture(autouse=True)
+def _sandbox(tmp_path, monkeypatch):
+    monkeypatch.setenv("JSONUI_TEST_VERIFY_DIR", str(tmp_path / "state"))
+    # locate_store's own git reads os.environ: keep the person's git config out of it too.
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+    monkeypatch.setenv("GIT_CONFIG_SYSTEM", "/dev/null")
+    assert proc.CAPTURE_DIR is None
+
+
+def _git(*args, cwd=None):
+    env = dict(os.environ, GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_SYSTEM="/dev/null",
+               GIT_AUTHOR_DATE=GIT_DATE, GIT_COMMITTER_DATE=GIT_DATE)
+    for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE"):
+        env.pop(name, None)
+    result = subprocess.run(["git", *GIT_C, *args], cwd=cwd, env=env, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    return result.stdout
+
+
+def _repo(path: Path) -> Path:
+    _git("init", "-q", str(path))
+    _git("-C", str(path), "commit", "-q", "--allow-empty", "-m", "init")
+    return path
+
+
+def _case_insensitive(path: Path) -> bool:
+    upper = str(path).upper()
+    return os.path.exists(upper) and os.path.samefile(upper, path)
+
+
+# --- T1, T2 ------------------------------------------------------------------
+
+def test_t1_store_key_vectors():
+    assert VECTORS["storeKey"]
+    for item in VECTORS["storeKey"]:
+        assert vr.store_key(item["commonDir"], item["appRel"]) == item["key"], item
+
+
+def test_t2_verify_base(monkeypatch):
+    default = Path.home() / ".local/state/jsonui-test/verify"
+    monkeypatch.delenv("JSONUI_TEST_VERIFY_DIR")
+    assert vr.verify_base() == default
+    monkeypatch.setenv("JSONUI_TEST_VERIFY_DIR", "/x/y")
+    assert vr.verify_base() == Path("/x/y")
+    monkeypatch.setenv("JSONUI_TEST_VERIFY_DIR", "rel/dir")
+    assert vr.verify_base() == default
+    monkeypatch.setenv("JSONUI_TEST_VERIFY_DIR", "")
+    assert vr.verify_base() == default
+
+
+# --- T3, T4 ------------------------------------------------------------------
+
+def test_t3_locate_store_worktree_subfolder_link_case(tmp_path):
+    r = _repo(tmp_path / "r")
+    (r / "mobile").mkdir()
+    _git("-C", str(r), "worktree", "add", "-q", "../wt")
+    wt = tmp_path / "wt"
+    link = tmp_path / "link"
+    link.symlink_to(r)
+
+    at_r, at_wt, at_link = vr.locate_store(r), vr.locate_store(wt), vr.locate_store(link)
+    assert at_r.key == at_wt.key == at_link.key
+    assert at_r.dir == tmp_path / "state" / at_r.key
+    common = vr.canonical_dir(r / ".git")
+    assert at_r.repo_root == vr.canonical_dir(r)
+    assert at_wt.repo_root == vr.canonical_dir(wt)
+    assert at_r.common_dir == at_wt.common_dir == at_link.common_dir == common
+    assert at_r.app_rel == "."
+
+    mobile = vr.locate_store(r / "mobile")
+    assert mobile.app_rel == "mobile"
+    assert mobile.key != at_r.key
+    assert mobile.common_dir == common
+
+    if not _case_insensitive(r):
+        pytest.skip("the volume distinguishes case")
+    assert vr.locate_store(str(r).upper()).key == at_r.key
+
+
+def test_t4_locate_store_outside_git_and_hook_env(tmp_path, monkeypatch):
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    with pytest.raises(vr.VerifyStoreError) as caught:
+        vr.locate_store(plain)
+    assert str(caught.value).startswith("not inside a git work tree: ")
+
+    r = _repo(tmp_path / "r")
+    (r / "mobile").mkdir()
+    without = vr.locate_store(r / "mobile").key
+    monkeypatch.setenv("GIT_DIR", ".git")
+    assert vr.locate_store(r / "mobile").key == without
+
+
+# --- T5, T6, T7 --------------------------------------------------------------
+
+def test_t5_combined_hash_vectors():
+    assert len(VECTORS["combinedHash"]) == 3
+    for item in VECTORS["combinedHash"]:
+        assert vr.combined_hash(item["files"]) == item["hash"]
+        assert vr.combined_hash(item["files"]) != "89542a1c51c5ac2d39a061a1fc78e1b887e32725d9f40ff937fe277918bbf837"
+
+
+def test_t6_record_paths(tmp_path):
+    for item in VECTORS["paths"]:
+        assert vr.is_valid_record_path(item["path"]) is item["valid"], item
+        # The schema's repoPath pattern says the same.
+        assert vr.pattern_matches("repoPath", item["path"]) is item["valid"], item
+
+    root = tmp_path / "R"
+    (root / "web" / "src").mkdir(parents=True)
+    (root / "web" / "src" / "a.ts").write_text("x")
+    (tmp_path / "outside.json").write_text("{}")
+    big_r = vr.canonical_dir(root)
+    assert vr.canonical_path(big_r + "/web/src/a.ts") == big_r + "/web/src/a.ts"
+    assert vr.record_path(big_r + "/web/src/a.ts", big_r) == "web/src/a.ts"
+    assert vr.record_path(str(tmp_path / "outside.json"), big_r) == "../outside.json"
+    # Shapes record_path can be given that are not record paths.
+    (root / "a\nb").write_text("")
+    for bad in (big_r, str(tmp_path), big_r + "/a\nb"):
+        with pytest.raises(ValueError):
+            vr.record_path(bad, big_r)
+    if _case_insensitive(root):
+        assert vr.record_path(big_r + "/WEB/SRC/A.TS", big_r) == "web/src/a.ts"
+
+
+def test_t7_test_names():
+    for item in VECTORS["names"]:
+        want = item["key"]
+        if item["platform"] == "web":
+            prefix = item["screen"] + "."
+            describe, title = item["describe"], item["title"]
+            parsed = vr.parse_web_title(title) if describe.startswith(prefix) and describe != prefix else None
+            got = None if parsed is None else {"method": describe[len(prefix):], "branch": parsed[0],
+                                                "also": parsed[1]}
+            control = parsed[2] if parsed else False
+        else:
+            parsed = vr.parse_test_name(item["platform"], item["name"])
+            got = None if parsed is None else {"method": parsed[0], "branch": parsed[1], "also": parsed[2]}
+            control = parsed[3] if parsed else False
+        assert got == want, item
+        assert control is item["control"], item
+        if item["platform"] != "web" and want is not None and not item["control"]:
+            name = item["name"][:-2] if item["name"].endswith("()") else item["name"]
+            assert vr.test_name(item["platform"], want["method"], want["branch"], want["also"]) == name
+    with pytest.raises(ValueError):
+        vr.test_name("web", "onSubmit", 1, None)
+
+
+# --- T8, T9, T13, T16 --------------------------------------------------------
+
+#: 01 §11.7: the reason with its place, for every invalid sample.
+PLACES = {
+    "not-json": "not-json", "empty": "not-json", "missing-last-brace": "not-json",
+    "truncated-array": "not-json", "bad-utf8": "not-json", "bom": "not-json", "deep-nesting": "not-json",
+    "duplicate-object-key": "shape:$", "array": "shape:$",
+    "format": "format", "format-missing": "format", "version-2": "version", "version-string": "version",
+    "kind": "name", "screen": "name", "platform": "name",
+    "at-not-a-date": "shape:run.at", "duration-float": "shape:run.durationMs",
+    "int-too-large": "shape:run.durationMs", "sha-uppercase": "shape:inputs.files[0].sha256",
+    "files-empty": "shape:inputs.files", "missing-tests": "shape:tests", "tests-object": "shape:tests",
+    "status": "shape:tests[0].status", "branch-zero": "shape:tests[0].branch",
+    "also-number": "shape:tests[0].also", "extent-path": "shape:extents[0].path",
+    "openapi-path": "shape:responses.openapi[0].path",
+    "path-absolute": "inputs:files[0]", "path-dotdot": "inputs:files[0]", "path-duplicate": "inputs:files[1]",
+    "hash-mismatch": "inputs-hash", "hash-stale-file": "inputs-hash",
+    "duplicate-test": "keys:tests[1]", "duplicate-expected": "keys:expected[1]",
+    "openapi-duplicate": "keys:responses.openapi[1]",
+    "mutation-kind": "name", "mutation-detected": "shape:rows[0].detected",
+    "mutation-status": "shape:mutants[0].status", "mutation-duplicate-id": "keys:mutants[1]",
+    "mutation-killer-null": "refs:rows[0]", "mutation-killer-dangling": "refs:rows[0]",
+    "mutation-killer-extra": "refs:rows[0]",
+}
+
+
+def test_t8_every_sample_reads_as_expected():
+    listed = set(EXPECT)
+    present = {p.relative_to(SAMPLES).as_posix() for p in SAMPLES.rglob("*.json")} - {"vectors.json", "expect.json"}
+    assert present == listed
+    assert list(EXPECT) == sorted(EXPECT, key=lambda k: k.encode("utf-8"))
+    for rel, want in EXPECT.items():
+        path = SAMPLES / rel
+        doc, reason = vr.read_record(path)
+        if want == "ok":
+            assert reason is None, (rel, reason)
+            assert vr.validate_record(doc, file_name=path.name) is None
+        else:
+            assert doc is None, rel
+            assert reason == PLACES[rel.split("/")[1]], (rel, reason)
+            assert reason.split(":")[0] == want
+
+
+def test_t9_strict():
+    for path in sorted((SAMPLES / "valid").rglob("*.json")):
+        doc = json.loads(path.read_text("utf-8"))
+        assert vr.validate_record(doc, file_name=path.name, strict=True) is None, path
+    tolerated = sorted((SAMPLES / "tolerated").rglob("*.json"))
+    assert len(tolerated) == 3
+    for path in tolerated:
+        doc = json.loads(path.read_text("utf-8"))
+        assert (vr.validate_record(doc, file_name=path.name, strict=True) or "").startswith("strict:"), path
+
+
+def test_t13_size_limit():
+    assert vr.read_record(SAMPLES / "valid/min.web.run.json", limit=64) == (None, "too-large")
+
+
+def test_t16_json_edges(tmp_path):
+    text = (SAMPLES / "valid/min.web.run.json").read_text("utf-8")
+    assert '"durationMs": 10,' in text and '"name": "min.onTap branch 1: (empty when)"' in text
+    cases = {
+        "a": text.replace('"durationMs": 10,', '"durationMs": NaN,'),
+        "b": text.replace('"durationMs": 10,', '"durationMs": Infinity,'),
+        "c": text.replace('"name": "min.onTap branch 1: (empty when)"', '"name": "\\ud800"'),
+        "d": "[" * 64 + "]" * 64,
+    }
+    want = {"a": "not-json", "b": "not-json", "c": "not-json", "d": "shape:$"}
+    for case, content in cases.items():
+        folder = tmp_path / case
+        folder.mkdir()
+        path = folder / "x.web.run.json"
+        path.write_bytes(content.encode("utf-8"))
+        assert vr.read_record(path) == (None, want[case]), case
+
+
+def test_killed_by_element_is_told_apart_by_method_key():
+    """A killedBy element with `method` is a rowKey, any other a unitKey; each against its own shape."""
+    doc = json.loads((SAMPLES / "valid/min.web.mutation.json").read_text("utf-8"))
+    name = "min.web.mutation.json"
+    killed_by = doc["mutants"][0]["killedBy"]
+    killed_by[0] = {"method": "onTap", "target": "T", "case": "c"}
+    assert vr.validate_record(doc, file_name=name) == "shape:mutants[0].killedBy[0].branch"
+    killed_by[0] = {"target": "T"}
+    assert vr.validate_record(doc, file_name=name) == "shape:mutants[0].killedBy[0].case"
+    killed_by[0] = {"target": "T", "case": 3}
+    assert vr.validate_record(doc, file_name=name) == "shape:mutants[0].killedBy[0].case"
+    killed_by[0] = "onTap"
+    assert vr.validate_record(doc, file_name=name) == "shape:mutants[0].killedBy[0]"
+
+
+# --- T10, T11 ----------------------------------------------------------------
+
+def _no_tmp(folder: Path) -> bool:
+    return not [n for n in os.listdir(folder) if n.endswith(".tmp")]
+
+
+def test_t10_write_round_trip(tmp_path):
+    store = tmp_path / "state" / "s"
+    valid = sorted((SAMPLES / "valid").rglob("*.json"))
+    assert len(valid) == 7
+    for path in valid:
+        written = vr.write_record(store, json.loads(path.read_text("utf-8")))
+        assert written.name == path.name
+        assert written.read_bytes() == path.read_bytes(), path.name
+        assert written.stat().st_mode & 0o777 == 0o600
+    assert (tmp_path / "state").stat().st_mode & 0o777 == 0o700
+    assert store.stat().st_mode & 0o777 == 0o700
+    assert _no_tmp(store)
+
+
+def test_t11_write_failures_and_sweep(tmp_path, monkeypatch):
+    store = tmp_path / "state" / "s"
+    # (a) a record the strict check refuses is not written
+    tolerated = json.loads((SAMPLES / "tolerated/future/min.web.run.json").read_text("utf-8"))
+    with pytest.raises(vr.VerifyRecordError) as caught:
+        vr.write_record(store, tolerated)
+    assert caught.value.args[0].startswith("strict:")
+    assert not (tmp_path / "state").exists()
+
+    # (b) temporary files older than an hour are swept, newer ones kept
+    store.mkdir(parents=True)
+    old, new = store / ".x.tmp", store / ".y.tmp"
+    old.write_text("")
+    new.write_text("")
+    two_hours_ago = time.time() - 7200
+    os.utime(old, (two_hours_ago, two_hours_ago))
+    minimal = json.loads((SAMPLES / "valid/min.web.run.json").read_text("utf-8"))
+    vr.write_record(store, minimal)
+    assert not old.exists() and new.exists()
+    new.unlink()
+
+    # (c) a failing rename leaves no temporary file and the earlier record as it was
+    before = (store / "min.web.run.json").read_bytes()
+
+    def refuse(src, dst):
+        raise OSError("refused")
+
+    changed = dict(minimal, run=dict(minimal["run"], durationMs=11))
+    with monkeypatch.context() as m:
+        m.setattr(vr.os, "replace", refuse)
+        with pytest.raises(OSError):
+            vr.write_record(store, changed)
+    assert _no_tmp(store)
+    assert (store / "min.web.run.json").read_bytes() == before
+
+    # (d) a screen that is not a file-name part is refused before anything is created
+    for screen in ("a/b", "../x", ".x"):
+        snapshot = sorted(p.relative_to(tmp_path) for p in tmp_path.rglob("*"))
+        with pytest.raises(vr.VerifyRecordError) as caught:
+            vr.write_record(tmp_path / "state" / "d", dict(minimal, screen=screen))
+        assert caught.value.args[0] == "shape:screen"
+        assert sorted(p.relative_to(tmp_path) for p in tmp_path.rglob("*")) == snapshot
+
+
+# --- T14, T15 ----------------------------------------------------------------
+
+def test_t14_ids():
+    assert vr.branch_id("a.ts", "method", "onTap", "if-then", "if (x) return;", 0) == \
+        "17aad8728a41ba1fcde723d7c02f500b0ebed2d3"
+    assert vr.mutant_id("a.ts", "method", "onTap", "guard_off", "x", 0) == \
+        "97ffff4b9b906624d5b58a113af238a5a961cbc1"
+    checked = 0
+    for path in sorted((SAMPLES / "valid").rglob("*.json")):
+        doc = json.loads(path.read_text("utf-8"))
+        groups: dict[tuple, list] = {}
+        for b in doc.get("unexecuted", {}).get("branches", []):
+            k = ("b", b["path"], b["owner"]["kind"], b["owner"]["name"], b["kind"], b["excerpt"])
+            groups.setdefault(k, []).append(((b["start"]["line"], b["start"]["column"] or 0), b["id"]))
+        for m in doc.get("mutants", []):
+            k = ("m", m["path"], m["owner"]["kind"], m["owner"]["name"], m["operator"], m["before"])
+            groups.setdefault(k, []).append(((m["line"], m["column"]), m["id"]))
+        for k, items in groups.items():
+            make = vr.branch_id if k[0] == "b" else vr.mutant_id
+            for occurrence, (_pos, ident) in enumerate(sorted(items)):
+                assert make(*k[1:], occurrence) == ident, (path.name, k)
+                checked += 1
+    assert checked > 0
+
+
+def test_t15_record_names():
+    for item in VECTORS["recordNames"]:
+        parts = item["parts"]
+        assert vr.parse_record_name(item["name"]) == (tuple(parts) if parts else None), item
+        if parts:
+            assert vr.record_name(*parts) == item["name"]
+    for args in (("a/b", "web", "run"), (".x", "web", "run"), ("x", "tvos", "run"), ("x", "web", "log")):
+        with pytest.raises(ValueError):
+            vr.record_name(*args)
+
+
+# --- T17 (01 §15, prototype R-P1) --------------------------------------------
+
+def test_t17_submodule_in_a_linked_worktree_has_its_own_store(tmp_path):
+    """Measured (R-P1): inside the superproject's linked worktree `wt`, the
+    submodule's common dir is <S>/.git/worktrees/wt/modules/web, not the main
+    checkout's <S>/.git/modules/web, so the two get different stores."""
+    _repo(tmp_path / "web-src")
+    s = _repo(tmp_path / "S")
+    _git("-C", str(s), "-c", "protocol.file.allow=always", "submodule", "add", "-q", "../web-src", "web")
+    _git("-C", str(s), "commit", "-q", "-m", "add web")
+    _git("-C", str(s), "worktree", "add", "-q", "../wt")
+    wt = tmp_path / "wt"
+    _git("-C", str(wt), "-c", "protocol.file.allow=always", "submodule", "update", "-q", "--init")
+
+    main = vr.locate_store(s / "web")
+    linked = vr.locate_store(wt / "web")
+    assert main.common_dir == vr.canonical_dir(s / ".git/modules/web")
+    assert linked.common_dir == vr.canonical_dir(s / ".git/worktrees/wt/modules/web")
+    assert linked.common_dir != main.common_dir
+    assert linked.key != main.key
+    assert main.app_rel == linked.app_rel == "."
+
+
+# --- proc ----------------------------------------------------------------------
+
+def test_capture_leaves_no_folder_and_reports_exit(tmp_path):
+    before = set(Path(os.environ.get("TMPDIR", "/tmp")).glob("jsonui-verify-capture-*"))
+    code, out, err = vr.proc.capture(["sh", "-c", "printf 'a\\n'; printf 'b' >&2; exit 3"], cwd=tmp_path)
+    assert (code, out, err) == (3, "a\n", "b")
+    assert set(Path(os.environ.get("TMPDIR", "/tmp")).glob("jsonui-verify-capture-*")) == before
+
+
+def test_run_native_times_out_with_124(tmp_path):
+    result = proc.run_native(["sleep", "30"], cwd=tmp_path, env=dict(os.environ), timeout_sec=1,
+                             stdout_path=tmp_path / "o", stderr_path=tmp_path / "e")
+    assert result.timed_out and result.exit == 124
+    assert not proc._LIVE
+
+
+# --- last: the real store was not touched ------------------------------------
+
+def test_zz_default_store_untouched():
+    assert _listing(HOME_STORE) == HOME_STORE_BEFORE
+    assert shutil.which("git")
