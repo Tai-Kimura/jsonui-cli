@@ -247,7 +247,7 @@ class IosEngine:
             if nxt is None:
                 x = errors[0]
                 raise JobFailed(None, "build-failed", f"the switched sources could not be made to build after "
-                                                      f"{attempt - 1} passes: {x.path}:{x.line}: {x.msg}")
+                                                      f"3 passes: {x.path}:{x.line}: {x.msg}")
             self.dropped = nxt
         found = sorted((derived / "Build" / "Products").glob("*.xctestrun"))
         if len(found) != 1:

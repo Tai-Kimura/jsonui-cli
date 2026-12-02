@@ -285,7 +285,7 @@ def test_build_failures_name_their_kind(tmp_path):
     with pytest.raises(JobFailed) as e:
         engine(w, lambda job, dropped: {SRC: "BROKEN\n"}, lambda *a: None).prepare([w.job])
     assert (e.value.screen, e.value.code) == (None, "build-failed")
-    assert e.value.text.startswith("the switched sources could not be made to build after 0 passes: "
+    assert e.value.text.startswith("the switched sources could not be made to build after 3 passes: "
                                    f"{SRC}:3: Unresolved reference")
     w2 = make_world(tmp_path / "2")
     with pytest.raises(JobFailed) as e:

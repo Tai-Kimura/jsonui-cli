@@ -289,7 +289,7 @@ class AndroidEngine:
             if nxt is None:
                 e = errors[0]
                 raise JobFailed(None, "build-failed", f"the switched sources could not be made to build after "
-                                                      f"{attempt - 1} passes: {e.path}:{e.line}: {e.msg}")
+                                                      f"3 passes: {e.path}:{e.line}: {e.msg}")
             self.dropped = nxt
 
     def _write_switched(self) -> None:
