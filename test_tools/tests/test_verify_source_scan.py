@@ -119,7 +119,9 @@ def test_ts_kinds():
     assert _kinds(TS, "ts") == [
         ("type", "A"), ("func", "run"), ("if-then", None), ("if-then", None), ("if-else", None),
         ("switch-body", None), ("loop", None), ("loop", None), ("try-body", None), ("catch", None),
-        ("finally", None), ("closure", None), ("func", "v"), ("func", "tap"), ("func", "top")]
+        # The arrow body passed to forEach reads as type braces under the amended rule
+        # (`=>` before "{", ")" after "}"): it is "member", no longer "closure".
+        ("finally", None), ("member", None), ("func", "v"), ("func", "tap"), ("func", "top")]
 
 
 KOTLIN = """class RegisterViewModel(private val useCase: UseCase) : ViewModel() {
@@ -358,3 +360,27 @@ def test_if_and_switch_after_an_entry(language, line, kind):
     code = mask(source, language)
     got = [b.kind for b in blocks(code, language)]
     assert got[1] == kind
+
+
+@pytest.mark.parametrize("head,name", [
+    ("f(): (x: number) => { ok: boolean } {", "f"),
+    ("f(): [{ a: 1 }] {", "f"),
+    ("f(): keyof { a: 1; b: 2 } {", "f"),
+])
+def test_more_type_literals(head, name):
+    source = f"class A {{\n  {head}\n    if (x) {{\n      y();\n    }}\n  }}\n}}\n"
+    members, _bl = _methods(source)
+    assert members == [(name, 2, 6)]
+
+
+def test_an_arrow_property_does_not_swallow_the_next_method():
+    source = "class A {\n  handler = (x) => {\n    go(x);\n  }\n  run() {\n    if (a) {\n    }\n  }\n}\n"
+    members, _bl = _methods(source)
+    assert ("run", 5, 8) in members
+    assert ("handler", 2, 4) in members
+
+
+def test_tsx_closing_tag_is_no_regex():
+    source = "function A() {\n  return <p>{a}</p>;\n}\nfunction B() {\n  if (x) {\n  }\n}\n"
+    code = mask(source, "ts", tsx=True)
+    assert [b.name for b in blocks(code, "ts") if b.kind == "func"] == ["A", "B"]
