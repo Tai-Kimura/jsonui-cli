@@ -364,7 +364,6 @@ def xcresult_results(data) -> list[RawResult]:
 
 def read_xcresult(bundle: Path, log_path: Path, out: Path, notes: list[str] | None = None) -> list[RawResult] | None:
     """The result bundle through xcresulttool, else the xcodebuild log (06 §7.1 iOS); None = no result."""
-    from . import proc
     code, stdout, _err = _capture(["xcrun", "xcresulttool", "get", "test-results", "tests", "--path", str(bundle),
                                    "--compact"])
     if code == 0:
