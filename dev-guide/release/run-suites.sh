@@ -537,6 +537,41 @@ else
   bad "unit-stub isolation typecheck: no xcrun — this leg needs a toolchain, and a release gate does not skip it"
 fi
 
+# `verify mutate`'s switched Swift (07 §17.3) and its row marks, TYPECHECKED
+# under Swift 6 with both default isolations and RUN once (the switch reads
+# its control file; a mark is cleared when its test ends, an async test's
+# included). Required here: in the general test_tools leg a missing swiftc
+# would only skip.
+say "== verify mutate switch, Swift TYPECHECKED and RUN (swift 6, MainActor / nonisolated)"
+if command -v xcrun >/dev/null 2>&1; then
+  _x="$(mktemp -t mutate-swift).xml"
+  out=$( cd "$C/test_tools" && JSONUI_REQUIRE_DEFAULT_ISOLATION=1 python3 -m pytest -q -p no:cacheprovider \
+           tests/test_verify_mutate_schema_swift.py tests/test_verify_mutant_switch.py -k "swift" \
+           --junitxml="$_x" 2>&1 )
+  rc=$?
+  say "   $(python3 "$C/dev-guide/ci/executed-or-skipped.py" "$_x" 2>&1 | tail -1)"
+  say "   exit=$rc"
+  [ "$rc" = 0 ] || bad "verify mutate switch (Swift): exit $rc — $(printf '%s' "$out" | grep -E '^(FAILED|ERROR)' | head -3 | tr '\n' ' ')(full log: $(keep_out mutate-swift "$out"))"
+  rm -f "$_x"
+else
+  bad "verify mutate switch (Swift): no xcrun — this leg needs a toolchain, and a release gate does not skip it"
+fi
+
+# `verify mutate`'s switched Kotlin (07 §17.3) and its row marks, COMPILED
+# with -Werror against the pinned jars and RUN (the control file, the reach
+# record, the rule that clears a mark after each test). Required: a missing
+# jar FAILS.
+say "== verify mutate switch, Kotlin COMPILED and RUN (-Werror; pinned jars)"
+_x="$(mktemp -t mutate-kotlin).xml"
+out=$( cd "$C/test_tools" && JSONUI_REQUIRE_ANDROID_JARS=1 python3 -m pytest -q -p no:cacheprovider \
+         tests/test_verify_mutate_schema_kotlin.py tests/test_verify_mutant_switch.py -k "kotlin" \
+         --junitxml="$_x" 2>&1 )
+rc=$?
+say "   $(python3 "$C/dev-guide/ci/executed-or-skipped.py" "$_x" 2>&1 | tail -1)"
+say "   exit=$rc"
+[ "$rc" = 0 ] || bad "verify mutate switch (Kotlin): exit $rc — $(printf '%s' "$out" | grep -E '^(FAILED|ERROR)' | head -3 | tr '\n' ' ')(full log: $(keep_out mutate-kotlin "$out"))"
+rm -f "$_x"
+
 # The emitted Kotlin branch runtime compiled whole and RUN: a scenario's
 # `delayMs` against MockWebServer, the harness seeding state by type, and
 # settle waiting for quiet and for the ops a row expects. Its jars (okhttp, mockwebserver, coroutines-
