@@ -204,10 +204,14 @@ class WebEngine:
             raise JobFailed(None, "tool-missing", f"vitest is not installed under {Path(cfg.cwd)} — run npm ci")
         self.node, self.entry = node, (pkg.parent / rel).resolve()
         self.vitest_args = list(cfg.raw.get("vitestArgs", []))
+        stale = []
         for job in self.jobs:
             changed = self.wd.check_inputs(job.run, None, Path(self.store.repo_root))
             if changed:
-                raise JobFailed(job.screen, "inputs-changed", f"{changed[0]} changed after the run record")
+                stale.append((job.screen, changed[0]))
+        if stale:      # every pair whose inputs changed, in one failure (several may share a file)
+            raise JobFailed(stale[0][0], "inputs-changed", f"{stale[0][1]} changed after the run record",
+                            screens=tuple(s for s, _p in stale))
         web = self._web()
         for d in ("node_modules", "src", "vite-cache", "out"):
             (web / d).mkdir(parents=True, exist_ok=True)

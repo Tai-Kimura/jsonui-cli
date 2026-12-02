@@ -673,6 +673,8 @@ class _Run:
         self.err = err
         self.started = time.monotonic()
         self.report = MutateReport(dry_run=options.dry_run)
+        self._printed: set[int] = set()      # id() of the PairReports whose state line was printed
+        self._pairs: list[Pair] = []
         self.store = None
         self.mcfg = None
         self.plan = None
@@ -794,6 +796,7 @@ class _Run:
             check_preconditions(pair, self.store, self.o, self.app_dir)
         shown = [p for p in pairs if self.o.screens or p.report.state != "cached"]
         report.pairs = [p.report for p in shown]
+        self._pairs = shown
         for platform in ORDER:
             mine = [p for p in shown if p.platform == platform]
             for p in mine:
@@ -815,6 +818,7 @@ class _Run:
 
     def _print_state(self, pair: Pair) -> None:
         rep = pair.report
+        self._printed.add(id(rep))
         if rep.state == "not_applicable":
             self.line(pair, f"not applicable — {rep.text}")
         elif rep.state in ("skipped", "failed"):
@@ -936,6 +940,7 @@ class _Run:
 
     def _fail(self, pair: Pair | PairReport, code: str | None, text: str, state: str | None = None) -> None:
         rep = pair.report if isinstance(pair, Pair) else pair
+        self._printed.add(id(rep))
         rep.state = state or ("skipped" if code in ("inputs-changed", "budget") else "failed")
         rep.reason, rep.text = code, text
         if rep.state != "cached":
@@ -1515,11 +1520,15 @@ def run_mutate(app_dir: Path, options: MutateOptions, progress=None) -> MutateRe
         except Exception as e:   # a tool error: report it rather than raise (07 §2.1)
             runner.report.error = f"{type(e).__name__}: {e}"
             _say_err(f"verify mutate: {runner.report.error}")
-            for rep in runner.report.pairs:
+            for pair in runner._pairs:
+                rep = pair.report
                 if rep.state in ("ready", "planned") and not (runner.o.dry_run and rep.plan is not None):
                     # reason null: an error of the tool, not one of 2.3's codes (its text is report.error)
                     runner._fail(rep, None, runner.report.error)
                     rep.exit = EXIT_CANNOT_START
+                elif id(rep) not in runner._printed and rep.state in ("skipped", "failed", "cached",
+                                                                       "not_applicable"):
+                    runner._print_state(pair)   # a later platform's pairs: their lines and exit codes still
             runner._finish()
             runner.report.exit = EXIT_CANNOT_START
             return runner.report
