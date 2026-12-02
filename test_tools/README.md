@@ -76,6 +76,8 @@ pyenv local 3.11.0
 | `artifacts prune-legacy` | `a prune-legacy` | List (default) or delete (`--yes`) the suites left in the flat legacy Android mirror |
 | `contracts coverage` | — | Every response status the OpenAPI declares for an operation a screen reaches, bucketed by who answers it — `validate` reports it, and fails on it from the release its section names |
 | `contracts baseline` | — | Record today's coverage entries once in `contracts_coverage_baseline.json`, then only shrink the file as they close — the gate passes on what it holds |
+| `verify run` | — | Run each screen's generated branch tests and unit-contract tests natively with coverage, and write the record `<screen>.<platform>.run.json` outside the project |
+| `verify status` | — | Summarise the verify records against the current tree (runs nothing); exit 0 / 1 / 2 / 3 for agents and CI |
 
 ### validate (v)
 
@@ -744,6 +746,96 @@ measured as `unmeasured` (`{op, status?, cause}`). validate's summary names
 the screens: `Coverage: FAILED (exit 1; web: 3 not in the baseline
 (detail 2, other 1))`. A run on `--platform` or one screen
 compares only what it measured.
+
+### verify run / verify status
+
+```
+jsonui-test verify run [SCREEN ...] [--platform web|android|ios ...] [--no-coverage]
+                       [--timeout SEC] [--lock-wait SEC] [--keep-temp] [--json]
+jsonui-test verify status [SCREEN ...] [--platform web|android|ios ...] [--json]
+```
+
+Run from the app directory (the one holding `jui.config.json`). `verify run`
+runs, per screen and platform, the branch tests `generate branch-tests` wrote
+and the unit-contract tests the screen's `unitContracts` declare, with the
+platform's own test command and coverage, and writes what ran against which
+inputs to `<screen>.<platform>.run.json` (`_app.<platform>.run.json` for the
+app contracts spec's unit tests). `SCREEN` defaults to every screen that
+declares `branchContracts` or `unitContracts`, and `_app`; `--platform` to the
+config's `platforms`. Before running, the generated files must be current
+(`generate branch-tests --check`); a stale tree cannot start. `verify run`
+changes nothing in the project: it reads the sources, the specs and the
+generated files, and its temporary files go under the record base.
+
+`verify status` reads the records, the specs and the generated files and
+hashes the current tree; it runs nothing. One item is one test per platform
+(`(method, branch, also)`) or one unit case: `verified`, `ineffective` (a
+mutation went undetected), `unmeasured` (no record, a stale or unreadable
+record, a skipped test, a mutation not run or not applicable) or `broken`
+(no test in the generated file, failed, no result).
+
+**Where the records are.** `<base>/<store key>/` — `<base>` is
+`$JSONUI_TEST_VERIFY_DIR` when it is an absolute path, otherwise
+`~/.local/state/jsonui-test/verify`; the store key is 16 hex digits of the
+repository and the app directory, so every worktree of one repository shares
+it. Temporary files (`<base>/_tmp/`) and locks (`<base>/_locks/`) sit beside
+it. Nothing is written into the project.
+
+**Exit codes** (per screen and platform, composed per platform and overall
+2 > 1 > 3 > 0, as `contracts coverage`):
+
+| Code | `verify run` | `verify status` |
+|---|---|---|
+| 2 | `cannot_start`: no or wrong config, no such screen, a screen named `_app`, generated files not current, a tool missing, a lock not taken, no simulator, the record base not decided or not writable, a binding error, nothing to run for what was named | `cannot_start`: no or wrong config, no such screen, a screen named `_app`, a binding error, the record base not decided |
+| 1 | `failed`: a failed row, an expected row without a result, a unit case failed or missing, or the native command left no result (build failure, time-out, crash) | `not_verified`: a `broken` or `ineffective` item, or an unsuppressed unspecified branch |
+| 3 | `unmeasured`: a skipped test, coverage not measured (`--no-coverage` included), the responses not measured on a screen with `branchContracts`, inputs changed during the run, or a platform taken by default whose `test.verify.<platform>` is missing | `unmeasured`: an `unmeasured` item, or unspecified branches unknown (`unexecuted.measured` false) |
+| 0 | `pass` | `pass` |
+
+An interrupted run (SIGINT, SIGTERM, SIGHUP) cleans up and exits with 128 + the
+signal number (130, 143, 129); the pair that was running writes no record.
+
+**Configuration: `test.verify` in `jui.config.json`.** One object per
+platform. Paths are relative to the app directory (**app**) or to the
+platform's working directory (**cwd**). `test.verify.mutate` is reserved for
+`verify mutate`. A key not in these tables is an error (keys starting with `_`
+are notes).
+
+| Key | Type | Default | Base | Meaning |
+|---|---|---|---|---|
+| `cwd` | string | `platforms.<p>.root`, else `"."` | app | Where the native command runs (web: `package.json`, Android: `gradlew`, iOS: the project) |
+| `generatedDir` | string | web `tests/unit/generated`, Android `app/src/test/java`, iOS `Tests/Generated` | app | The generated branch tests — the value of `generate branch-tests --out-dir` |
+| `harnessDir` | string | web `tests/unit/branch-harness`, Android / iOS the `generatedDir` value | app | The harnesses — `--harness-dir` |
+| `conditionControls` | boolean | `false` | — | `true` when generated with `--condition-controls` |
+| `sourceRoots` | array of strings | web `["src"]`, Android `["<module>/src/main/java", "<module>/src/main/kotlin"]` (existing ones), iOS `["."]` | cwd | Where implementation files are looked for |
+| `timeoutSec` | integer ≥ 1 | web 600, Android 1800, iOS 3600 | — | Time one native command may take (`--timeout` overrides) |
+| `methodExtents` | object `{screen: {contract key: function}}` | `{}` | — | Android / iOS: the function a contract key that is not a function name stands for |
+| `vitestArgs` (web) | array of strings | `[]` | — | Extra vitest arguments, appended |
+| `coverageInclude` (web) | array of strings | `["src/**/*.ts", "src/**/*.tsx"]` | cwd | `--coverage.include` globs |
+| `task` (Android, required) | string | — | — | The unit-test task, e.g. `:app:testDevDebugUnitTest` |
+| `package` (Android, required) | string | — | — | The generated tests' Kotlin package — `--package` |
+| `resultsDir` (Android) | string | `<module>/build/test-results/<taskName>` | cwd | Where `TEST-*.xml` go |
+| `jacoco.exec` (Android) | string | `<module>/build/outputs/unit_test_code_coverage/<variant>UnitTest/<taskName>.exec` | cwd | JaCoCo execution data |
+| `jacoco.classDirs` (Android) | array of strings | `["<module>/build/tmp/kotlin-classes/<variant>", "<module>/build/intermediates/javac/<variant>/compile<Variant>JavaWithJavac/classes"]` | cwd | Classes JaCoCo reads |
+| `gradleArgs` (Android) | array of strings | `[]` | — | Arguments right after `./gradlew`. `verify run` uses Gradle's daemon as usual and never stops it |
+| `project` / `workspace` (iOS) | string | — | cwd | `.xcodeproj` or `.xcworkspace`, not both; neither: a Swift package |
+| `scheme` (iOS, required) | string | — | — | The scheme |
+| `testTarget` (iOS, required) | string | — | — | The unit-test bundle target (`-only-testing:` prefix) |
+| `module` (iOS, required) | string | — | — | The `@testable import` module — `--module` |
+| `destination` (iOS, required) | object | — | — | `{"udid": …}` or `{"name": …}`; `JSONUI_TEST_VERIFY_IOS_UDID` wins |
+| `xcodebuildArgs` (iOS) | array of strings | `[]` | — | Extra xcodebuild arguments, appended |
+
+The unit-contract tests are found as `generate unit-stubs --check` finds them
+(`platforms.<p>.root` + `platforms.<p>.unitTestsDir`); the mocks are
+`mock.mockDir`, the OpenAPI documents `mock.swagger`.
+
+**`generate branch-tests` reads the same values.** `--out-dir`,
+`--harness-dir`, `--package`, `--module` and `--condition-controls` now fall
+back to `test.verify.<platform>` when the flag is not given: flag, then
+`test.verify.<platform>`, then the default. A project without `test.verify`
+generates exactly what it did before. `verify run` and `verify status` take no
+such flags and read the config only, so a script that passes flags the config
+does not repeat makes `verify run` report the generated files as missing —
+move the values into `test.verify` and drop the flags.
 
 ### Generated branch tests: the act window
 
