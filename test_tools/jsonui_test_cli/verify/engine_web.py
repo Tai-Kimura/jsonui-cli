@@ -32,7 +32,8 @@ PROJECTS_TEXT = "the vitest config declares test.projects — verify mutate runs
 #: (a later describe's beforeAll) is recorded under the empty mark, not the test that ran before it.
 ROW_SETUP = ('import { afterEach, expect } from "vitest";\n'
              'afterEach(() => { try { expect.setState({ currentTestName: "" }); } catch {} });\n')
-_CONCURRENT = re.compile(r"\.concurrent\b")
+#: A test file that runs its tests concurrently itself (07 §6.2): `.concurrent` or `concurrent: true` in its code.
+_CONCURRENT = re.compile(r"\.concurrent\b|\bconcurrent\s*:\s*true\b")
 CONFIG_NAMES = [f"{stem}.config.{ext}" for stem in ("vitest", "vite") for ext in ("ts", "mts", "cts", "js", "mjs",
                                                                                    "cjs")]
 
@@ -124,7 +125,9 @@ def load_errors(doc: dict, switched: dict) -> list[CompileError]:
         first = message.strip().split("\n", 1)[0]
         found = False
         for real, rec in switched.items():
-            for m in re.finditer(re.escape(real) + r":(\d+):(\d+)", message):
+            # the real path starts the message or follows a space, "(", a quote or file:// (07 §7.6, web paths)
+            pattern = r"(?:\A|(?<=[\s('\"])|(?<=file://))" + re.escape(real) + r":(\d+):(\d+)"
+            for m in re.finditer(pattern, message):
                 out.append(CompileError(rec, int(m.group(1)), int(m.group(2)), first, real))
                 found = True
         if not found:
