@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.example.signup.branchtests.RegisterBranchesTest" tests="5" failures="1">
+  <testcase name="onSubmit branch 1" classname="com.example.signup.branchtests.RegisterBranchesTest" time="0.0124"></testcase>
+  <testcase name="onSubmit branch 3" classname="com.example.signup.branchtests.RegisterBranchesTest" time="0.008"></testcase>
+  <testcase name="onSubmit branch 4" classname="com.example.signup.branchtests.RegisterBranchesTest" time="0.031"><failure message="expected:&lt;Login&gt; but was:&lt;Register&gt;">java.lang.AssertionError: expected:&lt;Login&gt; but was:&lt;Register&gt;</failure></testcase>
+  <testcase name="onSubmit branch 5" classname="com.example.signup.branchtests.RegisterBranchesTest" time="0.0096"></testcase>
+  <testcase name="onSubmit branch 5 also 422" classname="com.example.signup.branchtests.RegisterBranchesTest" time="0.823"></testcase>
+</testsuite>

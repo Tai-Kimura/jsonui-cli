@@ -175,3 +175,76 @@ def test_web_argv(app):
     assert argv[:6] == ["node", "/v/vitest.mjs", "run", "a.test.ts", "--reporter=json", "--outputFile=/o/vitest.json"]
     assert "--coverage.include=src/**/*.ts" in argv and "--coverage.thresholds.autoUpdate=false" in argv
     assert not any(a.startswith("--coverage.") for a in runners.web_argv(cfg, "node", Path("/v"), [], out, False))
+
+
+# --- Android (Gradle XML) and iOS (xcresulttool) into the same records (06 §21.2) ---
+
+import copy  # noqa: E402
+import time  # noqa: E402
+
+from tests._verify_project import CONFIG  # noqa: E402
+
+PKG = "com.example.signup.branchtests"
+#: (title in the web report, (duration in s, failure message or None)) of 06 §21.2, in report order
+ROWS = [("onSubmit branch 1", 0.0124, None), ("onSubmit branch 3", 0.008, None),
+        ("onSubmit branch 4", 0.031, "expected:<Login> but was:<Register>"),
+        ("onSubmit branch 5", 0.0096, None), ("onSubmit branch 5 also 422", 0.823, None)]
+
+
+@pytest.fixture
+def native_app(tmp_path):
+    cfg = copy.deepcopy(CONFIG)
+    cfg["platforms"].update({"android": {"root": "android"}, "ios": {"root": "ios"}})
+    return make_project(tmp_path / "app", config=cfg, commit=False)
+
+
+def _native_records(app, platform, results):
+    from jsonui_test_cli.branch_tests import generate_branch_tests
+    from jsonui_test_cli.verify.expected import bind_screen, expected_tests
+    pkg = PKG if platform == "android" else None
+    module = "Signup" if platform == "ios" else None
+    bound = bind_screen("register", app, config_platforms=["web", "android", "ios"], package=pkg, module=module)
+    report = generate_branch_tests("register", app, check=True, config_platforms=["web", "android", "ios"])
+    notes: list[str] = []
+    return _tests(results, expected_tests(bound, platform, pkg), "register", platform, pkg, report, notes)
+
+
+def _expect(names, durations, message):
+    keys = [("onSubmit", 1, None), ("onSubmit", 3, None), ("onSubmit", 4, None), ("onSubmit", 5, None),
+            ("onSubmit", 5, "422")]
+    out = []
+    for (method, branch, also), name, ms in zip(keys, names, durations):
+        failed = branch == 4
+        out.append({"method": method, "branch": branch, "also": also, "name": name,
+                    "status": "failed" if failed else "passed", "durationMs": ms,
+                    "failure": {"message": message} if failed else None})
+    return out
+
+
+def test_the_records_of_21_2_from_gradle(native_app, tmp_path):
+    cases = "".join(
+        f'<testcase name="{name}" classname="{PKG}.RegisterBranchesTest" time="{sec}">'
+        + (f'<failure message="{msg.replace("<", "&lt;").replace(">", "&gt;")}">trace</failure>' if msg else "")
+        + "</testcase>" for name, sec, msg in ROWS)
+    (tmp_path / f"TEST-{PKG}.RegisterBranchesTest.xml").write_text(f"<testsuite>{cases}</testsuite>", encoding="utf-8")
+    read = runners.read_gradle_xml(tmp_path, [f"{PKG}.RegisterBranchesTest"], time.time() - 5)
+    tests, missing = _native_records(native_app, "android", read[f"{PKG}.RegisterBranchesTest"])
+    assert missing == []
+    assert tests == _expect([n for n, _s, _m in ROWS], [12, 8, 31, 10, 823], "expected:<Login> but was:<Register>")
+
+
+def test_the_records_of_21_2_from_the_result_bundle(native_app):
+    def case(name, sec, msg):
+        node = {"nodeType": "Test Case", "name": name, "result": "Failed" if msg else "Passed", "durationInSeconds": sec}
+        if msg:
+            node["children"] = [{"nodeType": "Failure Message", "name": msg}]
+        return node
+    names = ["test_onSubmit_branch_1()", "test_onSubmit_branch_3()", "test_onSubmit_branch_4()",
+             "test_onSubmit_branch_5()", "test_onSubmit_branch_5_also_422()"]
+    msg = "XCTAssertEqual failed: (\"Register\") is not equal to (\"Login\")"
+    durations = [0.0124, 0.008, 0.031, 0.0096, 0.81]
+    data = {"testNodes": [{"nodeType": "Test Suite", "name": "RegisterBranchesTest", "children": [
+        case(n, d, msg if i == 2 else None) for i, (n, d) in enumerate(zip(names, durations))]}]}
+    tests, missing = _native_records(native_app, "ios", runners.xcresult_results(data))
+    assert missing == []
+    assert tests == _expect(names, [12, 8, 31, 10, 810], msg)
