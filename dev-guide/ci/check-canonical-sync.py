@@ -265,6 +265,43 @@ def check_vector_bytes(canonical_root: Path) -> int:
     return identical
 
 
+#: (canonical directory, local directory): the same files, byte for byte, both ways.
+VENDORED_VECTOR_DIRS = [
+    ("specs/vectors/verify-record", "test_tools/tests/fixtures/verify-record"),
+]
+
+
+def check_vector_dirs(canonical_root: Path) -> int:
+    """Whole vendored trees: the same set of regular files on both sides, each
+    byte-identical. A file on one side only is drift in either direction —
+    a sample removed upstream would otherwise go on being tested here.
+    Returns the number of files found identical."""
+    identical = 0
+    for canonical_rel, local_rel in VENDORED_VECTOR_DIRS:
+        canonical = canonical_root / canonical_rel
+        local = HERE / local_rel
+        if not canonical.is_dir():
+            problems.append(f"{canonical_rel}: not in the canonical checkout")
+            continue
+
+        def files(root: Path) -> set[str]:
+            if not root.is_dir():
+                return set()
+            return {p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()}
+
+        on_canonical, on_local = files(canonical), files(local)
+        for rel in sorted(on_canonical | on_local):
+            if rel not in on_local:
+                problems.append(f"{rel}: only in canonical")
+            elif rel not in on_canonical:
+                problems.append(f"{rel}: only in local")
+            elif (canonical / rel).read_bytes() != (local / rel).read_bytes():
+                problems.append(f"{rel}: not byte-identical")
+            else:
+                identical += 1
+    return identical
+
+
 def main(argv: list[str]) -> int:
     if len(argv) != 2:
         print(f"usage: {argv[0]} <path to jsonui-test-runner checkout>",
@@ -278,6 +315,7 @@ def main(argv: list[str]) -> int:
     map_entries = check_permission_map(canonical_root)
     compared = check_condition_keys(canonical_root)
     vectors = check_vector_bytes(canonical_root)
+    dir_files = check_vector_dirs(canonical_root)
 
     if problems:
         for problem in problems:
@@ -288,7 +326,8 @@ def main(argv: list[str]) -> int:
           f"permission map agrees ({map_entries} entries); "
           f"condition keys agree across {len(compared)} driver(s), "
           f"{'/'.join(str(n) for n in compared)} key(s) read; "
-          f"{vectors}/{len(VENDORED_VECTORS)} vector(s) byte-identical")
+          f"{vectors}/{len(VENDORED_VECTORS)} vector(s) byte-identical; "
+          f"{dir_files} file(s) of {len(VENDORED_VECTOR_DIRS)} vector dir(s) byte-identical")
     return 0
 
 

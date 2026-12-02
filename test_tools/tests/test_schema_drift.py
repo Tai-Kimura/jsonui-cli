@@ -455,3 +455,143 @@ def test_results_suite_keys_match():
 def test_results_run_pattern_matches():
     schema = _load("results")
     assert schema["properties"]["run"]["pattern"] == rp.RUN_ID.pattern
+
+
+# --- verify-record.schema.json <-> verify/record.py (01 §14.1 T12) -----------
+
+#: Where the schema holds an enum -> the record.py constant that mirrors it.
+VERIFY_ENUMS = {
+    "platform": "PLATFORMS",
+    "inputFile.role": "ROLES",
+    "test.status": "TEST_STATUSES",
+    "unitResult.status": "UNIT_STATUSES",
+    "owner.kind": "OWNER_KINDS",
+    "scopeMocked.method": "HTTP_METHODS",
+    "suppressed.rule": "SUPPRESS_RULES",
+    "unexecutedBranch.kind": "BRANCH_KINDS",
+    "unexecutedBranch.precision": "PRECISIONS",
+    "unexecutedBranch.tags[]": "TAGS",
+    "responseStatus.state": "RESPONSE_STATES",
+    "responseStatus.by": "EXCLUSION_BY",
+    "responseOp.method": "HTTP_METHODS",
+    "mutant.operator": "OPERATORS",
+    "mutant.status": "MUTANT_STATUSES",
+    "mutationRow.detected": "ROW_DETECTED",
+    "mutationUnit.detected": "UNIT_DETECTED",
+}
+LIMIT_WORDS = ("minimum", "maxLength", "minLength", "minItems", "maxItems")
+
+
+def _verify_schema():
+    def no_duplicates(pairs):
+        keys = [k for k, _ in pairs]
+        assert len(keys) == len(set(keys)), f"a key written twice: {keys}"
+        return dict(pairs)
+    return json.loads((FIXTURES / "verify-record.schema.json").read_text("utf-8"),
+                      object_pairs_hook=no_duplicates)
+
+
+def _verify_places(defs):
+    """(place, node) for every $defs entry and each of its direct properties
+    (and an array property's items as "<place>[]"); if / then / else stay out."""
+    for name, node in defs.items():
+        yield name, node
+        for key, prop in (node.get("properties") or {}).items():
+            yield f"{name}.{key}", prop
+            if isinstance(prop.get("items"), dict):
+                yield f"{name}.{key}[]", prop["items"]
+
+
+def _verify_conditions(defs):
+    found = []
+    for name, node in defs.items():
+        for cond in ([node] if "if" in node else []) + node.get("allOf", []):
+            (key,) = cond["if"]["required"]
+            assert list(cond["if"]["properties"]) == [key]
+            found.append((name, key, cond["if"]["properties"][key]["const"],
+                          cond.get("then"), cond.get("else")))
+    return found
+
+
+def test_t12_verify_record_schema_matches_the_constants():
+    from jsonui_test_cli.verify import record as vr
+
+    schema = _verify_schema()
+    defs = schema["$defs"]
+    assert [d["$ref"] for d in schema["oneOf"]] == ["#/$defs/runRecord", "#/$defs/mutationRecord"]
+
+    objects = {n: d for n, d in defs.items() if d.get("type") == "object"}
+    assert set(objects) == set(vr.KEYS)
+    for name, node in objects.items():
+        assert node["required"] == vr.KEYS[name], name
+        assert list(node["properties"]) == vr.KEYS[name] + vr.OPTIONAL_KEYS.get(name, []), name
+        assert node["additionalProperties"] is False, name
+    assert set(vr.OPTIONAL_KEYS) <= set(objects)
+
+    kinds = tuple(defs[n]["properties"]["kind"]["const"] for n in ("runRecord", "mutationRecord"))
+    assert kinds == vr.KINDS
+    for n in ("runRecord", "mutationRecord"):
+        assert defs[n]["properties"]["format"]["const"] == vr.FORMAT
+        assert defs[n]["properties"]["version"]["const"] == vr.VERSION
+
+    places = list(_verify_places(defs))
+    enums = {p: tuple(n["enum"]) for p, n in places if "enum" in n}
+    assert set(enums) == set(VERIFY_ENUMS)
+    for place, values in enums.items():
+        assert values == getattr(vr, VERIFY_ENUMS[place]), place
+
+    patterns = {p: n["pattern"] for p, n in places if "pattern" in n}
+    assert patterns == vr.PATTERNS
+
+    limits = {p: {w: n[w] for w in LIMIT_WORDS if w in n} for p, n in places}
+    assert {p: v for p, v in limits.items() if v} == vr.LIMITS
+
+    def nullable(node):
+        t = node.get("type")
+        return ((isinstance(t, list) and "null" in t)
+                or any(alt.get("type") == "null" for alt in node.get("oneOf", [])))
+    assert {p for p, n in places if nullable(n)} == vr.NULLABLE
+
+    assert _verify_conditions(defs) == list(vr.CONDITIONS)
+
+
+def test_verify_record_types_match_the_schema():
+    """What else the checker reads per key: the type, the $ref, the array items."""
+    from jsonui_test_cli.verify import record as vr
+
+    defs = _verify_schema()["$defs"]
+
+    def describe(node):
+        if "$ref" in node:
+            return ("ref", node["$ref"].rsplit("/", 1)[1])
+        if "const" in node:
+            return ("const", node["const"])
+        if "oneOf" in node:
+            alts = node["oneOf"]
+            if len(alts) == 2 and alts[0] == {"type": "null"}:
+                return ("nullor", alts[1]["$ref"].rsplit("/", 1)[1])
+            return ("killedBy",)
+        if "enum" in node:
+            return ("enum", tuple(node["enum"]))
+        t = node["type"]
+        t = [x for x in t if x != "null"][0] if isinstance(t, list) else t
+        if t == "array":
+            return ("array", describe(node["items"]))
+        return {"string": ("str",), "integer": ("int",), "boolean": ("bool",)}[t]
+
+    def ours(desc):
+        if desc[0] == "enum":
+            return ("enum", desc[1])
+        if desc[0] == "array":
+            return ("array", ours(desc[1]))
+        return desc
+
+    for name, node in defs.items():
+        spec = vr.TYPES[name]
+        if node.get("type") == "object":
+            assert set(spec) == set(node["properties"]), name
+            for key, prop in node["properties"].items():
+                assert ours(spec[key]) == describe(prop), f"{name}.{key}"
+        else:
+            assert ours(spec) == describe(node), name
+    assert set(vr.TYPES) == set(defs)

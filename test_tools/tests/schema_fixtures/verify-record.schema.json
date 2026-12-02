@@ -1,0 +1,490 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://jsonui.dev/schemas/verify-record.schema.json",
+  "title": "JsonUI Verify Record",
+  "description": "One record of `jsonui-test verify` for one screen on one platform. kind \"run\" is written by `verify run`, kind \"mutation\" by `verify mutate`. Stored outside the project as <base>/<store key>/<screen>.<platform>.<kind>.json; only the newest record of each name is kept. A writer emits exactly the keys defined here. A reader ignores keys it does not know, accepts unknown values of the enums marked OPEN, and reads a null armsTotal or armsUnexecuted of an extent as not measured; every other enum is closed. A key is removed, renamed or given another meaning, a required key is added, or a closed enum gains a value only with a new `version`.",
+  "oneOf": [
+    { "$ref": "#/$defs/runRecord" },
+    { "$ref": "#/$defs/mutationRecord" }
+  ],
+  "$defs": {
+    "runRecord": {
+      "type": "object",
+      "required": ["format", "version", "kind", "screen", "platform", "tool", "run", "inputs", "tests", "expected", "unit", "scope", "extents", "unexecuted", "responses"],
+      "additionalProperties": false,
+      "properties": {
+        "format": { "const": "jsonui-verify-record" },
+        "version": { "const": 1 },
+        "kind": { "const": "run" },
+        "screen": { "$ref": "#/$defs/screen" },
+        "platform": { "$ref": "#/$defs/platform" },
+        "tool": { "$ref": "#/$defs/tool" },
+        "run": { "$ref": "#/$defs/run" },
+        "inputs": { "$ref": "#/$defs/inputs" },
+        "tests": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/test" },
+          "description": "One entry per branch test the runner reported for this screen's generated test file (condition controls excluded). Keys (method, branch, also) are unique."
+        },
+        "expected": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/rowKey" },
+          "description": "Every test the generator produces for this screen on this platform, in generator order. A key that is here and not in `tests` has no test result. Keys are unique."
+        },
+        "unit": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/unitResult" },
+          "description": "One entry per unitContracts case that applies to this platform. Keys (target, case) are unique."
+        },
+        "scope": { "$ref": "#/$defs/scope" },
+        "extents": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/extent" },
+          "description": "Source ranges of ViewModel methods and of other classes, with the number of branch arms in each. Empty when unexecuted.measured is false."
+        },
+        "unexecuted": { "$ref": "#/$defs/unexecuted" },
+        "responses": { "$ref": "#/$defs/responses" }
+      }
+    },
+    "mutationRecord": {
+      "type": "object",
+      "required": ["format", "version", "kind", "screen", "platform", "tool", "run", "inputs", "complete", "mutants", "rows", "unit"],
+      "additionalProperties": false,
+      "properties": {
+        "format": { "const": "jsonui-verify-record" },
+        "version": { "const": 1 },
+        "kind": { "const": "mutation" },
+        "screen": { "$ref": "#/$defs/screen" },
+        "platform": { "$ref": "#/$defs/platform" },
+        "tool": { "$ref": "#/$defs/tool" },
+        "run": { "$ref": "#/$defs/run" },
+        "inputs": { "$ref": "#/$defs/inputs" },
+        "complete": {
+          "type": "boolean",
+          "description": "true only when no mutant is undecided, no eligible test has untried candidates, no site was dropped at the 1,500-mutant cap of the screen and platform, and the run was neither --rows-only nor narrowed by --method/--target (unless every other unit was carried over complete). A failed closing baseline does not by itself make it false. Rows not finished are `unknown`."
+        },
+        "mutants": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/mutant" },
+          "description": "Every mutant that was generated and given a status. `id` is unique."
+        },
+        "rows": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/mutationRow" },
+          "description": "One entry per key of the run record's `expected`, the same set (a row this platform leaves out is not listed). Keys are unique."
+        },
+        "unit": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/mutationUnit" },
+          "description": "One entry per entry of the run record's `unit`. Keys are unique."
+        }
+      }
+    },
+    "screen": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[^./\\u0000\\n][^/\\u0000\\n]*$",
+      "description": "The screen id (the spec's basename without .spec.json; the parent's for a split screen), or \"_app\" for the app contracts spec. Equals the <screen> part of the file name."
+    },
+    "platform": {
+      "type": "string",
+      "enum": ["ios", "android", "web"],
+      "description": "Equals the <platform> part of the file name."
+    },
+    "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "sha1": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+    "repoPath": {
+      "type": "string",
+      "pattern": "^(\\.\\./)*(?!\\.\\.?(/|$))[^/\\u0000\\n]+(/(?!\\.\\.?(/|$))[^/\\u0000\\n]+)*$",
+      "description": "A file path relative to the root of the git work tree that contains the app, `/`-separated. `..` segments appear only at the front (a file outside that root)."
+    },
+    "methodName": {
+      "type": "string",
+      "minLength": 1,
+      "description": "A key of branchContracts.methods."
+    },
+    "branchNumber": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "1-based position in the method's `branches` array; note-only entries are counted."
+    },
+    "alsoStatus": {
+      "type": ["string", "null"],
+      "pattern": "^[1-5][0-9]{2}$",
+      "description": "null for the row's own test; the status for an alsoStatuses copy."
+    },
+    "rowKey": {
+      "type": "object",
+      "required": ["method", "branch", "also"],
+      "additionalProperties": false,
+      "properties": {
+        "method": { "$ref": "#/$defs/methodName" },
+        "branch": { "$ref": "#/$defs/branchNumber" },
+        "also": { "$ref": "#/$defs/alsoStatus" }
+      }
+    },
+    "unitKey": {
+      "type": "object",
+      "required": ["target", "case"],
+      "additionalProperties": false,
+      "properties": {
+        "target": { "type": "string", "minLength": 1, "description": "unitContracts[].target." },
+        "case": { "type": "string", "minLength": 1, "description": "unitContracts[].cases[].name." }
+      }
+    },
+    "tool": {
+      "type": "object",
+      "required": ["name", "version"],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "const": "jsonui-test" },
+        "version": { "type": "string", "minLength": 1, "description": "The toolchain version that wrote the record." }
+      }
+    },
+    "run": {
+      "type": "object",
+      "required": ["at", "durationMs", "command", "exit"],
+      "additionalProperties": false,
+      "properties": {
+        "at": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
+          "description": "UTC, to the second. kind run: when the native test command was started. kind mutation: when the first baseline run of this screen and platform was started."
+        },
+        "durationMs": { "type": "integer", "minimum": 0, "description": "Elapsed real time in milliseconds. kind run: from `at` until the native commands for this record ended, builds included. kind mutation: from `at` until the last run for this screen and platform ended." },
+        "command": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string" },
+          "description": "kind run: argv of the native test command. kind mutation: the `jsonui-test verify mutate` command for this screen and platform, as argv."
+        },
+        "exit": { "type": "integer", "description": "kind run: exit code of the native test command; 124 when it timed out, 128 + N when signal N ended it. kind mutation: exit code of `verify mutate` for this screen and platform." }
+      }
+    },
+    "inputs": {
+      "type": "object",
+      "required": ["hash", "files"],
+      "additionalProperties": false,
+      "properties": {
+        "hash": {
+          "$ref": "#/$defs/sha256",
+          "description": "sha256 over `files` sorted by the UTF-8 bytes of `path`: for each file, path + 0x00 + sha256 + 0x0A."
+        },
+        "files": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/inputFile" },
+          "description": "Every file the result depends on. `path` is unique."
+        }
+      }
+    },
+    "inputFile": {
+      "type": "object",
+      "required": ["path", "role", "sha256"],
+      "additionalProperties": false,
+      "properties": {
+        "path": { "$ref": "#/$defs/repoPath" },
+        "role": {
+          "type": "string",
+          "enum": ["spec", "generated-test", "runtime", "harness", "unit-test", "mock", "implementation"],
+          "description": "OPEN. What the file is to the run; not part of the hash."
+        },
+        "sha256": { "$ref": "#/$defs/sha256", "description": "sha256 of the file's bytes on disk." }
+      }
+    },
+    "failure": {
+      "type": "object",
+      "required": ["message"],
+      "additionalProperties": false,
+      "properties": {
+        "message": { "type": "string", "maxLength": 2000, "description": "The runner's first failure message, trimmed and cut at 2000 code points." }
+      }
+    },
+    "test": {
+      "type": "object",
+      "required": ["method", "branch", "also", "name", "status", "durationMs", "failure"],
+      "additionalProperties": false,
+      "properties": {
+        "method": { "$ref": "#/$defs/methodName" },
+        "branch": { "$ref": "#/$defs/branchNumber" },
+        "also": { "$ref": "#/$defs/alsoStatus" },
+        "name": { "type": "string", "minLength": 1, "description": "The name the runner reported." },
+        "status": { "type": "string", "enum": ["passed", "failed", "skipped"] },
+        "durationMs": { "type": ["integer", "null"], "minimum": 0, "description": "null when the runner reported none." },
+        "failure": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/failure" }] }
+      },
+      "if": { "required": ["status"], "properties": { "status": { "const": "failed" } } },
+      "then": { "properties": { "failure": { "$ref": "#/$defs/failure" } } },
+      "else": { "properties": { "failure": { "type": "null" } } }
+    },
+    "unitResult": {
+      "type": "object",
+      "required": ["target", "case", "name", "status", "durationMs", "failure"],
+      "additionalProperties": false,
+      "properties": {
+        "target": { "type": "string", "minLength": 1 },
+        "case": { "type": "string", "minLength": 1 },
+        "name": { "type": ["string", "null"], "description": "The name the runner reported; null when status is missing." },
+        "status": {
+          "type": "string",
+          "enum": ["passed", "failed", "skipped", "missing"],
+          "description": "missing: the case is declared for this platform and the runner reported no test for it."
+        },
+        "durationMs": { "type": ["integer", "null"], "minimum": 0 },
+        "failure": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/failure" }] }
+      },
+      "allOf": [
+        {
+          "if": { "required": ["status"], "properties": { "status": { "const": "failed" } } },
+          "then": { "properties": { "failure": { "$ref": "#/$defs/failure" } } },
+          "else": { "properties": { "failure": { "type": "null" } } }
+        },
+        {
+          "if": { "required": ["status"], "properties": { "status": { "const": "missing" } } },
+          "then": { "properties": { "name": { "type": "null" }, "durationMs": { "type": "null" } } },
+          "else": { "properties": { "name": { "type": "string", "minLength": 1 } } }
+        }
+      ]
+    },
+    "owner": {
+      "type": "object",
+      "required": ["kind", "name"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": { "type": "string", "enum": ["method", "helper"], "description": "method: a ViewModel method. helper: any other class, as a whole." },
+        "name": { "type": "string", "minLength": 1, "description": "The method name, or the class name." }
+      }
+    },
+    "scope": {
+      "type": "object",
+      "required": ["measured", "real", "mocked"],
+      "additionalProperties": false,
+      "properties": {
+        "measured": { "type": "boolean", "description": "true when `real` comes from this run's coverage; false when it is the fallback list." },
+        "real": { "type": "array", "items": { "$ref": "#/$defs/scopeReal" } },
+        "mocked": { "type": "array", "items": { "$ref": "#/$defs/scopeMocked" } }
+      },
+      "if": { "required": ["measured"], "properties": { "measured": { "const": false } } },
+      "then": { "properties": { "real": { "items": { "properties": { "executedLines": { "type": "null" } } } } } },
+      "else": { "properties": { "real": { "items": { "properties": { "executedLines": { "type": "integer" } } } } } }
+    },
+    "scopeReal": {
+      "type": "object",
+      "required": ["path", "executedLines"],
+      "additionalProperties": false,
+      "properties": {
+        "path": { "$ref": "#/$defs/repoPath" },
+        "executedLines": { "type": ["integer", "null"], "minimum": 0, "description": "Lines of the file the run executed; null when not measured." }
+      }
+    },
+    "scopeMocked": {
+      "type": "object",
+      "required": ["op", "method", "path", "scenarios"],
+      "additionalProperties": false,
+      "properties": {
+        "op": { "type": "string", "minLength": 1, "description": "The operation as rows name it after `api.`." },
+        "method": { "type": "string", "enum": ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"], "description": "OPEN." },
+        "path": { "type": "string", "pattern": "^/", "description": "The endpoint path as the spec writes it." },
+        "scenarios": { "type": "array", "items": { "type": "string" }, "description": "Scenario names the generated test can serve, in mock order." }
+      }
+    },
+    "extent": {
+      "type": "object",
+      "required": ["path", "owner", "startLine", "endLine", "contracted", "armsTotal", "armsUnexecuted"],
+      "additionalProperties": false,
+      "properties": {
+        "path": { "$ref": "#/$defs/repoPath" },
+        "owner": { "$ref": "#/$defs/owner" },
+        "startLine": { "type": "integer", "minimum": 1 },
+        "endLine": { "type": "integer", "minimum": 1, "description": "Inclusive." },
+        "contracted": { "type": "boolean", "description": "method: the name is a key of branchContracts.methods. helper: the name is a unitContracts target." },
+        "armsTotal": { "type": "integer", "minimum": 0, "description": "Arms measured in the range, suppressed ones excluded. A reader also accepts null (not measured)." },
+        "armsUnexecuted": { "type": "integer", "minimum": 0, "description": "Of those, the arms no test executed; equals the number of unsuppressed `unexecuted.branches` of this path and owner. A reader also accepts null (not measured)." }
+      }
+    },
+    "position": {
+      "type": "object",
+      "required": ["line", "column"],
+      "additionalProperties": false,
+      "properties": {
+        "line": { "type": "integer", "minimum": 1 },
+        "column": { "type": ["integer", "null"], "minimum": 1, "description": "1-based, in UTF-16 code units from the start of the line; null for line precision." }
+      }
+    },
+    "suppressed": {
+      "type": "object",
+      "required": ["rule", "reason"],
+      "additionalProperties": false,
+      "properties": {
+        "rule": { "type": "string", "enum": ["generated", "compiler", "logging", "unreachable", "marker"], "description": "OPEN." },
+        "reason": { "type": "string", "minLength": 1 }
+      }
+    },
+    "unexecutedBranch": {
+      "type": "object",
+      "required": ["id", "path", "start", "end", "kind", "precision", "excerpt", "owner", "tags", "suppressed"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/sha1", "description": "Opaque to readers. Unique in the record." },
+        "path": { "$ref": "#/$defs/repoPath" },
+        "start": { "$ref": "#/$defs/position" },
+        "end": { "$ref": "#/$defs/position", "description": "Exclusive (the first position after the arm). For line precision: the same line as `start`." },
+        "kind": {
+          "type": "string",
+          "enum": ["if-then", "if-else", "if-implicit-else", "switch-case", "switch-default", "guard-else", "catch", "ternary-then", "ternary-else", "logical-rhs", "closure", "line-partial"],
+          "description": "OPEN."
+        },
+        "precision": { "type": "string", "enum": ["arm", "line"] },
+        "excerpt": { "type": "string", "maxLength": 200, "description": "The source line at start.line, trimmed, cut at 200 code points." },
+        "owner": { "$ref": "#/$defs/owner" },
+        "tags": { "type": "array", "items": { "type": "string", "enum": ["early-exit", "defensive", "logging", "marker-without-reason"] }, "uniqueItems": true, "description": "OPEN. Marks that do not suppress the arm, in this order; [] when none applies." },
+        "suppressed": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/suppressed" }], "description": "null: counts as a branch the spec does not have. Otherwise: noise, kept with its reason." }
+      },
+      "if": { "required": ["precision"], "properties": { "precision": { "const": "line" } } },
+      "then": {
+        "properties": {
+          "kind": { "const": "line-partial" },
+          "start": { "properties": { "column": { "type": "null" } } },
+          "end": { "properties": { "column": { "type": "null" } } }
+        }
+      },
+      "else": {
+        "properties": {
+          "start": { "properties": { "column": { "type": "integer" } } },
+          "end": { "properties": { "column": { "type": "integer" } } }
+        }
+      }
+    },
+    "unexecuted": {
+      "type": "object",
+      "required": ["measured", "reason", "branches"],
+      "additionalProperties": false,
+      "properties": {
+        "measured": { "type": "boolean" },
+        "reason": { "type": ["string", "null"], "description": "Why nothing was measured (English, one line); null when measured." },
+        "branches": { "type": "array", "items": { "$ref": "#/$defs/unexecutedBranch" } }
+      },
+      "if": { "required": ["measured"], "properties": { "measured": { "const": false } } },
+      "then": { "properties": { "reason": { "type": "string", "minLength": 1 }, "branches": { "maxItems": 0 } } },
+      "else": { "properties": { "reason": { "type": "null" } } }
+    },
+    "responseStatus": {
+      "type": "object",
+      "required": ["status", "state", "by", "reason", "branch"],
+      "additionalProperties": false,
+      "properties": {
+        "status": { "type": "string", "pattern": "^[1-5]([0-9]{2}|XX)$", "description": "A response key of the operation in the OpenAPI document: a number or a range. `default` is not listed." },
+        "state": { "type": "string", "enum": ["covered", "excluded", "uncovered", "unmeasured", "not-evaluated"] },
+        "by": { "enum": ["unit", "unreachable", "unexpressible", null], "description": "excludedOutcomes `by`; null otherwise (an operation in unreachedOps is excluded with by null)." },
+        "reason": { "type": ["string", "null"], "description": "excluded: the reason the spec gives. uncovered: partial, default-only or unattributed. unmeasured: no scenario. not-evaluated: why the row could not be bound. covered: null." },
+        "branch": { "type": ["integer", "null"], "minimum": 1, "description": "The lowest-numbered row of viewModelMethod that covers the status; null unless covered." }
+      },
+      "allOf": [
+        {
+          "if": { "required": ["state"], "properties": { "state": { "const": "covered" } } },
+          "then": { "properties": { "branch": { "type": "integer" } } },
+          "else": { "properties": { "branch": { "type": "null" } } }
+        },
+        {
+          "if": { "required": ["state"], "properties": { "state": { "const": "excluded" } } },
+          "else": { "properties": { "by": { "type": "null" } } }
+        }
+      ]
+    },
+    "responseOp": {
+      "type": "object",
+      "required": ["op", "method", "path", "viewModelMethod", "statuses"],
+      "additionalProperties": false,
+      "properties": {
+        "op": { "type": "string", "minLength": 1 },
+        "method": { "type": "string", "enum": ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"], "description": "OPEN." },
+        "path": { "type": "string", "pattern": "^/" },
+        "viewModelMethod": { "type": ["string", "null"], "description": "The contracted method that reaches the operation; null when none does." },
+        "statuses": { "type": "array", "items": { "$ref": "#/$defs/responseStatus" }, "description": "Sorted by the UTF-8 bytes of `status`; `status` is unique. [] when the operation could not be measured at all (no mock, not in the OpenAPI documents, or an unbound endpoint)." }
+      }
+    },
+    "openapiFile": {
+      "type": "object",
+      "required": ["path", "sha256"],
+      "additionalProperties": false,
+      "properties": {
+        "path": { "$ref": "#/$defs/repoPath" },
+        "sha256": { "$ref": "#/$defs/sha256", "description": "sha256 of the file's bytes on disk." }
+      }
+    },
+    "responses": {
+      "type": "object",
+      "required": ["measured", "openapi", "ops"],
+      "additionalProperties": false,
+      "properties": {
+        "measured": { "type": "boolean", "description": "false when contracts coverage did not evaluate this screen (it could not start, the screen has no branchContracts, or the record is _app)." },
+        "openapi": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/openapiFile" },
+          "description": "The OpenAPI documents of the mock.swagger setting the result was computed from, sorted by the UTF-8 bytes of `path`; `path` is unique. Not part of `inputs`: a reader compares these alone to decide whether the API response squares are current. [] when measured is false."
+        },
+        "ops": { "type": "array", "items": { "$ref": "#/$defs/responseOp" } }
+      },
+      "if": { "required": ["measured"], "properties": { "measured": { "const": false } } },
+      "then": { "properties": { "openapi": { "maxItems": 0 }, "ops": { "maxItems": 0 } } }
+    },
+    "killedBy": {
+      "oneOf": [{ "$ref": "#/$defs/rowKey" }, { "$ref": "#/$defs/unitKey" }],
+      "description": "A branch test (method, branch, also) or a unit test (target, case) that failed under the mutant."
+    },
+    "mutant": {
+      "type": "object",
+      "required": ["id", "path", "line", "column", "endLine", "endColumn", "owner", "operator", "before", "after", "status", "killedBy"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/sha1", "description": "Opaque to readers. Does not depend on line numbers." },
+        "path": { "$ref": "#/$defs/repoPath" },
+        "line": { "type": "integer", "minimum": 1 },
+        "column": { "type": "integer", "minimum": 1, "description": "1-based, UTF-16 code units." },
+        "endLine": { "type": "integer", "minimum": 1 },
+        "endColumn": { "type": "integer", "minimum": 1, "description": "Exclusive." },
+        "owner": { "$ref": "#/$defs/owner" },
+        "operator": {
+          "type": "string",
+          "enum": ["guard_off", "cond_negate", "rel_swap", "logic_swap", "literal", "field_drop", "call_drop"],
+          "description": "OPEN."
+        },
+        "before": { "type": "string", "maxLength": 200, "description": "The source text of the range, cut at 200 code points." },
+        "after": { "type": "string", "maxLength": 200, "description": "What replaced it; empty when the range was removed." },
+        "status": { "type": "string", "enum": ["killed", "survived", "no_coverage", "build_error", "timeout", "skipped_equivalent"] },
+        "killedBy": { "type": "array", "items": { "$ref": "#/$defs/killedBy" }, "description": "Empty unless status is killed." }
+      }
+    },
+    "mutationRow": {
+      "type": "object",
+      "required": ["method", "branch", "also", "detected", "killer", "mutantsTried"],
+      "additionalProperties": false,
+      "properties": {
+        "method": { "$ref": "#/$defs/methodName" },
+        "branch": { "$ref": "#/$defs/branchNumber" },
+        "also": { "$ref": "#/$defs/alsoStatus" },
+        "detected": { "type": "string", "enum": ["yes", "no", "unknown", "not_applicable"], "description": "not_applicable: no mutation applies to the code of this row." },
+        "killer": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/sha1" }], "description": "The id of a mutant in `mutants` whose killedBy holds this key; null unless detected is yes." },
+        "mutantsTried": { "type": "integer", "minimum": 0, "description": "Mutants under which this test ran and passed or failed; mutants that did not compile, were skipped, or gave no result (timeout or crash) are not counted." }
+      },
+      "if": { "required": ["detected"], "properties": { "detected": { "const": "yes" } } },
+      "then": { "properties": { "killer": { "$ref": "#/$defs/sha1" } } },
+      "else": { "properties": { "killer": { "type": "null" } } }
+    },
+    "mutationUnit": {
+      "type": "object",
+      "required": ["target", "case", "detected", "killer", "mutantsTried"],
+      "additionalProperties": false,
+      "properties": {
+        "target": { "type": "string", "minLength": 1 },
+        "case": { "type": "string", "minLength": 1 },
+        "detected": { "type": "string", "enum": ["yes", "no", "unknown", "not_applicable"] },
+        "killer": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/sha1" }] },
+        "mutantsTried": { "type": "integer", "minimum": 0 }
+      },
+      "if": { "required": ["detected"], "properties": { "detected": { "const": "yes" } } },
+      "then": { "properties": { "killer": { "$ref": "#/$defs/sha1" } } },
+      "else": { "properties": { "killer": { "type": "null" } } }
+    }
+  }
+}
