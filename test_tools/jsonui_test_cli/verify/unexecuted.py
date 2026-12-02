@@ -43,6 +43,9 @@ class Arm:
     count: int                 # 0 = not executed
     origin: str                # where it came from; the suppression rules read it
     contain_end: int | None = None   # end used only by the "contains" test of §12.5 step 5
+    #: Arms of one branch (one web branchMap entry) share a group: separate paths of
+    #: one branch, they never contain each other (§12.5 step 5). None: no group.
+    group: str | None = None
 
 
 # --- the per-platform readers (filled in by the platform work) ---
@@ -96,50 +99,62 @@ def web_arms(path: str, source: str, value: dict) -> list[Arm]:
         bm = branch_map[bid]
         if not isinstance(bm, dict):
             continue
-        kind, locs = bm.get("type"), bm.get("locations") or []
-        if kind == "if" and locs:
-            then = _web_range(source, locs[0])
-            if then is None:
-                continue
-            contain_end = None
-            has_else = len(locs) > 1 and _has_line(locs[1])
-            else_range = _web_range(source, locs[1]) if has_else else None
-            if else_range is not None:
-                k = else_range[0] - 1
-                while k >= 0 and code[k].isspace():
-                    k -= 1
-                if k >= 3 and code[k - 3:k + 1] == "else" and (k < 4 or not (code[k - 4].isalnum()
-                                                                              or code[k - 4] == "_")):
-                    contain_end = k - 3
-            out.append(Arm(path, then[0], then[1], "if-then", "arm", count(bid, 0), "if", contain_end))
-            if else_range is not None:
-                if else_range not in then_ranges:
-                    out.append(Arm(path, else_range[0], else_range[1], "if-else", "arm", count(bid, 1), "if"))
-            else:
-                head = _web_range(source, bm.get("loc")) or then
-                line_end = to_index(source, source.count("\n", 0, head[0]) + 1, 10 ** 9, "utf16-0")
-                out.append(Arm(path, head[0], line_end, "if-implicit-else", "arm", count(bid, 1), "if"))
-        elif kind == "cond-expr":
-            for i, arm_kind in ((0, "ternary-then"), (1, "ternary-else")):
-                r = _web_range(source, locs[i]) if i < len(locs) else None
-                if r is not None:
-                    out.append(Arm(path, r[0], r[1], arm_kind, "arm", count(bid, i), "cond-expr"))
-        elif kind == "binary-expr":
-            for i in range(1, len(locs)):
-                r = _web_range(source, locs[i])
-                if r is not None:
-                    out.append(Arm(path, r[0], r[1], "logical-rhs", "arm", count(bid, i), "binary-expr"))
-        elif kind == "switch":
-            for i, loc in enumerate(locs):
-                r = _web_range(source, loc)
-                if r is not None:
-                    arm_kind = "switch-default" if re.match(r"default\b", code[r[0]:]) else "switch-case"
-                    out.append(Arm(path, r[0], r[1], arm_kind, "arm", count(bid, i), "switch"))
-        elif kind == "default-arg" and locs:
-            r = _web_range(source, locs[0])
-            if r is not None:
-                out.append(Arm(path, r[0], r[1], "logical-rhs", "arm", count(bid, 0), "default-arg"))
+        first = len(out)
+        _web_branch(bm, bid, path, source, code, count, then_ranges, out)
+        for arm in out[first:]:
+            arm.group = f"branchMap:{bid}"
+    _web_catch_and_closures(path, source, code, value, out)
+    return out
 
+
+def _web_branch(bm, bid, path, source, code, count, then_ranges, out) -> None:
+    """The arms of one branchMap entry (06 §12.2 step 1)."""
+    kind, locs = bm.get("type"), bm.get("locations") or []
+    if kind == "if" and locs:
+        then = _web_range(source, locs[0])
+        if then is None:
+            return
+        contain_end = None
+        has_else = len(locs) > 1 and _has_line(locs[1])
+        else_range = _web_range(source, locs[1]) if has_else else None
+        if else_range is not None:
+            k = else_range[0] - 1
+            while k >= 0 and code[k].isspace():
+                k -= 1
+            if k >= 3 and code[k - 3:k + 1] == "else" and (k < 4 or not (code[k - 4].isalnum()
+                                                                          or code[k - 4] == "_")):
+                contain_end = k - 3
+        out.append(Arm(path, then[0], then[1], "if-then", "arm", count(bid, 0), "if", contain_end))
+        if else_range is not None:
+            if else_range not in then_ranges:
+                out.append(Arm(path, else_range[0], else_range[1], "if-else", "arm", count(bid, 1), "if"))
+        else:
+            head = _web_range(source, bm.get("loc")) or then
+            line_end = to_index(source, source.count("\n", 0, head[0]) + 1, 10 ** 9, "utf16-0")
+            out.append(Arm(path, head[0], line_end, "if-implicit-else", "arm", count(bid, 1), "if"))
+    elif kind == "cond-expr":
+        for i, arm_kind in ((0, "ternary-then"), (1, "ternary-else")):
+            r = _web_range(source, locs[i]) if i < len(locs) else None
+            if r is not None:
+                out.append(Arm(path, r[0], r[1], arm_kind, "arm", count(bid, i), "cond-expr"))
+    elif kind == "binary-expr":
+        for i in range(1, len(locs)):
+            r = _web_range(source, locs[i])
+            if r is not None:
+                out.append(Arm(path, r[0], r[1], "logical-rhs", "arm", count(bid, i), "binary-expr"))
+    elif kind == "switch":
+        for i, loc in enumerate(locs):
+            r = _web_range(source, loc)
+            if r is not None:
+                arm_kind = "switch-default" if re.match(r"default\b", code[r[0]:]) else "switch-case"
+                out.append(Arm(path, r[0], r[1], arm_kind, "arm", count(bid, i), "switch"))
+    elif kind == "default-arg" and locs:
+        r = _web_range(source, locs[0])
+        if r is not None:
+            out.append(Arm(path, r[0], r[1], "logical-rhs", "arm", count(bid, 0), "default-arg"))
+
+
+def _web_catch_and_closures(path, source, code, value, out) -> None:
     statements = value.get("statementMap") or {}
     s_counts = value.get("s") or {}
     starts = []
@@ -162,7 +177,6 @@ def web_arms(path: str, source: str, value: dict) -> list[Arm]:
             if r is not None:
                 c = fn_counts.get(fid)
                 out.append(Arm(path, r[0], r[1], "closure", "arm", c if isinstance(c, int) else 0, "fn"))
-    return out
 
 
 def android_arms(path: str, source: str, lines: dict, extents: list[Extent]) -> list[Arm]:
@@ -459,7 +473,8 @@ def finish(arms: list[Arm], extents: list[Extent], sources: dict[str, str],
         inside = False
         for other in zero:
             b = other[0]
-            if b is arm or b.path != arm.path or (b.start, b.end) == (arm.start, arm.end):
+            if b is arm or b.path != arm.path or (b.start, b.end) == (arm.start, arm.end) \
+                    or (b.group is not None and b.group == arm.group):
                 continue
             if b.start <= arm.start and arm.end <= (b.contain_end if b.contain_end is not None else b.end):
                 inside = True
@@ -622,7 +637,7 @@ def collect_extents(ctx: ExtentInputs, notes: list[str]) -> tuple[list[Extent], 
                 used.add((e.start, e.end))
                 out.append(Extent(key, "method", e.start_line, e.end_line, e.start, e.end, e.via, rel, False))
             for e in members:
-                if (e.start, e.end) in used or e.name in ("init", "deinit"):
+                if (e.start, e.end) in used or e.name in ("init", "deinit", "constructor"):
                     continue
                 used.add((e.start, e.end))
                 out.append(Extent(e.name, "method", e.start_line, e.end_line, e.start, e.end, e.via, rel, False))

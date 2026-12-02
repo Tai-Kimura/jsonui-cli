@@ -303,3 +303,10 @@ def test_ts_does_not_follow_callbacks():
     source = "class VM {\n  init() {\n    this.onTap = () => { this.go(); };\n  }\n  go() {\n  }\n}\n"
     assert _find("onTap", language="ts", source=source) is None
     assert _find("go", language="ts", source=source).name == "go"
+
+
+def test_kotlin_init_and_constructor_are_not_members():
+    source = ("class A(val x: Int) {\n    init {\n        y()\n    }\n    constructor() : this(1) {\n    }\n"
+              "    fun y() {\n    }\n}\n")
+    _code, _bl, members = _members(source, "kotlin", "A")
+    assert [m.name for m in members] == ["y"]
