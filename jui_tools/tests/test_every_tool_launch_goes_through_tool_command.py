@@ -52,6 +52,9 @@ NOT_A_TOOL = {
         "adb, located by find_adb",
     ("test_tools/jsonui_test_cli/cli.py", "_pregrant_android", "[adb, '-s', serial, 'shell', 'pm', 'revoke', app_id, permission]"):
         "adb, located by find_adb",
+    ("test_tools/jsonui_test_cli/verify/proc.py", "run_native", "argv"):
+        "verify's one process seam: node <vitest entry>, ./gradlew, xcodebuild, xcrun and git argv built in "
+        "verify/runners.py, verify/coverage.py, verify/proc.py and verify/record.py — never bin/<tool>",
     ("test_tools/jsonui_test_cli/mock/server.py", "_run", "command"):
         "the mock server's run target: a shell command the project wrote in its mock config",
     ("document_tools/jsonui_doc_cli/check/runner.py", "run_subprocess", "argv"):
