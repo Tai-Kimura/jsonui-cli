@@ -2,15 +2,19 @@
 
 The shared part is here: `RawResult`, the failure-message and duration
 rules of §7.1, and the `Runner` interface `verify run` drives one
-(screen, platform) through. The three platforms' bodies (`WebRunner`,
-`AndroidRunner`, `IosRunner`, the `*_argv` builders and the `read_*`
-readers) are filled in by the platform work; until then they raise
-NotImplementedError naming the section.
+(screen, platform) through, and the web platform (`web_argv`,
+`read_vitest`, `WebRunner`). The Android and iOS bodies (`AndroidRunner`,
+`IosRunner`, their `*_argv` builders and `read_*` readers) are filled in by
+the platform work; until then they raise NotImplementedError naming the
+section.
 """
 from __future__ import annotations
 
+import json
+import os
 import re
 import shutil
+import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -88,7 +92,17 @@ def clear_common_outputs(out: Path) -> None:
 
 
 def web_argv(cfg, node: str, vitest_entry: Path, files: list[str], out: Path, coverage: bool) -> list[str]:
-    raise NotImplementedError("web: L1 §6.3")
+    """The vitest command of one screen (06 §6.3). files are relative to cfg.cwd."""
+    argv = [node, str(vitest_entry), "run", *files,
+            "--reporter=json", f"--outputFile={Path(out) / 'vitest.json'}"]
+    if coverage:
+        argv += ["--coverage.enabled=true", "--coverage.provider=v8", "--coverage.reporter=json",
+                 f"--coverage.reportsDirectory={Path(out) / 'coverage'}", "--coverage.reportOnFailure=true"]
+        argv += [f"--coverage.include={glob}" for glob in cfg.raw.get("coverageInclude", [])]
+        argv += ["--coverage.thresholds.lines=0", "--coverage.thresholds.statements=0",
+                 "--coverage.thresholds.branches=0", "--coverage.thresholds.functions=0",
+                 "--coverage.thresholds.autoUpdate=false"]
+    return argv + list(cfg.raw.get("vitestArgs", []))
 
 
 def android_argv(cfg, classes: list[str], run_dir: Path, coverage: bool, rerun: bool = True) -> list[str]:
@@ -99,9 +113,71 @@ def ios_argv(cfg, udid: str, classes: list[str], derived_data: Path, out: Path, 
     raise NotImplementedError("ios: L1 §6.5")
 
 
+_VITEST_STATUS = {"passed": "passed", "failed": "failed", "skipped": "skipped", "pending": "skipped",
+                  "todo": "skipped"}
+
+
+def _vitest_doc(path: Path):
+    try:
+        doc = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError, UnicodeDecodeError):
+        return None
+    if not isinstance(doc, dict) or not isinstance(doc.get("testResults"), list):
+        return None
+    return doc
+
+
 def read_vitest(path: Path) -> list[RawResult] | None:
-    """None = no result."""
-    raise NotImplementedError("web: L1 §7.1")
+    """The results of vitest's JSON reporter (06 §7.1, web). None = no result."""
+    doc = _vitest_doc(path)
+    if doc is None:
+        return None
+    out: list[RawResult] = []
+    for tr in doc["testResults"]:
+        if not isinstance(tr, dict) or not isinstance(tr.get("name"), str):
+            continue
+        file = os.path.realpath(tr["name"])
+        for a in tr.get("assertionResults") or []:
+            if not isinstance(a, dict) or not isinstance(a.get("title"), str):
+                continue
+            ancestors = [t for t in (a.get("ancestorTitles") or []) if isinstance(t, str)]
+            reported = a.get("fullName") if isinstance(a.get("fullName"), str) else " ".join(
+                [*ancestors, a["title"]])
+            raw_status = a.get("status")
+            status = _VITEST_STATUS.get(raw_status, "failed")
+            failure = None
+            if status == "failed":
+                if raw_status not in _VITEST_STATUS:
+                    failure = failure_message(f"unrecognised result: {raw_status}")
+                else:
+                    messages = a.get("failureMessages") or [""]
+                    failure = failure_message(messages[0] if isinstance(messages[0], str) else "")
+            out.append(RawResult(file, (ancestors or [""])[0], a["title"], reported, status,
+                                 duration_ms(a.get("duration")), failure))
+    return out
+
+
+def vitest_load_errors(path: Path) -> list[tuple[str, str]]:
+    """(real path, first line of the message) of each file vitest failed to load (06 §7.1 web step 5)."""
+    doc = _vitest_doc(path)
+    if doc is None:
+        return []
+    out = []
+    for tr in doc["testResults"]:
+        if isinstance(tr, dict) and tr.get("status") == "failed" and not tr.get("assertionResults") \
+                and isinstance(tr.get("name"), str):
+            message = tr.get("message") if isinstance(tr.get("message"), str) else ""
+            out.append((os.path.realpath(tr["name"]), message.strip().split("\n", 1)[0]))
+    return out
+
+
+def vitest_files(path: Path) -> list[str] | None:
+    """The real paths of the files vitest reported (None without a readable report)."""
+    doc = _vitest_doc(path)
+    if doc is None:
+        return None
+    return [os.path.realpath(tr["name"]) for tr in doc["testResults"]
+            if isinstance(tr, dict) and isinstance(tr.get("name"), str)]
 
 
 def read_gradle_xml(results_dir: Path, fqcns: list[str], started_at: float) -> dict[str, list[RawResult] | None]:
@@ -190,23 +266,127 @@ class Runner:
         raise NotImplementedError(f"{self.platform}: L1 §12")
 
 
+def _find_package(start: Path, name: str) -> Path | None:
+    """The first node_modules/<name>/package.json from start up to the root."""
+    for folder in [start, *start.parents]:
+        pkg = folder / "node_modules" / name / "package.json"
+        if pkg.is_file():
+            return pkg
+    return None
+
+
+def _package_json(path: Path) -> dict:
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, UnicodeDecodeError):
+        return {}
+    return doc if isinstance(doc, dict) else {}
+
+
+@dataclass
+class _WebPlan:
+    node: str
+    entry: Path
+    files: list[str]                    # relative to cwd, the branch test first
+    real_files: set[str]
+    coverage_unavailable: str | None
+    unit_reasons: dict
+
+
 class WebRunner(Runner):
+    """vitest (06 §6.3, §7.1 web, §8.1, §12.2)."""
     platform, language = "web", "ts"
 
+    def __init__(self) -> None:
+        self._plans: dict[str, _WebPlan] = {}
+
     def prepare(self, job):
-        raise NotImplementedError("web: L1 §6.3")
+        cwd = Path(job.cfg.cwd)
+        node = which("node")
+        if not node:
+            return "node is not on PATH"
+        vitest_pkg = _find_package(cwd, "vitest")
+        if vitest_pkg is None:
+            return f"vitest is not installed under {cwd} — run npm ci"
+        vitest = _package_json(vitest_pkg)
+        bin_ = vitest.get("bin")
+        rel = bin_ if isinstance(bin_, str) else (bin_ or {}).get("vitest") if isinstance(bin_, dict) else None
+        if not isinstance(rel, str) or not rel:
+            return f"vitest is not installed under {cwd} — run npm ci"
+        entry = (vitest_pkg.parent / rel).resolve()
+        version = vitest.get("version")
+        coverage_unavailable = None
+        cov_pkg = _find_package(cwd, "@vitest/coverage-v8")
+        if cov_pkg is None:
+            coverage_unavailable = f"@vitest/coverage-v8 {version} is not installed under {cwd}"
+        else:
+            cov_version = _package_json(cov_pkg).get("version")
+            if cov_version != version:
+                coverage_unavailable = f"@vitest/coverage-v8 is {cov_version} but vitest is {version}"
+        files: list[str] = []
+        unit_reasons: dict = {}
+        report = job.report
+        if report is not None and report.test_file is not None and any(not t.control for t in job.expected):
+            files.append(Path(os.path.relpath(report.test_file, cwd)).as_posix())
+        unit_files: list[str] = []
+        for u in job.units:
+            if not u.implemented:
+                continue
+            for site, _container in u.sites:
+                rel_site = Path(os.path.relpath(site, cwd)).as_posix()
+                if rel_site.startswith("../") or rel_site == "..":
+                    unit_reasons[(u.target, u.case)] = "the test file is outside the vitest root"
+                    continue
+                unit_files.append(rel_site)
+        files += sorted(set(unit_files) - set(files))
+        self._plans[str(job.out)] = _WebPlan(
+            node, entry, files, {os.path.realpath(cwd / f) for f in files}, coverage_unavailable, unit_reasons)
+        return None
 
     def clear_outputs(self, job):
         return None
 
     def execute(self, job):
-        raise NotImplementedError("web: L1 §6.3")
+        from . import proc
+        plan = self._plans[str(job.out)]
+        at = proc.utc_now()
+        started = time.monotonic()
+        if not plan.files:
+            # A file filter of nothing would run every test file of the project.
+            job.notes.append("no test file could be handed to vitest")
+            return Execution(command=[plan.node, str(plan.entry), "run"], exit=0, at=at, duration_ms=0,
+                             timed_out=False, results=None, unit_reasons=dict(plan.unit_reasons),
+                             coverage_unavailable=plan.coverage_unavailable)
+        coverage = job.coverage and plan.coverage_unavailable is None
+        argv = web_argv(job.cfg, plan.node, plan.entry, plan.files, job.out, coverage)
+        native = proc.run_native(argv, cwd=Path(job.cfg.cwd), env=proc.child_env(), timeout_sec=job.timeout_sec,
+                                 stdout_path=Path(job.out) / "stdout.log", stderr_path=Path(job.out) / "stderr.log")
+        report_path = Path(job.out) / "vitest.json"
+        results = read_vitest(report_path)
+        coverage_reason = None
+        if results is not None:
+            ran = vitest_files(report_path) or []
+            others = [f for f in ran if f not in plan.real_files]
+            if others:
+                for f in others:
+                    job.notes.append(f"the file filter also matched {os.path.relpath(f, job.cfg.cwd)}")
+                coverage_reason = "other test files ran in the same process"
+                results = [r for r in results if r.file in plan.real_files]
+            for f, line in vitest_load_errors(report_path):
+                job.notes.append(f"{os.path.relpath(f, job.cfg.cwd)}: {line}")
+        return Execution(command=argv, exit=native.exit, at=at,
+                         duration_ms=int((time.monotonic() - started) * 1000), timed_out=native.timed_out,
+                         results=results, unit_reasons=dict(plan.unit_reasons),
+                         coverage_unavailable=plan.coverage_unavailable if job.coverage else None,
+                         coverage_reason=coverage_reason)
 
     def read_coverage(self, job, execution, ctx):
-        raise NotImplementedError("web: L1 §8.1")
+        from .coverage import read_web
+        return read_web(Path(job.out), ctx)
 
     def arms(self, job, coverage, file_coverage, path, source, extents):
-        raise NotImplementedError("web: L1 §12.2")
+        from .unexecuted import web_arms
+        return web_arms(path, source, file_coverage.raw)
 
 
 class AndroidRunner(Runner):
