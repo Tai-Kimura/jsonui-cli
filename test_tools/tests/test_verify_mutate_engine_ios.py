@@ -20,7 +20,7 @@ import pytest
 
 from jsonui_test_cli.verify import engine_ios as ei
 from jsonui_test_cli.verify.mutate_types import CompileError, Job, JobFailed, TestRef
-from tests.test_verify_engine_android import FakeWorkdir, fake_workdir_module
+from tests.test_verify_mutate_engine_android import FakeWorkdir, fake_workdir_module
 
 
 def test_the_argv():
@@ -126,6 +126,10 @@ for o in only:
             node.update(result="Failed", children=[{"nodeType": "Failure Message",
                                                     "name": "Test exceeded execution time allowance of 2 minutes"}])
         cases.append({"nodeType": "Test Suite", "name": parts[1], "children": [node]})
+if k == 7:
+    sys.exit(70)   # no result bundle at all
+if k == 8:
+    cases = cases[:1]   # a partial bundle
 bundle = args[args.index("-resultBundlePath") + 1]
 os.makedirs(bundle)
 with open(os.path.join(bundle, "tests.json"), "w") as f:
@@ -232,3 +236,49 @@ def test_no_packages_means_no_build(world):
         engine(world, lambda job, dropped: {}).prepare([world.job])
     assert e.value.code == "build-failed" and "run `jsonui-test verify run register --platform ios` first" in e.value.text
     assert not world.log.exists()   # nothing started
+
+
+def test_the_three_project_forms_and_the_args_last():
+    base = {"scheme": "S", "testTarget": "T", "xcodebuildArgs": ["-quiet", "X=1"]}
+    project = ei.build_argv({**base, "project": "A.xcodeproj"}, Path("/c"), "U", Path("/d"), Path("/p"))
+    workspace = ei.build_argv({**base, "workspace": "A.xcworkspace"}, Path("/c"), "U", Path("/d"), Path("/p"))
+    package = ei.build_argv(base, Path("/c"), "U", Path("/d"), Path("/p"))
+    assert project[2:4] == ["-project", "/c/A.xcodeproj"] and workspace[2:4] == ["-workspace", "/c/A.xcworkspace"]
+    assert package[2:4] == ["-scheme", "S"]
+    assert all(a[-2:] == ["-quiet", "X=1"] for a in (project, workspace, package))
+
+
+def test_the_packages_folder_from_the_config_or_next_to_the_records(world, tmp_path, monkeypatch):
+    e = engine(world, lambda job, dropped: {})
+    e.raw = {}
+    assert e._packages() == world.store.dir / "_ios-packages"
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    e.raw = {"clonedPackagesDir": "~/pkgs"}
+    assert e._packages() == tmp_path / "home" / "pkgs"
+    e.raw = {"clonedPackagesDir": "/abs/pkgs"}
+    assert e._packages() == Path("/abs/pkgs")
+
+
+def test_no_bundle_and_a_partial_one(world, monkeypatch):
+    from jsonui_test_cli.verify import proc
+    seen = []
+    real = proc.run_native
+
+    def spy(argv, **kw):
+        seen.append((argv, kw))
+        return real(argv, **kw)
+    monkeypatch.setattr(proc, "run_native", spy)
+    w = world
+    e = engine(w, lambda job, dropped: {SRC: "struct A {}\n"})
+    e.prepare([w.job])
+    none = e.run(w.job, w.rows, 7, False, 60)
+    assert none.process == "crash" and {v.status for v in none.verdicts.values()} == {"none"}
+    part = e.run(w.job, w.rows, 8, False, 60)
+    assert part.process == "ok" and [part.verdicts[t].status for t in w.rows] == ["passed", "none"]
+    work = w.work.path
+    builds = [kw for argv, kw in seen if argv[0] == "xcodebuild"]   # (proc.capture's short reads go through it too)
+    assert len(builds) == 3
+    for kw in builds:
+        assert kw["env"]["GIT_CEILING_DIRECTORIES"] == str(work) and kw["env"]["TMPDIR"] == f"{work / 'tmp'}/"
+        assert kw["cwd"] == work / "clone" / "ios" and kw["stdout_path"].parent == work / "logs"
+    e.close()

@@ -253,6 +253,34 @@ say "   exit=$rc"
 [ "$rc" = 0 ] || bad "verify mutate (web): exit $rc — $(printf '%s' "$out" | grep -E '^(FAILED|ERROR)' | head -3 | tr '\n' ' ')(full log: $(keep_out verify-mutate-web "$out"))"
 rm -f "$_x"
 
+# `verify mutate` EXECUTED on the shared app's Android side (07 §17.4): the
+# same Gradle files and gradleArgs as `verify run (Android)` above, --offline,
+# one Gradle test task per mutant in a throwaway copy (several minutes). No
+# Gradle or Kotlin daemon is left; the marked build JVMs are checked gone.
+say "== verify mutate (Android) EXECUTED (shared app, Gradle --offline)"
+_x="$(mktemp -t verify-mutate-android).xml"
+out=$( cd "$C/test_tools" && JSONUI_REQUIRE_ANDROID_GRADLE=1 python3 -m pytest -q -p no:cacheprovider \
+         tests/test_verify_mutate_e2e_android.py --junitxml="$_x" 2>&1 )
+rc=$?
+say "   $(python3 "$C/dev-guide/ci/executed-or-skipped.py" "$_x" 2>&1 | tail -1)"
+say "   exit=$rc"
+[ "$rc" = 0 ] || bad "verify mutate (Android): exit $rc — $(printf '%s' "$out" | grep -E '^(FAILED|ERROR)' | head -3 | tr '\n' ' ')(full log: $(keep_out verify-mutate-android "$out"))"
+rm -f "$_x"
+
+# `verify mutate` EXECUTED on the shared app's iOS side (07 §17.4): the test
+# makes the device verify mutate copies (tests/_ios_simulators.RunDevices),
+# verify mutate makes, boots and deletes its own; one build-for-testing, then
+# test-without-building per mutant (several minutes).
+say "== verify mutate (iOS) EXECUTED (shared app, own simulator)"
+_x="$(mktemp -t verify-mutate-ios).xml"
+out=$( cd "$C/test_tools" && JSONUI_REQUIRE_IOS_SIMULATORS=1 python3 -m pytest -q -p no:cacheprovider \
+         tests/test_verify_mutate_e2e_ios.py --junitxml="$_x" 2>&1 )
+rc=$?
+say "   $(python3 "$C/dev-guide/ci/executed-or-skipped.py" "$_x" 2>&1 | tail -1)"
+say "   exit=$rc"
+[ "$rc" = 0 ] || bad "verify mutate (iOS): exit $rc — $(printf '%s' "$out" | grep -E '^(FAILED|ERROR)' | head -3 | tr '\n' ' ')(full log: $(keep_out verify-mutate-ios "$out"))"
+rm -f "$_x"
+
 # ⚠️ THE GATE RUNS IN A DETACHED WORKTREE, AND THAT MOVES WHAT IS BESIDE IT.
 #
 # `jui_tools/tests/test_component_metadata_platform_truth.py` asks the two
