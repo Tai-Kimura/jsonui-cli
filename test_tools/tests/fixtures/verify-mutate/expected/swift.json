@@ -1,0 +1,466 @@
+[
+ {
+  "id": "a29786d32bb40e757cddbb55d58690ad580709d2",
+  "path": "Sources/Fixture/PasswordStrength.swift",
+  "line": 3,
+  "column": 12,
+  "endLine": 3,
+  "endColumn": 30,
+  "owner": {
+   "kind": "helper",
+   "name": "PasswordStrength"
+  },
+  "operator": "guard_off",
+  "before": "password.count < 8",
+  "after": "(password.count < 8) && false",
+  "status": "pending"
+ },
+ {
+  "id": "97e81247364f24e800fbda616233c78feae3cd62",
+  "path": "Sources/Fixture/PasswordStrength.swift",
+  "line": 3,
+  "column": 12,
+  "endLine": 3,
+  "endColumn": 30,
+  "owner": {
+   "kind": "helper",
+   "name": "PasswordStrength"
+  },
+  "operator": "cond_negate",
+  "before": "password.count < 8",
+  "after": "!(password.count < 8)",
+  "status": "pending"
+ },
+ {
+  "id": "fdc2c8d05b265fb244de652da064a21e5b2dcbaf",
+  "path": "Sources/Fixture/PasswordStrength.swift",
+  "line": 3,
+  "column": 27,
+  "endLine": 3,
+  "endColumn": 28,
+  "owner": {
+   "kind": "helper",
+   "name": "PasswordStrength"
+  },
+  "operator": "rel_swap",
+  "before": "<",
+  "after": "<=",
+  "status": "pending"
+ },
+ {
+  "id": "2aaf4fa9af432c3c0e23b6c50583cdf216d2713a",
+  "path": "Sources/Fixture/RegisterViewModel.swift",
+  "line": 16,
+  "column": 15,
+  "endLine": 16,
+  "endColumn": 33,
+  "owner": {
+   "kind": "method",
+   "name": "onSubmit"
+  },
+  "operator": "guard_off",
+  "before": "!data.isSubmitting",
+  "after": "(!data.isSubmitting) || true",
+  "status": "pending"
+ },
+ {
+  "id": "285aa0a67808dbdfd248bf76674bdcbb2f5a212a",
+  "path": "Sources/Fixture/RegisterViewModel.swift",
+  "line": 16,
+  "column": 15,
+  "endLine": 16,
+  "endColumn": 33,
+  "owner": {
+   "kind": "method",
+   "name": "onSubmit"
+  },
+  "operator": "cond_negate",
+  "before": "!data.isSubmitting",
+  "after": "!(!data.isSubmitting)",
+  "status": "pending"
+ },
+ {
+  "id": "d4b757d200e3b7273b7e027cb9aba16e2c443bea",
+  "path": "Sources/Fixture/RegisterViewModel.swift",
+  "line": 17,
+  "column": 12,
+  "endLine": 17,
+  "endColumn": 28,
+  "owner": {
+   "kind": "method",
+   "name": "onSubmit"
+  },
+  "operator": "guard_off",
+  "before": "data.email == \"\"",
+  "after": "(data.email == \"\") && false",
+  "status": "pending"
+ },
+ {
+  "id": "088ff1d48d9078c970a6491972bd1af26bccccb3",
+  "path": "Sources/Fixture/RegisterViewModel.swift",
+  "line": 17,
+  "column": 12,
+  "endLine": 17,
+  "endColumn": 28,
+  "owner": {
+   "kind": "method",
+   "name": "onSubmit"
+  },
+  "operator": "cond_negate",
+  "before": "data.email == \"\"",
+  "after": "!(data.email == \"\")",
+  "status": "pending"
+ },
+ {
+  "id": "425c437bbff2a483401415fe78ee913e9b27523d",
+  "path": "Sources/Fixture/RegisterViewModel.swift",
+  "line": 18,
+  "column": 13,
+  "endLine": 18,
+  "endColumn": 57,
+  "owner": {
+   "kind": "method",
+   "name": "onSubmit"
+  },
+  "operator": "field_drop",
+  "before": "data.emailError = \"@register_email_required\"",
+  "after": "",
+  "status": "pending"
+ },
+ {
+  "id": "e20a309d9a68ba48fa939b51b951cd94c54e1a37",
+  "path": "Sources/Fixture/RegisterViewModel.swift",
+  "line": 21,
+  "column": 15,
+  "endLine": 21,
+  "endColumn": 25,
+  "owner": {
+   "kind": "method",
+   "name": "onSubmit"
+  },
+  "operator": "guard_off",
+  "before": "isStrong()",
+  "after": "(isStrong()) || true",
+  "status": "pending"
+ },
+ {
+  "id": "800b11a0d8d436a166785ea9216aac8471bf37f4",
+  "path": "Sources/Fixture/RegisterViewModel.swift",
+  "line": 21,
+  "column": 15,
+  "endLine": 21,
+  "endColumn": 25,
+  "owner": {
+   "kind": "method",
+   "name": "onSubmit"
+  },
+  "operator": "cond_negate",
+  "before": "isStrong()",
+  "after": "!(isStrong())",
+  "status": "pending"
+ },
+ {
+  "id": "61ba84d3647163d77d7edb25c9046dcc3702cd35",
+  "path": "Sources/Fixture/RegisterViewModel.swift",
+  "line": 24,
+  "column": 9,
+  "endLine": 24,
+  "endColumn": 33,
+  "owner": {
+   "kind": "method",
+   "name": "onSubmit"
+  },
+  "operator": "field_drop",
+  "before": "data.isSubmitting = true",
+  "after": "",
+  "status": "pending"
+ },
+ {
+  "id": "46d6456439e74a415020b19d4039c2d223274084",
+  "path": "Sources/Fixture/RegisterViewModel.swift",
+  "line": 24,
+  "column": 29,
+  "endLine": 24,
+  "endColumn": 33,
+  "owner": {
+   "kind": "method",
+   "name": "onSubmit"
+  },
+  "operator": "literal",
+  "before": "true",
+  "after": "false",
+  "status": "pending"
+ },
+ {
+  "id": "d6507be893e46d88024d8ccf1e68313bb8ae461c",
+  "path": "Sources/Fixture/RegisterViewModel.swift",
+  "line": 25,
+  "column": 9,
+  "endLine": 25,
+  "endColumn": 38,
+  "owner": {
+   "kind": "method",
+   "name": "onSubmit"
+  },
+  "operator": "field_drop",
+  "before": "data.errorVisibility = \"gone\"",
+  "after": "",
+  "status": "pending"
+ },
+ {
+  "id": "e89453aca11360030484987ef9e8597af0fd153d",
+  "path": "Sources/Fixture/RegisterViewModel.swift",
+  "line": 25,
+  "column": 32,
+  "endLine": 25,
+  "endColumn": 38,
+  "owner": {
+   "kind": "method",
+   "name": "onSubmit"
+  },
+  "operator": "literal",
+  "before": "\"gone\"",
+  "after": "\"visible\"",
+  "status": "pending"
+ },
+ {
+  "id": "bd41863e14e14abc5e48390e7f0ce23822f37b4b",
+  "path": "Sources/Fixture/RegisterViewModel.swift",
+  "line": 29,
+  "column": 17,
+  "endLine": 29,
+  "endColumn": 107,
+  "owner": {
+   "kind": "method",
+   "name": "onSubmit"
+  },
+  "operator": "call_drop",
+  "before": "try await self.repository.createUser(email: self.data.email, password: self.data.password)",
+  "after": "",
+  "status": "pending"
+ },
+ {
+  "id": "eeaf622efdd092e2bc0f081ccaf23b46e835a0a0",
+  "path": "Sources/Fixture/RegisterViewModel.swift",
+  "line": 30,
+  "column": 23,
+  "endLine": 30,
+  "endColumn": 42,
+  "owner": {
+   "kind": "method",
+   "name": "onSubmit"
+  },
+  "operator": "guard_off",
+  "before": "current == self.seq",
+  "after": "(current == self.seq) || true",
+  "status": "skipped_equivalent"
+ },
+ {
+  "id": "168a77e3523076f952bf1c6dd6a876bfe6a7072d",
+  "path": "Sources/Fixture/RegisterViewModel.swift",
+  "line": 30,
+  "column": 23,
+  "endLine": 30,
+  "endColumn": 42,
+  "owner": {
+   "kind": "method",
+   "name": "onSubmit"
+  },
+  "operator": "cond_negate",
+  "before": "current == self.seq",
+  "after": "!(current == self.seq)",
+  "status": "skipped_equivalent"
+ },
+ {
+  "id": "6720cb86bb91e762d43f77172f1b08c9bb829fc8",
+  "path": "Sources/Fixture/RegisterViewModel.swift",
+  "line": 30,
+  "column": 44,
+  "endLine": 30,
+  "endColumn": 61,
+  "owner": {
+   "kind": "method",
+   "name": "onSubmit"
+  },
+  "operator": "guard_off",
+  "before": "!Task.isCancelled",
+  "after": "(!Task.isCancelled) || true",
+  "status": "skipped_equivalent"
+ },
+ {
+  "id": "ca3cf1441b1b8ddbf14a2567c72c296756dbcc12",
+  "path": "Sources/Fixture/RegisterViewModel.swift",
+  "line": 30,
+  "column": 44,
+  "endLine": 30,
+  "endColumn": 61,
+  "owner": {
+   "kind": "method",
+   "name": "onSubmit"
+  },
+  "operator": "cond_negate",
+  "before": "!Task.isCancelled",
+  "after": "!(!Task.isCancelled)",
+  "status": "skipped_equivalent"
+ },
+ {
+  "id": "ffb003a8d553545a0e4ee75bb5d1a4f4951c759f",
+  "path": "Sources/Fixture/RegisterViewModel.swift",
+  "line": 31,
+  "column": 17,
+  "endLine": 31,
+  "endColumn": 45,
+  "owner": {
+   "kind": "method",
+   "name": "onSubmit"
+  },
+  "operator": "field_drop",
+  "before": "self.navigateTo = \"complete\"",
+  "after": "",
+  "status": "pending"
+ },
+ {
+  "id": "15a5e3964cf6483f99266d671447973d7f238287",
+  "path": "Sources/Fixture/RegisterViewModel.swift",
+  "line": 33,
+  "column": 48,
+  "endLine": 33,
+  "endColumn": 63,
+  "owner": {
+   "kind": "method",
+   "name": "onSubmit"
+  },
+  "operator": "cond_negate",
+  "before": "e.status == 409",
+  "after": "!(e.status == 409)",
+  "status": "pending"
+ },
+ {
+  "id": "fded479d5e27ee7b04cc028a004fe6ed6a78a374",
+  "path": "Sources/Fixture/RegisterViewModel.swift",
+  "line": 33,
+  "column": 60,
+  "endLine": 33,
+  "endColumn": 63,
+  "owner": {
+   "kind": "method",
+   "name": "onSubmit"
+  },
+  "operator": "literal",
+  "before": "409",
+  "after": "410",
+  "status": "pending"
+ },
+ {
+  "id": "b44111d1bc81f7f440963fee7596bfd79e3a5226",
+  "path": "Sources/Fixture/RegisterViewModel.swift",
+  "line": 34,
+  "column": 21,
+  "endLine": 34,
+  "endColumn": 46,
+  "owner": {
+   "kind": "method",
+   "name": "onSubmit"
+  },
+  "operator": "field_drop",
+  "before": "self.navigateTo = \"login\"",
+  "after": "",
+  "status": "pending"
+ },
+ {
+  "id": "51a54ccde36c1834d33553746a36556481660f57",
+  "path": "Sources/Fixture/RegisterViewModel.swift",
+  "line": 36,
+  "column": 21,
+  "endLine": 36,
+  "endColumn": 58,
+  "owner": {
+   "kind": "method",
+   "name": "onSubmit"
+  },
+  "operator": "field_drop",
+  "before": "self.data.errorVisibility = \"visible\"",
+  "after": "",
+  "status": "pending"
+ },
+ {
+  "id": "cd71806575c0b406b6be73977c8724a2202482dc",
+  "path": "Sources/Fixture/RegisterViewModel.swift",
+  "line": 36,
+  "column": 49,
+  "endLine": 36,
+  "endColumn": 58,
+  "owner": {
+   "kind": "method",
+   "name": "onSubmit"
+  },
+  "operator": "literal",
+  "before": "\"visible\"",
+  "after": "\"gone\"",
+  "status": "pending"
+ },
+ {
+  "id": "1dec1a354da7cf01022078a21d8badfca2f1edf2",
+  "path": "Sources/Fixture/RegisterViewModel.swift",
+  "line": 39,
+  "column": 13,
+  "endLine": 39,
+  "endColumn": 43,
+  "owner": {
+   "kind": "method",
+   "name": "onSubmit"
+  },
+  "operator": "field_drop",
+  "before": "self.data.isSubmitting = false",
+  "after": "",
+  "status": "pending"
+ },
+ {
+  "id": "436df21cf690e2e9b7d1005c9faeeb55be02edb2",
+  "path": "Sources/Fixture/RegisterViewModel.swift",
+  "line": 39,
+  "column": 38,
+  "endLine": 39,
+  "endColumn": 43,
+  "owner": {
+   "kind": "method",
+   "name": "onSubmit"
+  },
+  "operator": "literal",
+  "before": "false",
+  "after": "true",
+  "status": "pending"
+ },
+ {
+  "id": "c60cd097279d6272c1aac12e00331e127c243050",
+  "path": "Sources/Fixture/RegisterViewModel.swift",
+  "line": 44,
+  "column": 20,
+  "endLine": 44,
+  "endColumn": 82,
+  "owner": {
+   "kind": "method",
+   "name": "onSubmit"
+  },
+  "operator": "cond_negate",
+  "before": "PasswordStrength.of(data.password) == \"weak\" ? \"danger\" : \"ok\"",
+  "after": "PasswordStrength.of(data.password) == \"weak\" ? \"ok\" : \"danger\"",
+  "status": "pending"
+ },
+ {
+  "id": "d5951eb794b09efc858e6fd9fa7f7ea6c4af62b2",
+  "path": "Sources/Fixture/RegisterViewModel.swift",
+  "line": 45,
+  "column": 9,
+  "endLine": 45,
+  "endColumn": 33,
+  "owner": {
+   "kind": "method",
+   "name": "onSubmit"
+  },
+  "operator": "field_drop",
+  "before": "data.strengthTone = tone",
+  "after": "",
+  "status": "pending"
+ }
+]

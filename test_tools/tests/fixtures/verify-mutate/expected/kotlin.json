@@ -1,0 +1,418 @@
+[
+ {
+  "id": "f95cce9a3064dd246d9f05ade395546c5709f55b",
+  "path": "app/src/main/java/fixture/helpers/PasswordStrength.kt",
+  "line": 5,
+  "column": 13,
+  "endLine": 5,
+  "endColumn": 32,
+  "owner": {
+   "kind": "helper",
+   "name": "PasswordStrength"
+  },
+  "operator": "guard_off",
+  "before": "password.length < 8",
+  "after": "(password.length < 8) && false",
+  "status": "pending"
+ },
+ {
+  "id": "d0786a2a78f84f0392bcfad10b324b7b0650c0df",
+  "path": "app/src/main/java/fixture/helpers/PasswordStrength.kt",
+  "line": 5,
+  "column": 13,
+  "endLine": 5,
+  "endColumn": 32,
+  "owner": {
+   "kind": "helper",
+   "name": "PasswordStrength"
+  },
+  "operator": "cond_negate",
+  "before": "password.length < 8",
+  "after": "!(password.length < 8)",
+  "status": "pending"
+ },
+ {
+  "id": "8ece09b2ab96a4b085811f1aca0132525cb73f67",
+  "path": "app/src/main/java/fixture/helpers/PasswordStrength.kt",
+  "line": 5,
+  "column": 29,
+  "endLine": 5,
+  "endColumn": 30,
+  "owner": {
+   "kind": "helper",
+   "name": "PasswordStrength"
+  },
+  "operator": "rel_swap",
+  "before": "<",
+  "after": "<=",
+  "status": "pending"
+ },
+ {
+  "id": "cb09fac56921300ad20ceb19e953f10243f309b7",
+  "path": "app/src/main/java/fixture/viewmodels/RegisterViewModel.kt",
+  "line": 18,
+  "column": 13,
+  "endLine": 18,
+  "endColumn": 37,
+  "owner": {
+   "kind": "method",
+   "name": "onSubmit"
+  },
+  "operator": "guard_off",
+  "before": "_data.value.isSubmitting",
+  "after": "(_data.value.isSubmitting) && false",
+  "status": "pending"
+ },
+ {
+  "id": "8da84ce2841c6cc7ca7a64d2f8f798c5f4c88cff",
+  "path": "app/src/main/java/fixture/viewmodels/RegisterViewModel.kt",
+  "line": 18,
+  "column": 13,
+  "endLine": 18,
+  "endColumn": 37,
+  "owner": {
+   "kind": "method",
+   "name": "onSubmit"
+  },
+  "operator": "cond_negate",
+  "before": "_data.value.isSubmitting",
+  "after": "!(_data.value.isSubmitting)",
+  "status": "pending"
+ },
+ {
+  "id": "71fcb379d286d9a67c950e481bdd927b057592e7",
+  "path": "app/src/main/java/fixture/viewmodels/RegisterViewModel.kt",
+  "line": 19,
+  "column": 13,
+  "endLine": 19,
+  "endColumn": 36,
+  "owner": {
+   "kind": "method",
+   "name": "onSubmit"
+  },
+  "operator": "guard_off",
+  "before": "_data.value.email == \"\"",
+  "after": "(_data.value.email == \"\") && false",
+  "status": "pending"
+ },
+ {
+  "id": "616b2889f7dbbdf163f83c770ad785acef594823",
+  "path": "app/src/main/java/fixture/viewmodels/RegisterViewModel.kt",
+  "line": 19,
+  "column": 13,
+  "endLine": 19,
+  "endColumn": 36,
+  "owner": {
+   "kind": "method",
+   "name": "onSubmit"
+  },
+  "operator": "cond_negate",
+  "before": "_data.value.email == \"\"",
+  "after": "!(_data.value.email == \"\")",
+  "status": "pending"
+ },
+ {
+  "id": "360bd82b38f359dd8b72da8eaa01a425ce534f54",
+  "path": "app/src/main/java/fixture/viewmodels/RegisterViewModel.kt",
+  "line": 20,
+  "column": 36,
+  "endLine": 20,
+  "endColumn": 75,
+  "owner": {
+   "kind": "method",
+   "name": "onSubmit"
+  },
+  "operator": "field_drop",
+  "before": "emailError = \"@register_email_required\"",
+  "after": "",
+  "status": "pending"
+ },
+ {
+  "id": "9f64500699a6e30f1385e44cacf362b979bf5ea6",
+  "path": "app/src/main/java/fixture/viewmodels/RegisterViewModel.kt",
+  "line": 23,
+  "column": 13,
+  "endLine": 23,
+  "endColumn": 24,
+  "owner": {
+   "kind": "method",
+   "name": "onSubmit"
+  },
+  "operator": "guard_off",
+  "before": "!isStrong()",
+  "after": "(!isStrong()) && false",
+  "status": "pending"
+ },
+ {
+  "id": "15dff8ea3008835dbb3d467917f6349d02162d81",
+  "path": "app/src/main/java/fixture/viewmodels/RegisterViewModel.kt",
+  "line": 23,
+  "column": 13,
+  "endLine": 23,
+  "endColumn": 24,
+  "owner": {
+   "kind": "method",
+   "name": "onSubmit"
+  },
+  "operator": "cond_negate",
+  "before": "!isStrong()",
+  "after": "!(!isStrong())",
+  "status": "pending"
+ },
+ {
+  "id": "095ecbaf36f555f6fbe47b164f87c046b075610d",
+  "path": "app/src/main/java/fixture/viewmodels/RegisterViewModel.kt",
+  "line": 25,
+  "column": 32,
+  "endLine": 25,
+  "endColumn": 51,
+  "owner": {
+   "kind": "method",
+   "name": "onSubmit"
+  },
+  "operator": "field_drop",
+  "before": "isSubmitting = true",
+  "after": "",
+  "status": "pending"
+ },
+ {
+  "id": "0f1d4df3158324200e2cece10b4eed1022919c23",
+  "path": "app/src/main/java/fixture/viewmodels/RegisterViewModel.kt",
+  "line": 25,
+  "column": 47,
+  "endLine": 25,
+  "endColumn": 51,
+  "owner": {
+   "kind": "method",
+   "name": "onSubmit"
+  },
+  "operator": "literal",
+  "before": "true",
+  "after": "false",
+  "status": "pending"
+ },
+ {
+  "id": "30178a6439f3eca0049a9303f206196c1bb48214",
+  "path": "app/src/main/java/fixture/viewmodels/RegisterViewModel.kt",
+  "line": 25,
+  "column": 53,
+  "endLine": 25,
+  "endColumn": 77,
+  "owner": {
+   "kind": "method",
+   "name": "onSubmit"
+  },
+  "operator": "field_drop",
+  "before": "errorVisibility = \"gone\"",
+  "after": "",
+  "status": "pending"
+ },
+ {
+  "id": "ede8d18d5bd16024306c4a95633b52dde1e46bf6",
+  "path": "app/src/main/java/fixture/viewmodels/RegisterViewModel.kt",
+  "line": 25,
+  "column": 71,
+  "endLine": 25,
+  "endColumn": 77,
+  "owner": {
+   "kind": "method",
+   "name": "onSubmit"
+  },
+  "operator": "literal",
+  "before": "\"gone\"",
+  "after": "\"visible\"",
+  "status": "pending"
+ },
+ {
+  "id": "89593a45b83e4dc030b319b204302933bcdb7c31",
+  "path": "app/src/main/java/fixture/viewmodels/RegisterViewModel.kt",
+  "line": 28,
+  "column": 17,
+  "endLine": 28,
+  "endColumn": 79,
+  "owner": {
+   "kind": "method",
+   "name": "onSubmit"
+  },
+  "operator": "call_drop",
+  "before": "repository.createUser(_data.value.email, _data.value.password)",
+  "after": "",
+  "status": "pending"
+ },
+ {
+  "id": "131ed89f1e1559959e5e495ad164e3124e85e8f2",
+  "path": "app/src/main/java/fixture/viewmodels/RegisterViewModel.kt",
+  "line": 29,
+  "column": 21,
+  "endLine": 29,
+  "endColumn": 35,
+  "owner": {
+   "kind": "method",
+   "name": "onSubmit"
+  },
+  "operator": "guard_off",
+  "before": "current != seq",
+  "after": "(current != seq) && false",
+  "status": "skipped_equivalent"
+ },
+ {
+  "id": "2da60e37b1265539e82607e0d551e96cf2430702",
+  "path": "app/src/main/java/fixture/viewmodels/RegisterViewModel.kt",
+  "line": 29,
+  "column": 21,
+  "endLine": 29,
+  "endColumn": 35,
+  "owner": {
+   "kind": "method",
+   "name": "onSubmit"
+  },
+  "operator": "cond_negate",
+  "before": "current != seq",
+  "after": "!(current != seq)",
+  "status": "skipped_equivalent"
+ },
+ {
+  "id": "f4e3da498982db73915fa461cef3142b8e2a4e93",
+  "path": "app/src/main/java/fixture/viewmodels/RegisterViewModel.kt",
+  "line": 30,
+  "column": 17,
+  "endLine": 30,
+  "endColumn": 47,
+  "owner": {
+   "kind": "method",
+   "name": "onSubmit"
+  },
+  "operator": "call_drop",
+  "before": "onNavigate?.invoke(\"complete\")",
+  "after": "",
+  "status": "pending"
+ },
+ {
+  "id": "4c4d4066ae4259599adf8bb602f85458e12ac3fa",
+  "path": "app/src/main/java/fixture/viewmodels/RegisterViewModel.kt",
+  "line": 34,
+  "column": 50,
+  "endLine": 34,
+  "endColumn": 53,
+  "owner": {
+   "kind": "method",
+   "name": "onSubmit"
+  },
+  "operator": "literal",
+  "before": "409",
+  "after": "410",
+  "status": "pending"
+ },
+ {
+  "id": "c0d7478d1588fe6f3d2c5ebffe251b5683565330",
+  "path": "app/src/main/java/fixture/viewmodels/RegisterViewModel.kt",
+  "line": 35,
+  "column": 21,
+  "endLine": 35,
+  "endColumn": 48,
+  "owner": {
+   "kind": "method",
+   "name": "onSubmit"
+  },
+  "operator": "call_drop",
+  "before": "onNavigate?.invoke(\"login\")",
+  "after": "",
+  "status": "pending"
+ },
+ {
+  "id": "099b1e268bc727bf25415c37b459f8c5e3485426",
+  "path": "app/src/main/java/fixture/viewmodels/RegisterViewModel.kt",
+  "line": 37,
+  "column": 44,
+  "endLine": 37,
+  "endColumn": 71,
+  "owner": {
+   "kind": "method",
+   "name": "onSubmit"
+  },
+  "operator": "field_drop",
+  "before": "errorVisibility = \"visible\"",
+  "after": "",
+  "status": "pending"
+ },
+ {
+  "id": "b9ffe09b554f8ddbb5067b020babd87ada2f90d7",
+  "path": "app/src/main/java/fixture/viewmodels/RegisterViewModel.kt",
+  "line": 37,
+  "column": 62,
+  "endLine": 37,
+  "endColumn": 71,
+  "owner": {
+   "kind": "method",
+   "name": "onSubmit"
+  },
+  "operator": "literal",
+  "before": "\"visible\"",
+  "after": "\"gone\"",
+  "status": "pending"
+ },
+ {
+  "id": "37d92451bda702bbc82feea9c2d527cd2779e954",
+  "path": "app/src/main/java/fixture/viewmodels/RegisterViewModel.kt",
+  "line": 40,
+  "column": 36,
+  "endLine": 40,
+  "endColumn": 56,
+  "owner": {
+   "kind": "method",
+   "name": "onSubmit"
+  },
+  "operator": "field_drop",
+  "before": "isSubmitting = false",
+  "after": "",
+  "status": "pending"
+ },
+ {
+  "id": "e440bb3c80365ad3312f1af5e4175ba741dcad73",
+  "path": "app/src/main/java/fixture/viewmodels/RegisterViewModel.kt",
+  "line": 40,
+  "column": 51,
+  "endLine": 40,
+  "endColumn": 56,
+  "owner": {
+   "kind": "method",
+   "name": "onSubmit"
+  },
+  "operator": "literal",
+  "before": "false",
+  "after": "true",
+  "status": "pending"
+ },
+ {
+  "id": "a6a91df2534f88c4c66291afd0afd2d1d98f26f1",
+  "path": "app/src/main/java/fixture/viewmodels/RegisterViewModel.kt",
+  "line": 45,
+  "column": 24,
+  "endLine": 45,
+  "endColumn": 75,
+  "owner": {
+   "kind": "method",
+   "name": "onSubmit"
+  },
+  "operator": "cond_negate",
+  "before": "PasswordStrength.of(_data.value.password) == \"weak\"",
+  "after": "!(PasswordStrength.of(_data.value.password) == \"weak\")",
+  "status": "pending"
+ },
+ {
+  "id": "3aacc9efefd310130607142d3898830f12027c09",
+  "path": "app/src/main/java/fixture/viewmodels/RegisterViewModel.kt",
+  "line": 46,
+  "column": 32,
+  "endLine": 46,
+  "endColumn": 51,
+  "owner": {
+   "kind": "method",
+   "name": "onSubmit"
+  },
+  "operator": "field_drop",
+  "before": "strengthTone = tone",
+  "after": "",
+  "status": "pending"
+ }
+]
