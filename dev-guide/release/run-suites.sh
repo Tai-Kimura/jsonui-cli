@@ -238,6 +238,21 @@ say "   exit=$rc"
 [ "$rc" = 0 ] || bad "verify run (iOS): exit $rc — $(printf '%s' "$out" | grep -E '^(FAILED|ERROR)' | head -3 | tr '\n' ' ')(full log: $(keep_out verify-run-ios "$out"))"
 rm -f "$_x"
 
+# `verify mutate` EXECUTED on the shared app's web side (07 §17.4): register
+# through `verify run`, then `verify mutate` with the pinned vitest installed
+# above (one vitest process per mutant, a few minutes). CI=1 makes a missing
+# install FAIL instead of skipping. The Android and iOS legs of `verify mutate`
+# follow this one.
+say "== verify mutate (web) EXECUTED (shared app, pinned vitest)"
+_x="$(mktemp -t verify-mutate-web).xml"
+out=$( cd "$C/test_tools" && CI=1 python3 -m pytest -q -p no:cacheprovider \
+         tests/test_verify_mutate_e2e_web.py --junitxml="$_x" 2>&1 )
+rc=$?
+say "   $(python3 "$C/dev-guide/ci/executed-or-skipped.py" "$_x" 2>&1 | tail -1)"
+say "   exit=$rc"
+[ "$rc" = 0 ] || bad "verify mutate (web): exit $rc — $(printf '%s' "$out" | grep -E '^(FAILED|ERROR)' | head -3 | tr '\n' ' ')(full log: $(keep_out verify-mutate-web "$out"))"
+rm -f "$_x"
+
 # ⚠️ THE GATE RUNS IN A DETACHED WORKTREE, AND THAT MOVES WHAT IS BESIDE IT.
 #
 # `jui_tools/tests/test_component_metadata_platform_truth.py` asks the two
