@@ -2,6 +2,8 @@
 are noverdict; other failures are killed; time-outs, crashes, build errors and no result never make a row yes."""
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from jsonui_test_cli.verify import engine_android as ea
@@ -38,7 +40,19 @@ def test_the_runners_per_test_time_out_samples(tmp_path):
                    '<failure message="expected:&lt;1&gt;" type="java.lang.AssertionError">x</failure></testcase>'
                    '</testsuite>', encoding="utf-8")
     assert ea.timed_out_cases(xml) == {("a.B", "t1")}
-    assert "Test exceeded execution time allowance of 2 minutes".startswith(ei.TIMEOUT_MARK)
+    # iOS: the failure node of xcresulttool's test-results, read as the engine reads it (read_bundle)
+    doc = {"testNodes": [{"nodeType": "Test Suite", "name": "C", "children": [
+        {"nodeType": "Test Case", "name": "slow()", "result": "Failed", "durationInSeconds": 120.0, "children": [
+            {"nodeType": "Failure Message", "name": "Test exceeded execution time allowance of 2 minutes"}]},
+        {"nodeType": "Test Case", "name": "bad()", "result": "Failed", "durationInSeconds": 0.1, "children": [
+            {"nodeType": "Failure Message", "name": "XCTAssertEqual failed"}]},
+        {"nodeType": "Test Case", "name": "odd()", "result": "unknown"}]}]}
+    rows = ei.read_bundle(tmp_path / "r.xcresult", lambda argv, **kw: (0, json.dumps(doc), ""))
+    by = {r.name: r for r in rows}
+    assert by["slow"].status == "failed" and by["slow"].failure.startswith(ei.TIMEOUT_MARK)
+    assert by["bad"].status == "failed" and not by["bad"].failure.startswith(ei.TIMEOUT_MARK)
+    assert by["odd"].status == "skipped"                     # no verdict, never a kill
+    assert ei.read_bundle(tmp_path / "r.xcresult", lambda argv, **kw: (1, "", "error")) is None
 
 
 R = TestRef(("row", "m", 1, None), "method:m", "f", (), "c", "r1")

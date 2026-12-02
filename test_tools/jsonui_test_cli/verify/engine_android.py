@@ -27,6 +27,9 @@ LOG_TAIL = 4000
 TIMEOUT_MARK = "org.junit.runners.model.TestTimedOutException"
 DAEMON_IGNORED = "verify mutate: [android] --daemon in test.verify.android.gradleArgs is ignored in the copy"
 KOTLIN_ERROR = re.compile(r"^e: (?:file://)?(?P<path>/.+?\.kt):(?P<line>\d+):(?P<col>\d+) (?P<msg>.*)$", re.M)
+#: with allWarningsAsErrors the only e: line has no place; the w: lines are the errors then (07 §7.6)
+KOTLIN_WERROR = "e: warnings found and -Werror specified"
+KOTLIN_WARNING = re.compile(r"^w: (?:file://)?(?P<path>/.+?\.kt):(?P<line>\d+):(?P<col>\d+) (?P<msg>.*)$", re.M)
 _XMX = re.compile(r"(?<!\S)-Xmx(\S+)")
 _SIZE = re.compile(r"^(\d+)([kKmMgGtT]?)$")
 
@@ -79,7 +82,7 @@ def gradle_base(gradlew: Path, gradle_args: list[str], jvmargs: str, warn=None) 
     if "--daemon" in gradle_args and warn is not None:
         warn(DAEMON_IGNORED)
     kept = [a for a in gradle_args if a not in ("--no-daemon", "--daemon")]
-    return [str(gradlew), "--no-daemon", "--offline", "--no-watch-fs", f"-Dorg.gradle.jvmargs={jvmargs}",
+    return [str(gradlew), "--no-daemon", "--offline", "--no-watch-fs", "--no-build-cache", f"-Dorg.gradle.jvmargs={jvmargs}",
             "-Pkotlin.compiler.execution.strategy=in-process", *kept]
 
 
@@ -103,9 +106,13 @@ def run_argv(base: list[str], task: str, selectors: list[str], rerun: bool = Tru
 # --- reading ---
 
 def compile_errors(text: str, to_record) -> list[CompileError]:
-    """The Kotlin error lines of a build's output (07 §7.6). to_record(real path) -> record path or None."""
+    """The Kotlin error lines of a build's output (07 §7.6), and the warning lines too when warnings are errors.
+    to_record(real path) -> record path or None."""
     out = []
-    for m in KOTLIN_ERROR.finditer(text):
+    found = list(KOTLIN_ERROR.finditer(text))
+    if KOTLIN_WERROR in text:
+        found += list(KOTLIN_WARNING.finditer(text))
+    for m in found:
         real = os.path.realpath(m.group("path"))
         out.append(CompileError(to_record(real), int(m.group("line")), int(m.group("col")), m.group("msg"), real))
     return out
@@ -149,7 +156,7 @@ def classify(timed_out: bool, logs: str, xml_found: bool) -> str:
     """process (07 §7.4.2 step 5)."""
     if timed_out:
         return "timeout"
-    if KOTLIN_ERROR.search(logs):
+    if KOTLIN_ERROR.search(logs) or (KOTLIN_WERROR in logs and KOTLIN_WARNING.search(logs)):
         return "build_error"
     if not xml_found:
         return "crash"
@@ -169,6 +176,43 @@ def selectors(tests: list[TestRef], baseline: bool, unit_classes: list[str]) -> 
         if s not in out:
             out.append(s)
     return out
+
+
+# --- the copy's paths (07 §7.2.3, §7.2.4) ---
+
+def config_path(cfg_cwd: Path, value: str, clone_root: Path, clone: Path, platform: str, key: str) -> Path:
+    """A path of the config (relative to cfg.cwd, or absolute) mapped into the copy: A = normpath(cfg.cwd / value)
+    (the value itself when absolute), outside src is unsupported-config. Never Path(copy cwd) / value: an absolute
+    value would drop the copy and point at the user's tree."""
+    a = os.path.normpath(value if os.path.isabs(value) else os.path.join(os.path.realpath(cfg_cwd), value))
+    root = os.path.realpath(clone_root)
+    rel = os.path.relpath(a, root)
+    if rel == ".." or rel.startswith(".." + os.sep) or os.path.isabs(rel):
+        raise JobFailed(None, "unsupported-config", f"test.verify.{platform}.{key} {value} is outside "
+                                                    f"test.verify.mutate.cloneRoot ({root}) — widen cloneRoot")
+    return Path(clone) / rel
+
+
+def checked_target(target: Path, inside: Path, shown: str) -> Path:
+    """target when its real path is under inside (the copy); else unsupported-config (a link leads out, 07 §7.2.3)."""
+    real = os.path.realpath(target)
+    root = os.path.realpath(inside)
+    if not (real == root or real.startswith(root + os.sep)):
+        raise JobFailed(None, "unsupported-config", f"{shown} resolves outside the copy ({real}) — it is reached "
+                                                    "through a link")
+    return Path(target)
+
+
+def worst_hit(rows: list, status_of) -> tuple:
+    """The worst of several results of one test (Robolectric's name[28], name[33]...; 07 §7.1):
+    failed > timeout > none > passed. status_of(row) -> status. Returns (row, status)."""
+    order = {"failed": 3, "timeout": 2, "none": 1, "passed": 0}
+    best = None
+    for r in rows:
+        st = status_of(r)
+        if best is None or order.get(st, 3) > order.get(best[1], 3):
+            best = (r, st)
+    return best
 
 
 def _simple(container: str) -> str:
@@ -192,7 +236,7 @@ class AndroidEngine:
         self.results: Path | None = None
         self.task = ""
         self.switched: dict[str, str] = {}
-        self.unmarked: set[tuple[str, str]] = set()   # (simple class, name) of tests that got no row mark
+        self.marked: set[tuple[str, str]] = set()     # (simple class, name) of the tests that got a row mark
         self.unit_classes: dict[str, list[str]] = {}
         self.dropped = None
         self.i = 0
@@ -247,13 +291,21 @@ class AndroidEngine:
         gradlew = self.cwd / "gradlew"
         if not (gradlew.is_file() and os.access(gradlew, os.X_OK)):
             raise JobFailed(None, "tool-missing", f"gradlew not found in {cfg.cwd}")
+        for name in ("settings.gradle", "settings.gradle.kts"):
+            try:
+                settings = (self.cwd / name).read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            if "node_modules" in settings:   # node_modules is a link to the original: the build would write there
+                raise JobFailed(None, "unsupported-config", "the Gradle build includes modules under node_modules — "
+                                                            "verify mutate cannot run it without writing there")
         for job in self.jobs:
             changed = self.wd.check_inputs(job.run, self.copy_map)
             if changed:
                 raise JobFailed(job.screen, "inputs-changed", f"{changed[0]} changed after the run record")
         raw = cfg.raw
         self.task = raw["task"]
-        self.results = self.cwd / raw["resultsDir"]
+        self.results = config_path(cfg.cwd, raw["resultsDir"], clone_root, clone, "android", "resultsDir")
         try:
             props = (self.cwd / "gradle.properties").read_text(encoding="utf-8", errors="replace")
         except OSError:
@@ -304,7 +356,7 @@ class AndroidEngine:
             if target is None:
                 raise JobFailed(None, "unsupported-config",
                                 f"{path} is outside test.verify.mutate.cloneRoot ({self.copy_map.src}) — widen cloneRoot")
-            Path(target).write_text(text, encoding="utf-8")
+            checked_target(Path(target), self.copy_map.clone, path).write_text(text, encoding="utf-8")
         self.switched = texts
 
     def _mark_tests(self) -> None:
@@ -319,10 +371,11 @@ class AndroidEngine:
                 target = self.copy_map.to_copy(t.file)
                 if target is None:
                     continue
-                text = Path(target).read_text(encoding="utf-8")
-                marked, names = ms.mark_generated_tests(text, "kotlin")
-                Path(target).write_text(marked, encoding="utf-8")
-                self.unmarked |= {(t.container.rsplit(".", 1)[-1], n) for n in names}
+                target = checked_target(Path(target), self.copy_map.clone, t.file)
+                text = target.read_text(encoding="utf-8")
+                marked, got = ms.mark_generated_tests(text, "kotlin")
+                target.write_text(marked, encoding="utf-8")
+                self.marked |= got
                 done.add(t.file)
             classes: list[str] = []
             for u in job.unit_sites:
@@ -341,10 +394,11 @@ class AndroidEngine:
                     target = self.copy_map.to_copy(rec)
                     if target is None:
                         continue
-                    text = Path(target).read_text(encoding="utf-8")
-                    marked, missed = ms.mark_unit_tests(text, "kotlin")
-                    self.unmarked |= set(missed)
-                    Path(target).write_text(marked, encoding="utf-8")
+                    target = checked_target(Path(target), self.copy_map.clone, rec)
+                    text = target.read_text(encoding="utf-8")
+                    marked, got = ms.mark_unit_tests(text, "kotlin")
+                    target.write_text(marked, encoding="utf-8")
+                    self.marked |= got
                     done.add(rec)
             self.unit_classes[job.screen] = classes
 
@@ -394,13 +448,13 @@ class AndroidEngine:
             if not hits:
                 verdicts[t] = Verdict("none", 0.0, "")
                 continue
-            r = hits[0]
-            if r.status == "passed":
-                status = "passed"
-            elif r.status == "failed":
-                status = "timeout" if (r.container, r.name) in timeouts else "failed"
-            else:
-                status = "none"
+            def status_of(r):
+                if r.status == "passed":
+                    return "passed"
+                if r.status == "failed":
+                    return "timeout" if (r.container, r.name) in timeouts else "failed"
+                return "none"
+            r, status = worst_hit(hits, status_of)
             verdicts[t] = Verdict(status, max((r.duration_ms or 0) / 1000, 0.0), (r.failure or "")[:500])
         logs = tail(so, se, limit=10 ** 9)
         process = classify(res.timed_out, logs, bool(found))
@@ -412,8 +466,8 @@ class AndroidEngine:
                          errors=errors, reach_file=reach_path)
 
     def unmarked_refs(self, tests: list[TestRef]) -> frozenset:
-        """The tests whose body got no row mark (their reach is unknown, 07 §6.6)."""
-        return frozenset(t for t in tests if (re.split(r"[.$]", t.container)[-1], t.name) in self.unmarked)
+        """The tests that got no row mark: their reach is unknown, never empty (07 §6.5's last item)."""
+        return frozenset(t for t in tests if (re.split(r"[.$]", t.container)[-1], t.name) not in self.marked)
 
     # -- 07 §7.4.3 --
     def close(self) -> None:

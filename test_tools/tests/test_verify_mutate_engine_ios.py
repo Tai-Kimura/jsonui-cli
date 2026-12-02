@@ -25,13 +25,13 @@ from tests.test_verify_mutate_engine_android import FakeWorkdir, fake_workdir_mo
 
 def test_the_argv():
     raw = {"project": "App.xcodeproj", "scheme": "App", "testTarget": "AppTests", "xcodebuildArgs": ["-quiet"]}
-    argv = ei.build_argv(raw, Path("/c"), "U1", Path("/w/ios/DerivedData"), Path("/b/_ios-packages"))
+    argv = ei.build_argv(raw, Path("/c/App.xcodeproj"), None, "U1", Path("/w/ios/DerivedData"), Path("/b/_ios-packages"))
     assert argv == ["xcodebuild", "build-for-testing", "-project", "/c/App.xcodeproj", "-scheme", "App",
                     "-destination", "platform=iOS Simulator,id=U1", "-derivedDataPath", "/w/ios/DerivedData",
                     "-only-testing:AppTests", "COMPILER_INDEX_STORE_ENABLE=NO",
                     "-clonedSourcePackagesDirPath", "/b/_ios-packages", "-quiet"]
     assert "-disableAutomaticPackageResolution" not in argv and "-skipPackageUpdates" not in argv
-    assert ei.build_argv({"scheme": "P", "testTarget": "T"}, Path("/c"), "U", Path("/d"), Path("/p"))[2:4] == \
+    assert ei.build_argv({"scheme": "P", "testTarget": "T"}, None, None, "U", Path("/d"), Path("/p"))[2:4] == \
         ["-scheme", "P"]
     t = ei.test_argv(Path("/x.xctestrun"), "U1", 120, Path("/w/1.xcresult"), ["T/C/test_a"])
     assert t[:4] == ["xcodebuild", "test-without-building", "-xctestrun", "/x.xctestrun"]
@@ -69,15 +69,22 @@ args = sys.argv[1:]
 log = os.environ["FAKE_LOG"]
 with open(log, "a") as f:
     f.write("xcrun\t" + "\t".join(args) + "\n")
+made = os.path.join(os.path.dirname(log), "made.json")
+own = json.load(open(made)) if os.path.exists(made) else []
 if args[:3] == ["simctl", "list", "devices"]:
     print(json.dumps({"devices": {"rt.iOS-26": [{"udid": "USER-UDID", "name": "iPhone 17", "isAvailable": True,
-                                                 "state": "Shutdown", "deviceTypeIdentifier": "dt.iPhone-17"}]}}))
+                                                 "state": "Shutdown", "deviceTypeIdentifier": "dt.iPhone-17"}] + own}}))
 elif args[:2] == ["simctl", "create"]:
     assert args[2].startswith("jsonui-verify-mutate-"), args
+    json.dump(own + [{"udid": "OWN-UDID", "name": args[2], "isAvailable": True, "state": "Shutdown"}], open(made, "w"))
+    if os.environ.get("FAKE_CREATE_STOPS"):
+        sys.exit(1)   # stopped before it printed the UDID: the device exists all the same
     print("OWN-UDID")
 elif args[:2] == ["simctl", "bootstatus"] or args[:2] in (["simctl", "shutdown"], ["simctl", "delete"],
                                                          ["simctl", "terminate"]):
     assert args[2] == "OWN-UDID", args
+    if args[1] == "delete":
+        json.dump([d for d in own if d["udid"] != args[2]], open(made, "w"))
 elif args[:2] == ["swiftc", "--version"]:
     print("Apple Swift version 6.2 (swiftlang-6.2.0.1)")
 elif args[:3] == ["xcresulttool", "get", "test-results"]:
@@ -119,7 +126,10 @@ for o in only:
         if reach:
             with open(reach, "a") as f:
                 f.write(parts[1] + "/" + n + "\t-1\n")
-        node = {"nodeType": "Test Case", "name": n + "()", "result": "Passed", "durationInSeconds": 0.5}
+        node = {"nodeType": "Test Case", "name": n + "()", "result": "Passed",
+                "durationInSeconds": 40 if (k == 0 and n.endswith("_2")) else 0.5}
+        if k == 12 and n.endswith("_1"):
+            node["result"] = "unknown"
         if k == 2 and n.endswith("_1"):
             node.update(result="Failed", children=[{"nodeType": "Failure Message", "name": "XCTAssertTrue failed"}])
         if k == 3 and n.endswith("_1"):
@@ -128,6 +138,10 @@ for o in only:
         cases.append({"nodeType": "Test Suite", "name": parts[1], "children": [node]})
 if k == 7:
     sys.exit(70)   # no result bundle at all
+if k == 13:   # a bundle xcresulttool cannot read; the log says the test failed
+    os.makedirs(args[args.index("-resultBundlePath") + 1])
+    print("Test Case '-[VerifyAppTests.ABranchesTest test_onSubmit_branch_1]' failed (0.100 seconds).")
+    sys.exit(65)
 if k == 8:
     cases = cases[:1]   # a partial bundle
 bundle = args[args.index("-resultBundlePath") + 1]
@@ -195,7 +209,8 @@ def test_one_build_then_runs_on_its_own_simulator(world):
     e.prepare([w.job])
     assert e.swiftc_version.startswith("Apple Swift version 6.2") and w.work.sims == ["OWN-UDID"]
     marked = (w.work.path / "clone" / w.rows[0].file).read_text()
-    assert 'UserDefaults.standard.set("ABranchesTest/test_onSubmit_branch_1", forKey: "JuiMutantRow");' in marked
+    assert ('UserDefaults.standard.register(defaults: ["JuiMutantRow": "ABranchesTest/test_onSubmit_branch_1"]);'
+            ' defer { UserDefaults.standard.register(defaults: ["JuiMutantRow": ""]) };') in marked
 
     base = e.run(w.job, w.rows, 0, True, 60)
     assert base.process == "ok" and {v.status for v in base.verdicts.values()} == {"passed"}
@@ -240,9 +255,9 @@ def test_no_packages_means_no_build(world):
 
 def test_the_three_project_forms_and_the_args_last():
     base = {"scheme": "S", "testTarget": "T", "xcodebuildArgs": ["-quiet", "X=1"]}
-    project = ei.build_argv({**base, "project": "A.xcodeproj"}, Path("/c"), "U", Path("/d"), Path("/p"))
-    workspace = ei.build_argv({**base, "workspace": "A.xcworkspace"}, Path("/c"), "U", Path("/d"), Path("/p"))
-    package = ei.build_argv(base, Path("/c"), "U", Path("/d"), Path("/p"))
+    project = ei.build_argv(base, Path("/c/A.xcodeproj"), None, "U", Path("/d"), Path("/p"))
+    workspace = ei.build_argv(base, None, Path("/c/A.xcworkspace"), "U", Path("/d"), Path("/p"))
+    package = ei.build_argv(base, None, None, "U", Path("/d"), Path("/p"))
     assert project[2:4] == ["-project", "/c/A.xcodeproj"] and workspace[2:4] == ["-workspace", "/c/A.xcworkspace"]
     assert package[2:4] == ["-scheme", "S"]
     assert all(a[-2:] == ["-quiet", "X=1"] for a in (project, workspace, package))
@@ -282,3 +297,63 @@ def test_no_bundle_and_a_partial_one(world, monkeypatch):
         assert kw["env"]["GIT_CEILING_DIRECTORIES"] == str(work) and kw["env"]["TMPDIR"] == f"{work / 'tmp'}/"
         assert kw["cwd"] == work / "clone" / "ios" and kw["stdout_path"].parent == work / "logs"
     e.close()
+
+
+# --- the review of 76effbcb9 (B4, N3, n2, n4) ---
+
+def test_an_absolute_project_is_mapped_into_the_copy_and_one_outside_is_refused(world):
+    """B4: -project names the copy's project, never the user's (the switch would not be in it)."""
+    w = world
+    w.job.cfg.raw["project"] = str(w.app / "ios" / "App.xcodeproj")
+    e = engine(w, lambda job, dropped: {SRC: "struct A {}\n"})
+    e.prepare([w.job])
+    builds = [x.split("\t") for x in w.log.read_text().splitlines() if x.startswith("xcodebuild\tbuild-for-testing")]
+    assert builds[0][builds[0].index("-project") + 1] == str(w.work.path / "clone" / "ios" / "App.xcodeproj")
+    e.close()
+
+
+@pytest.mark.parametrize("key,value", [("workspace", "../../elsewhere/A.xcworkspace"), ("project", "/elsewhere/A.xcodeproj")])
+def test_a_project_outside_the_copy_is_refused(world, key, value):
+    world.job.cfg.raw[key] = value
+    with pytest.raises(JobFailed) as e:
+        engine(world, lambda job, dropped: {}).prepare([world.job])
+    assert e.value.code == "unsupported-config" and e.value.text.startswith(f"test.verify.ios.{key} {value} is outside")
+    assert not world.log.exists() or "build-for-testing" not in world.log.read_text()
+
+
+def test_an_unknown_result_is_no_verdict_and_an_unreadable_bundle_is_a_crash(world):
+    """N3: only Passed, Expected Failure and Failed are verdicts; a bundle xcresulttool cannot read is a crash, and the
+    xcodebuild log's 'failed' line is not read as a kill."""
+    w = world
+    e = engine(w, lambda job, dropped: {SRC: "struct A {}\n"})
+    e.prepare([w.job])
+    unknown = e.run(w.job, [w.rows[0]], 12, False, 60)
+    assert unknown.process == "ok" and unknown.verdicts[w.rows[0]].status == "none"
+    unread = e.run(w.job, [w.rows[0]], 13, False, 60)
+    assert unread.process == "crash" and unread.verdicts[w.rows[0]].status == "none"
+    e.close()
+
+
+def test_the_allowance_comes_from_every_test_of_the_baseline(world):
+    """n2: the baseline's durations (every result, not only the rows asked for) give <A>: 40 s → 240 s."""
+    w = world
+    e = engine(w, lambda job, dropped: {SRC: "struct A {}\n"})
+    e.prepare([w.job])
+    e.run(w.job, [w.rows[0]], 0, True, 60)        # the class runs whole: row 2's 40 s is in its results
+    e.run(w.job, [w.rows[1]], 0, False, 60)
+    tests = [x for x in w.log.read_text().splitlines() if x.startswith("xcodebuild\ttest-without-building")]
+    argv = tests[-1].split("\t")
+    assert argv[argv.index("-default-test-execution-time-allowance") + 1] == "240"
+    e.close()
+
+
+def test_a_create_stopped_before_its_udid_leaves_no_device(world, monkeypatch):
+    """n4: the device exists but its UDID never came back; close finds it by this run's name and deletes it."""
+    monkeypatch.setenv("FAKE_CREATE_STOPS", "1")
+    w = world
+    e = engine(w, lambda job, dropped: {SRC: "struct A {}\n"})
+    with pytest.raises(JobFailed):
+        e.prepare([w.job])
+    e.close()
+    assert "xcrun\tsimctl\tdelete\tOWN-UDID" in w.log.read_text()
+    assert json.loads((w.log.parent / "made.json").read_text()) == []

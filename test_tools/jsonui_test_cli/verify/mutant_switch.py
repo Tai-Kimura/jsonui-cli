@@ -195,24 +195,42 @@ _KOTLIN_BRANCHES_CLASS = re.compile(r"\bclass\s+(\w+BranchesTest)\b")
 _SWIFT_BRANCHES_CLASS = re.compile(r"\bclass\s+(\w+BranchesTest)\b")
 
 
+KOTLIN_ROW_CLEAR = (' @get:org.junit.Rule val juiMutantRowClear = object : org.junit.rules.ExternalResource()'
+                    ' { override fun after() { System.clearProperty("jui.mutant.row") } };')
+
+
 def kotlin_mark(cls: str, name: str) -> str:
     return f' System.setProperty("jui.mutant.row", "{_kotlin_string(cls)}#{_kotlin_string(name)}");'
 
 
 def swift_mark(cls: str, name: str) -> str:
-    return f' UserDefaults.standard.set("{_swift_string(cls)}/{_swift_string(name)}", forKey: "JuiMutantRow");'
+    """register(defaults:) lives in the process only (set would stay in the simulator for the next process), and
+    the defer clears it when the body ends, so tearDown and the next setUp run unmarked (07 §6.5)."""
+    row = f"{_swift_string(cls)}/{_swift_string(name)}"
+    return (f' UserDefaults.standard.register(defaults: ["JuiMutantRow": "{row}"]);'
+            ' defer { UserDefaults.standard.register(defaults: ["JuiMutantRow": ""]) };')
 
 
 def _insert(text: str, positions: list[tuple[int, str]]) -> str:
-    """text with each string inserted right after the given index (the body's "{"), right to left."""
+    """text with each string inserted right after the given index (a "{"), right to left."""
     for at, s in sorted(positions, key=lambda p: p[0], reverse=True):
         text = text[:at + 1] + s + text[at + 1:]
     return text
 
 
-def mark_generated_tests(text: str, language: str) -> tuple[str, list[str]]:
-    """A generated branch test file (branch_tests.py's output) with the row mark at the start of each test body.
-    Returns (text, names of the tests that got no mark)."""
+def _kotlin_class_open(bl, name: str, before: int | None = None):
+    """The index of the body "{" of the Kotlin class `name` (the one holding position `before` when given)."""
+    for b in bl:
+        if b.kind == "type" and b.name == name and (before is None or b.open < before):
+            return b.open
+    return None
+
+
+def mark_generated_tests(text: str, language: str) -> tuple[str, set[tuple[str, str]]]:
+    """A generated branch test file (branch_tests.py's output) with the row mark at the start of each test body and,
+    in Kotlin, the rule that clears it after each test at the class body's "{" (07 §6.5).
+    Returns (text, {(class, name)} of the tests that got a mark); a test not in the set has no mark."""
+    from .source_scan import blocks, mask
     if language == "kotlin":
         head, cls_re, mark = _KOTLIN_GENERATED, _KOTLIN_BRANCHES_CLASS, kotlin_mark
     elif language == "swift":
@@ -220,36 +238,46 @@ def mark_generated_tests(text: str, language: str) -> tuple[str, list[str]]:
     else:
         raise ValueError(f"no row marks for {language}")
     m = cls_re.search(text)
-    if m is None:
-        return text, [h.group("name") for h in head.finditer(text)]
+    heads = list(head.finditer(text))
+    if m is None or not heads:
+        return text, set()
     cls = m.group(1)
-    positions = [(h.end() - 1, mark(cls, h.group("name"))) for h in head.finditer(text)]
-    return _insert(text, positions), []
+    positions = [(h.end() - 1, mark(cls, h.group("name"))) for h in heads]
+    if language == "kotlin":
+        opened = _kotlin_class_open(blocks(mask(text, "kotlin"), "kotlin"), cls, heads[0].start())
+        if opened is None:
+            return text, set()
+        positions.append((opened, KOTLIN_ROW_CLEAR))
+    return _insert(text, positions), {(cls, h.group("name")) for h in heads}
 
 
-def mark_unit_tests(text: str, language: str) -> tuple[str, list[tuple[str, str]]]:
-    """A unit test file (an ExpectedUnit site) with the row mark at the start of each test body (07 §6.5).
-    Returns (text, (class or "", name) of the tests that got no mark)."""
+def mark_unit_tests(text: str, language: str) -> tuple[str, set[tuple[str, str]]]:
+    """A unit test file (an ExpectedUnit site) with the row mark at the start of each test body and, in Kotlin, the
+    clearing rule once in each class that got a mark (07 §6.5). Returns (text, {(class, name)} that got a mark)."""
     from ..unit_contracts import _kotlin_test_funs, _swift_tests, _without_comments
     from .source_scan import blocks, class_bodies, mask
-    missed: list[tuple[str, str]] = []
+    marked: set[tuple[str, str]] = set()
     positions: list[tuple[int, str]] = []
     if language == "kotlin":
         bl = blocks(mask(text, "kotlin"), "kotlin")
+        ruled: set[int] = set()
         for m in _kotlin_test_funs(_without_comments(text, nested_blocks=True)):
             name = m.group("name")
             body = next((b for b in bl if b.kind == "func" and b.name == name and b.head_start <= m.start() < b.open),
                         None)
-            cls = None
-            if body is not None:
-                parent = body.parent
-                while parent is not None and bl[parent].kind != "type":
-                    parent = bl[parent].parent
-                cls = bl[parent].name if parent is not None else None
-            if body is None or not cls:
-                missed.append((cls or "", name))
+            if body is None:
                 continue
-            positions.append((body.open, kotlin_mark(cls, name)))
+            parent = body.parent
+            while parent is not None and bl[parent].kind != "type":
+                parent = bl[parent].parent
+            if parent is None or not bl[parent].name:
+                continue
+            owner = bl[parent]
+            positions.append((body.open, kotlin_mark(owner.name, name)))
+            if owner.open not in ruled:
+                ruled.add(owner.open)
+                positions.append((owner.open, KOTLIN_ROW_CLEAR))
+            marked.add((owner.name, name))
     elif language == "swift":
         bl = blocks(mask(text, "swift"), "swift")
         index = {id(b): i for i, b in enumerate(bl)}
@@ -261,12 +289,12 @@ def mark_unit_tests(text: str, language: str) -> tuple[str, list[tuple[str, str]
                 if body is not None:
                     break
             if body is None:
-                missed.append((cls, name))
                 continue
             positions.append((body.open, swift_mark(cls, name)))
+            marked.add((cls, name))
     else:
         raise ValueError(f"no row marks for {language}")
-    return _insert(text, positions), missed
+    return _insert(text, positions), marked
 
 
 # --- 07 §6.6 the reach record ---
