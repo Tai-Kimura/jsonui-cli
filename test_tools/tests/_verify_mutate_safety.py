@@ -4,9 +4,10 @@ tests/conftest.py applies it (autouse `no_real_kills`) to every test of a module
 `mutate` or `cli`; only a test marked `real_processes` (the end-to-end tests that run the real tools) is left
 out. For every other such test
 - workdir._send (the one place verify mutate sends a signal), _delete_simulator and _simulator_names are recorders;
-- os.kill / os.killpg refuse any real signal (anything but 0) unless the target is this process, a process whose
-  parent is this process (checked with ps at that moment), a live child of proc.run_native, or in `allowed` —
-  they raise AssertionError instead.
+- os.kill / os.killpg refuse any real signal (anything but 0) unless the target is a process whose parent is this
+  process (checked with ps at that moment), a live child of proc.run_native, or in `allowed`; os.kill may send this
+  process SIGINT / SIGTERM / SIGHUP; os.killpg never signals this process's own group or pid. Anything else raises
+  AssertionError.
 A broken safety check therefore turns a test red; it never stops a process of the machine.
 
 Fixture values come from `token()` / `never_marker()`: per-test random, so they cannot name a real process,
@@ -16,6 +17,7 @@ from __future__ import annotations
 
 import os
 import secrets
+import signal
 import uuid
 from types import SimpleNamespace
 
@@ -61,13 +63,15 @@ def _live_children() -> set[int]:
     return {p.pid for p in list(proc._LIVE)}
 
 
-def _own(pid) -> bool:
-    """This test process itself, or a process (or group leader) whose parent is this process — checked with ps
-    right now, so only what the test started itself can be signalled."""
-    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 1:
+#: The signals a test may send to itself with os.kill (the interrupts the clean-up tests simulate).
+SELF_SIGNALS = {signal.SIGINT, signal.SIGTERM, signal.SIGHUP}
+
+
+def _child_of_this(pid) -> bool:
+    """A process (or group leader) whose parent is this process, other than this process's own group — checked
+    with ps right now, so only what the test started itself can be signalled."""
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 1 or pid == os.getpid() or pid == os.getpgrp():
         return False
-    if pid == os.getpid():
-        return True
     import subprocess
     out = subprocess.run(["ps", "-o", "ppid=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
     return out.isdigit() and int(out) == os.getpid()
@@ -76,21 +80,30 @@ def _own(pid) -> bool:
 def install(monkeypatch):
     """Put the net in place for one test (conftest.py's autouse `no_real_kills` calls this)."""
     rec = SimpleNamespace(sends=[], deleted=[], names={}, allowed=set(), refused=[])
-    monkeypatch.setattr(wd, "_send", lambda pid, sig, group: rec.sends.append((pid, sig, group)))
+    monkeypatch.setattr(wd, "_send", lambda pid, sig, group, verified=None: rec.sends.append((pid, sig, group)))
     def deleted(udid):
         rec.deleted.append(udid)
         rec.names.pop(udid, None)               # a deleted device leaves the list, as with simctl
     monkeypatch.setattr(wd, "_delete_simulator", deleted)
     monkeypatch.setattr(wd, "_simulator_names", lambda: dict(rec.names))
 
-    def guard(real, name):
-        def call(pid, sig):
-            if sig != 0 and pid not in rec.allowed and pid not in _live_children() and not _own(pid):
-                rec.refused.append((name, pid, sig))
-                raise AssertionError(f"un-patched {name}({pid}, {sig}) during a verify mutate test")
-            return real(pid, sig)
-        return call
+    def refuse(name, pid, sig):
+        rec.refused.append((name, pid, sig))
+        raise AssertionError(f"un-patched {name}({pid}, {sig}) during a verify mutate test")
 
-    monkeypatch.setattr(os, "kill", guard(REAL["kill"], "os.kill"))
-    monkeypatch.setattr(os, "killpg", guard(REAL["killpg"], "os.killpg"))
+    def kill(pid, sig):
+        if sig == 0 or pid in rec.allowed or pid in _live_children() or _child_of_this(pid) \
+                or (pid == os.getpid() and sig in SELF_SIGNALS):
+            return REAL["kill"](pid, sig)
+        refuse("os.kill", pid, sig)
+
+    def killpg(pgid, sig):
+        if sig != 0 and (pgid == os.getpgrp() or pgid == os.getpid()):
+            refuse("os.killpg", pgid, sig)            # this process's own group: never
+        if sig == 0 or pgid in rec.allowed or pgid in _live_children() or _child_of_this(pgid):
+            return REAL["killpg"](pgid, sig)
+        refuse("os.killpg", pgid, sig)
+
+    monkeypatch.setattr(os, "kill", kill)
+    monkeypatch.setattr(os, "killpg", killpg)
     return rec
