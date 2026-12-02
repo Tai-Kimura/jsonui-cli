@@ -1,0 +1,236 @@
+"""The shapes the mutator skips, the known equivalents, the cap, entry marks, same_file_callees, the scopes that
+cannot be made, and the recovery of a failed build (07 §17.2 items 6-9, 11, 12; §7.6)."""
+from __future__ import annotations
+
+
+import pytest
+
+from jsonui_test_cli.verify import mutator as M
+from jsonui_test_cli.verify.mutate_types import CompileError
+from jsonui_test_cli.verify.source_scan import blocks, function_extents, mask, same_file_callees
+
+from tests import _verify_mutator as F
+
+# --- item 6: shapes that make no site (one input per row) ---
+
+NO_SITE = [
+    ("ios", "        guard let a = b else { return }"),
+    ("ios", "        guard case .some = b else { return }"),
+    ("ios", "        if let a = b { return }"),
+    ("android", "        val id = selectedId ?: return"),
+    ("web", "    while (this.data.a < 3) { }"),
+    ("android", "        while (a < 3) { }"),
+    ("web", "    if (a = b) return;"),
+    ("ios", "        if await f() { return }"),
+    ("ios", "        guard try g() else { return }"),
+    ("android", "        scope.launch { }"),
+    ("ios", "        items.forEach { }"),
+    ("web", "    super.run();"),
+    ("android", "        super.run()"),
+    ("web", '    console.log(a === 1 ? "gone" : "visible");'),
+    ("android", '        Log.d("t", if (a == 1) "gone" else "visible")'),
+    ("ios", '        print(a == 1 ? "gone" : "visible")'),
+    ("web", "    this.handler = () => { };"),
+    ("android", "        this.handler = { }"),
+    ("ios", "        task = Task { }"),
+    ("web", "    // >>> GENERATED_CODE_START\n    if (this.data.a) return;\n    // >>> GENERATED_CODE_END"),
+    ("android", "        // >>> GENERATED_DISPLAY_LOGIC_START\n        if (a) return\n"
+                "        // >>> GENERATED_DISPLAY_LOGIC_END"),
+    ("web", "    // if (this.data.a) return;\n    const s = \"if (a) return;\";"),
+    ("android", '        /* if (a) return */ val s = "if (a) return"'),
+]
+
+
+@pytest.mark.parametrize("platform,body", NO_SITE)
+def test_shapes_that_make_no_site(platform, body):
+    source, mutants = F.small(platform, body)
+    assert F.described(source, mutants) == []
+
+
+@pytest.mark.parametrize("platform,body", [
+    ("web", "    this.data.v = `gone${a}`;"),
+    ("android", '        data.v = "gone$a"'),
+    ("android", '        data.v = "gone${a}"'),
+    ("ios", '        data.v = "gone\\(a)"'),
+])
+def test_an_interpolated_string_is_no_literal(platform, body):
+    source, mutants = F.small(platform, body)
+    assert [op for _l, op, _e in F.described(source, mutants)] == ["field_drop"]
+
+
+def test_an_inline_function_is_out_of_scope():
+    members = "    private inline fun helper() {\n        if (a) return\n    }\n"
+    source, mutants = F.small("android", "        helper()", members)
+    assert F.described(source, mutants) == [("helper()", "call_drop", False)]
+
+
+# --- item 7: E1-E5, a hit and a near miss each ---
+
+@pytest.mark.parametrize("platform,body,expected", [
+    ("web", "    const seq = ++this.seq;\n    if (seq !== this.seq) return;",
+     [("if (seq !== this.seq) return;", "guard_off", True), ("if (seq !== this.seq) return;", "cond_negate", True)]),
+    ("web", "    const seq = 5;\n    if (seq !== this.seq) return;",
+     [("if (seq !== this.seq) return;", "guard_off", False), ("if (seq !== this.seq) return;", "cond_negate", False)]),
+    ("ios", "        guard !Task.isCancelled else { return }",
+     [("guard !Task.isCancelled else { return }", "guard_off", True),
+      ("guard !Task.isCancelled else { return }", "cond_negate", True)]),
+    ("ios", "        guard !task.isDone else { return }",
+     [("guard !task.isDone else { return }", "guard_off", False),
+      ("guard !task.isDone else { return }", "cond_negate", False)]),
+    ("android", "        if (!isActive) return",
+     [("if (!isActive) return", "guard_off", True), ("if (!isActive) return", "cond_negate", True)]),
+    ("android", "        if (!isActiveUser) return",
+     [("if (!isActiveUser) return", "guard_off", False), ("if (!isActiveUser) return", "cond_negate", False)]),
+    ("web", "    if (signal.aborted) return;",
+     [("if (signal.aborted) return;", "guard_off", True), ("if (signal.aborted) return;", "cond_negate", True)]),
+    ("web", "    if (signal.done) return;",
+     [("if (signal.done) return;", "guard_off", False), ("if (signal.done) return;", "cond_negate", False)]),
+    ("android", "        try {\n            x()\n        } catch (e: CancellationException) {\n"
+                "            if (a) return\n        }",
+     [("x()", "call_drop", False)]),
+    ("android", "        try {\n            x()\n        } catch (e: IllegalStateException) {\n"
+                "            if (a) return\n        }",
+     [("x()", "call_drop", False), ("if (a) return", "guard_off", False), ("if (a) return", "cond_negate", False)]),
+    ("ios", "        do {\n            try x()\n        } catch is CancellationError {\n"
+            "            if a { return }\n        } catch {\n            if b { return }\n        }",
+     [("try x()", "call_drop", False), ("if b { return }", "guard_off", False),
+      ("if b { return }", "cond_negate", False)]),
+    ("web", "    console.log(this.data.a === 1);", []),
+    ("web", "    logEvent(this.data.a === 1);", [("logEvent(this.data.a === 1);", "call_drop", False)]),
+    ("web", "    this.controller.abort();", [("this.controller.abort();", "call_drop", True)]),
+    ("web", "    this.controller.start();", [("this.controller.start();", "call_drop", False)]),
+])
+def test_the_known_equivalents(platform, body, expected):
+    source, mutants = F.small(platform, body)
+    assert F.described(source, mutants) == expected
+
+
+# --- item 8: the cap ---
+
+def test_the_cap_keeps_the_shallow_sites_and_every_equivalent():
+    body = "\n".join(["    if (this.data.a) return;"] * 700 + ["    this.helper();", "    const seq = ++this.seq;",
+                                                                 "    if (seq !== this.seq) return;"])
+    members = "  helper(): void {\n" + "\n".join(["    if (this.data.b) return;"] * 51) + "\n  }\n"
+    source, mutants = F.small("web", body, members)
+    live = [m for m in mutants if m.status != "skipped_equivalent"]
+    assert len(live) == M.SITE_CAP
+    assert sum(1 for m in mutants if m.status == "skipped_equivalent") == 2
+    deep = [m for m in live if m.units["method:run"] == 1]
+    assert len(deep) == M.SITE_CAP - 1401   # 700 conditions x 2 + the call, then the helper's first ones
+    plan = M.plan_scopes(F.job("web", {"metadata": {"name": "X"}, "branchContracts": {"methods": {"run": {}}}},
+                                [F.SMALL["web"][0]]), sources={F.SMALL["web"][0]: source})
+    sites = {p: M.find_sites(plan.files[p], [(s.body_open, s.body_close) for s in sc]) for p, sc in plan.items()}
+    assert M.assign(plan, sites, ["run"])[1] is True
+
+
+# --- item 9: entry marks ---
+
+def test_a_single_expression_swift_function_takes_no_entry_mark(tmp_path):
+    sources = F.fixture_sources("ios")
+    vm = F.PATHS["ios"][0]
+    sources[vm] = sources[vm].rstrip()[:-1] + "\n    func isValid() -> Bool { x == 1 }\n}\n"
+    out = F.render_all("ios", tmp_path, sources=sources)[vm]
+    assert "    func isValid() -> Bool { x == 1 }" in out.split("\n")
+    assert any(line.startswith("    func reset() { _ = JuiMutant_cedf17.on(-") for line in out.split("\n"))
+
+
+# --- item 11: same_file_callees ---
+
+def _callees(source: str, language: str, root: str):
+    code = mask(source, language)
+    bl = blocks(code, language)
+    fs = function_extents(source, code, bl, language)
+    roots = [f for f in fs if f.name == root]
+    return [(f.name, d, f.start_line) for f, d in same_file_callees(source, code, bl, language, roots)]
+
+
+def test_same_file_callees():
+    src = ("class A {\n"
+           "  a(): void { this.a(); this.b(); PasswordStrength.of(x); repository.createUser(y); }\n"
+           "  b(): void { this.c(); this.d(1); }\n"
+           "  c(): void { this.b(); this.d(); }\n"
+           "  d(): void { }\n"
+           "  d(x: number): void { this.e(); }\n"
+           "  e(): void { }\n"
+           "  of(): void { }\n"
+           "  createUser(): void { }\n"
+           "}\n")
+    assert _callees(src, "ts", "a") == [("b", 1, 3), ("c", 2, 4), ("d", 2, 5), ("d", 2, 6), ("e", 3, 7)]
+    kt = "class A {\n    fun a() {\n        b()\n        b()\n    }\n    fun b() {\n        a()\n    }\n}\n"
+    assert _callees(kt, "kotlin", "a") == [("b", 1, 6)]
+
+
+# --- item 12: scopes that cannot be made ---
+
+def _plan(platform, sources, spec, paths, method_extents=None):
+    return M.plan_scopes(F.job(platform, spec, paths, method_extents), sources=sources)
+
+
+def test_scopes_that_cannot_be_made():
+    spec = {"metadata": {"name": "X"}, "branchContracts": {"methods": {"onTap": {}}},
+            "unitContracts": [{"target": "Missing"}]}
+    plan = _plan("android", {}, spec, ["app/src/main/java/x/Other.kt"])
+    assert plan.missing == {
+        "method:onTap": "no ViewModel file XViewModel.kt among the run record's implementation files",
+        "helper:Missing": "Missing: no file Missing.kt among the run record's implementation files"}
+    path = "app/src/main/java/x/XViewModel.kt"
+    plan = _plan("android", {path: "class XViewModel {\n    fun other() {\n    }\n}\n"}, spec, [path])
+    assert plan.missing["method:onTap"] == \
+        "onTap: no source extent (declare test.verify.android.methodExtents.register.onTap)"
+    plan = _plan("android", {path: "class XViewModel {\n    fun onTap() = run()\n    fun run() {\n    }\n}\n"},
+                 spec, [path])
+    assert plan.missing["method:onTap"] == "onTap: the method has no block body — no mutation applies"
+    swift = "Sources/X/XViewModel.swift"
+    text = ("final class XViewModel {\n    var onTap: (() -> Void)? = nil\n    init() {\n"
+            "        onTap = {\n            if a { return }\n            b()\n            c()\n        }\n    }\n}\n")
+    plan = _plan("ios", {swift: text}, spec, [swift])
+    assert [(s.unit, s.function, s.depth, s.entry) for s in plan[swift]] == [("method:onTap", "onTap", 0, False)]
+    helper = "Sources/X/Missing.swift"
+    plan = _plan("ios", {swift: text, helper: "enum Other {\n}\n"}, spec, [swift, helper])
+    assert plan.missing["helper:Missing"] == f"Missing: no type Missing in {helper}"
+
+
+# --- 07 §7.6: recovery ---
+
+def _board(platform, sources=None):
+    plan = M.plan_scopes(F.job(platform), sources=sources or F.fixture_sources(platform))
+    return M.Board({"register": plan}, {"register": ["onSubmit"]})
+
+
+def test_recover_steps():
+    board = _board("android")
+    vm = F.PATHS["android"][0]
+    board.render()
+    err = CompileError(vm, 18, 10, "type mismatch", "/x")
+    d1 = board.recover([err], 1, None)
+    sf = board.files[vm]
+    assert d1 == {k for k, s in board.by_k.items() if s.path == vm and sf.line_of(s.start) == 18} and len(d1) == 2
+    f = next(f for f in sf.functions if f.name == "onSubmit")
+    on_entry = CompileError(vm, 17, 22, "unresolved", "/x")
+    assert board.recover([on_entry], 1, set()) == {-board.n_of[(vm, f.decl_start)]}
+    d2 = board.recover([err], 2, d1)
+    inside = {k for k, s in board.by_k.items() if s.path == vm and f.body_open < s.start < f.body_close}
+    assert d2 == d1 | inside | {-board.n_of[(vm, f.decl_start)]}
+    d3 = board.recover([err], 3, d2)
+    assert d3 >= {k for k, s in board.by_k.items() if s.path == vm}
+    d4 = board.recover([err], 4, d3)
+    assert {-n for (p, _d), n in board.n_of.items() if p == vm} <= d4
+    d5 = board.recover([err], 5, d4)
+    assert vm in d5 and board.render(dropped=d5)[vm] == sf.source
+    assert board.recover([err], 6, d5) is None
+    texts = board.render(dropped=d3)
+    assert "JuiMutant_a15a31.on(4)" not in texts[vm] and "JuiMutant_a15a31.on(-" in texts[vm] and "private object JuiMutant_a15a31" in texts[vm]
+
+
+def test_recover_step1_follows_the_identifier_of_a_lost_smart_cast():
+    path = "app/src/main/java/x/XViewModel.kt"
+    text = ("class XViewModel {\n    fun run() {\n        if (name == null) return\n"
+            "        val n = name.length\n    }\n}\n")
+    spec = {"metadata": {"name": "X"}, "branchContracts": {"methods": {"run": {}}}}
+    plan = M.plan_scopes(F.job("android", spec, [path]), sources={path: text})
+    board = M.Board({"x": plan}, {"x": ["run"]})
+    rendered = board.render()[path].split("\n")
+    col = rendered[3].index(".length") + 1          # Kotlin points at the dot after the receiver
+    got = board.recover([CompileError(path, 4, col, "only safe calls", "/x")], 1, set())
+    conds = {k for k, s in board.by_k.items() if s.operator in M.CONDITION_OPERATORS}
+    assert got == conds and conds
