@@ -131,8 +131,8 @@ def _pid_exists(pid: int) -> bool:
 #      lock.json `children` with its start time: signalled by its process group, only while its pid still answers,
 #      its start time (ps under C / UTC) still equals the non-empty recorded one and it still leads its own group;
 #  (2) the Android build JVMs, which Gradle starts (they cannot be recorded): selected only when the marker
-#      `jui.verify.mutate.run=<token>` fullmatches the 6-hex token form, the first element of their ps command line
-#      split on whitespace is an executable named `java`, and another element equals
+#      `jui.verify.mutate.run=<token>` fullmatches the 6-hex token form, their executable (ps comm, after the last
+#      "/") is `java`, and an element of their ps command line split on whitespace equals
 #      `-Djui.verify.mutate.run=<token>`. The token is the caller's own Workdir token or the token in a work
 #      folder's name — never text read from a file.
 # This process, its own group, pid 0 and pid 1 are never signalled. `_send` is the one place a signal leaves.
@@ -156,9 +156,23 @@ def _never(pid) -> bool:
     return group is None or group == _pgid(0)
 
 
-def _send(pid: int, sig: int, group: bool) -> None:
+def _send(pid: int, sig: int, group: bool, verified: frozenset | None = None) -> None:
     """The only place a signal is sent: to `pid`'s group (`group`) or to `pid`. Refuses this process, its group,
-    pid 0 / 1 and anything that is not an int."""
+    pid 0 / 1 and anything that is not an int.
+
+    `verified` (the SIGKILL after the grace, 07 §7.2.2): the group ids checked at SIGTERM time. The group is then
+    signalled even when its leader is gone (a member that ignored SIGTERM is left), checking the group id only:
+    an int > 1, not this process's group, one of `verified`, and the group still exists."""
+    if group and verified is not None:
+        if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 1 or pid == os.getpid():
+            return
+        if pid == os.getpgrp() or pid not in verified or not _group_exists(pid):
+            return
+        try:
+            os.killpg(pid, sig)
+        except (ProcessLookupError, PermissionError, OSError):
+            pass
+        return
     if _never(pid):
         return
     try:
@@ -171,24 +185,32 @@ def _send(pid: int, sig: int, group: bool) -> None:
 
 
 def _marker_pids(marker: str) -> list[int]:
-    """(2): the processes whose ps command line, split on whitespace, starts with an executable named `java` and
-    has an element EQUAL to "-D" + marker. A marker that does not fullmatch jui.verify.mutate.run=<6 hex> selects
-    nothing (ps is not even run)."""
+    """(2): the processes whose executable is `java` — `ps -axo pid=,comm=`: comm is everything after the pid, and
+    its part after the last "/" is `java` (a path may hold spaces) — and whose `ps -axo pid=,command=` line, split
+    on whitespace, has an element EQUAL to "-D" + marker. A marker that does not fullmatch
+    jui.verify.mutate.run=<6 hex> selects nothing (ps is not even run)."""
     if not isinstance(marker, str) or not MARKER.fullmatch(marker):
         return []
     want = "-D" + marker
     code, out, _err = proc.capture(["ps", "-axo", "pid=,command="])
     if code != 0:
         return []
-    pids = []
+    marked = []
     for line in out.splitlines():
         pid_text, _sp, command = line.strip().partition(" ")
-        if not pid_text.isdigit() or _never(int(pid_text)):
-            continue
-        parts = command.split()
-        if parts and os.path.basename(parts[0]) == "java" and want in parts[1:]:
-            pids.append(int(pid_text))
-    return pids
+        if pid_text.isdigit() and want in command.split() and not _never(int(pid_text)):
+            marked.append(int(pid_text))
+    if not marked:
+        return []
+    code, out, _err = proc.capture(["ps", "-axo", "pid=,comm="])
+    if code != 0:
+        return []
+    java = set()
+    for line in out.splitlines():
+        pid_text, _sp, comm = line.strip().partition(" ")
+        if pid_text.isdigit() and comm.strip().rsplit("/", 1)[-1] == "java":
+            java.add(int(pid_text))
+    return [p for p in marked if p in java]
 
 
 def _child_ok(child) -> bool:
@@ -231,9 +253,9 @@ def stop(token: str | None, children: list, grace_s: float = KILL_GRACE_S) -> No
         if not any(remaining(kind, pid) for kind, pid in sent):
             return
         time.sleep(0.2)
-    for kind, pid in sent:
-        if kind == "child" and _group_exists(pid):
-            _send(pid, signal.SIGKILL, group=True)
+    verified = frozenset(pid for kind, pid in sent if kind == "child")
+    for pid in sorted(verified):
+        _send(pid, signal.SIGKILL, group=True, verified=verified)
     for pid in _marker_pids(marker):
         _send(pid, signal.SIGKILL, group=False)
 
@@ -381,6 +403,7 @@ class Workdir:
     _observing: bool = False
     _held: object = None
     _start: object = False                          # this process's procStart, read once (None when ps failed)
+    _real: str | None = None                        # the real path of the directory acquire made
 
     @property
     def marker(self) -> str:
@@ -417,15 +440,20 @@ class Workdir:
         return delete_simulator_guarded(udid, self.simulator_name)
 
     def remove_inside(self, name: str) -> bool:
-        """Remove <work>/<name> (a direct child of this work directory, e.g. clone / web) and nothing else."""
+        """Remove <work>/<name> (a direct child of this work directory, e.g. clone / web) and nothing else. This
+        work directory must still be the one acquire made: a real directory (not a link) of the work-directory
+        name form whose real path is the one recorded then."""
         if not name or "/" in name or name in (".", ".."):
             return False
-        target = Path(self.path) / name
+        here = Path(self.path)
+        if os.path.islink(here) or not here.is_dir() or not _WORK_NAME.fullmatch(here.name):
+            return False
+        if self._real is None or os.path.realpath(here) != self._real:
+            return False
+        target = here / name
         if os.path.islink(target):
             os.unlink(target)
             return True
-        if os.path.realpath(target.parent) != os.path.realpath(self.path):
-            return False
         return _remove(target) if target.exists() else True
 
     def observe(self, event: str, pid: int) -> None:
@@ -513,6 +541,7 @@ def acquire(root: Path, store_key: str, platform: str, lock_wait: int, *, base: 
                 except FileExistsError:
                     continue
             work = Workdir(path, token, os.getpid(), platform, _lock_cm=cm)
+            work._real = os.path.realpath(path)
             work._write_lock()
             for d in ("logs", "tmp", "reach", "switch"):
                 (path / d).mkdir(mode=0o700, exist_ok=True)

@@ -116,13 +116,18 @@ class PS:
     """A stand-in for proc.capture: `ps -axo pid=,command=` prints `table`, `ps -o lstart=` prints `starts[pid]`;
     every argv is recorded."""
 
-    def __init__(self, table="", starts=None):
+    def __init__(self, table="", starts=None, comm=None):
         self.table, self.starts, self.calls = table, starts or {}, []
+        self.comm = comm                     # pid -> executable path (default: the command's first word)
 
     def __call__(self, argv, **kw):
         self.calls.append(list(argv))
-        if argv[-2:] == ["-axo", "pid=,command="] or argv[1:3] == ["-axo", "pid=,command="]:
+        if argv[-2:] == ["-axo", "pid=,command="]:
             return 0, self.table, ""
+        if argv[-2:] == ["-axo", "pid=,comm="]:
+            comm = self.comm if self.comm is not None else {
+                int(line.split()[0]): line.split()[1] for line in self.table.splitlines() if len(line.split()) > 1}
+            return 0, "".join(f"{pid} {path}\n" for pid, path in comm.items()), ""
         if "lstart=" in argv:
             return 0, self.starts.get(int(argv[-1]), "") + "\n", ""
         return 1, "", "not stubbed"
@@ -238,13 +243,13 @@ def test_r6_null_is_written_when_ps_cannot_tell(tmp_path, monkeypatch, no_real_k
 
 # --- what may be stopped (07 §7.2.2 step 2; the orchestrator's rules A and B) ---
 
-def _stub_processes(monkeypatch, groups: dict, starts: dict, table: str = ""):
+def _stub_processes(monkeypatch, groups: dict, starts: dict, table: str = "", comm=None):
     """Fake pids: os-level reads (exists, group, start) answer from these tables; nothing real is touched."""
     me_group = wd._pgid(0)
     monkeypatch.setattr(wd, "_pid_exists", lambda pid: pid in groups)
     monkeypatch.setattr(wd, "_group_exists", lambda pgid: pgid in groups.values())
     monkeypatch.setattr(wd, "_pgid", lambda pid: me_group if pid == 0 else groups.get(pid))
-    ps = PS(table=table, starts=starts)
+    ps = PS(table=table, starts=starts, comm=comm)
     monkeypatch.setattr(proc, "capture", ps)
     return ps
 
@@ -273,7 +278,7 @@ def test_s6_r1_an_unrelated_process_with_a_file_of_the_work_directory_open_is_no
                          starts={}, table=table)
     work.kill_marked()                                   # this run's own token and (no) children
     assert no_real_kills.sends == []
-    assert ps.calls == [["ps", "-axo", "pid=,command="]]
+    assert ps.calls == [["ps", "-axo", "pid=,command="]]          # nothing carries the marker: no second look
     work.close()                                         # still with the stand-ins: nothing is sent
 
 
@@ -538,3 +543,88 @@ def test_s1_the_sweep_rereads_the_list_and_checks_each_device(tmp_path, no_real_
                       live_one: f"jsonui-verify-mutate-{os.getpid()}-{token()}"})
     wd.sweep(root)
     assert sorted(rec.deleted) == sorted([recorded_ok, abandoned])
+
+
+# --- recheck 3: X1, X2 ---
+
+def test_x2_the_executable_is_read_from_comm_and_may_hold_spaces(monkeypatch, no_real_kills):
+    tok = token()
+    marker = f"-Djui.verify.mutate.run={tok}"
+    F = FAKE
+    studio = "/Applications/Android Studio.app/Contents/jbr/Contents/Home/bin/java"
+    table = (f"{F + 1} {studio} -Xmx2g {marker}\n{F + 2} /usr/bin/javac {marker}\n{F + 3} ./gradlew {marker}\n"
+             f"{F + 4} /bin/sh -c x {marker}\n{F + 5} grep {marker}\n{F + 6} java -Xmx1g {marker}\n")
+    comm = {F + 1: studio, F + 2: "/usr/bin/javac", F + 3: "./gradlew", F + 4: "/bin/sh", F + 5: "grep", F + 6: "java"}
+    _stub_processes(monkeypatch, groups={F + i: F + i for i in range(1, 7)}, starts={}, table=table, comm=comm)
+    assert wd._marker_pids(f"jui.verify.mutate.run={tok}") == [F + 1, F + 6]
+
+
+class _Groups:
+    """os.killpg stand-in (over the net's guard): which groups exist, and every signal recorded."""
+
+    def __init__(self, existing):
+        self.existing, self.calls = set(existing), []
+
+    def __call__(self, pgid, sig):
+        self.calls.append((pgid, sig))
+        if pgid not in self.existing:
+            raise ProcessLookupError(pgid)
+
+
+def test_x1_sigkill_reaches_a_verified_group_whose_leader_is_gone(monkeypatch, no_real_kills):
+    groups = _Groups({FAKE + 1, FAKE + 2, os.getpgrp()})
+    monkeypatch.setattr(os, "killpg", groups)
+    send = REAL["_send"]
+    verified = frozenset({FAKE + 1, os.getpgrp(), 1})
+    send(FAKE + 1, signal.SIGKILL, True, verified)               # leader reaped: getpgid would fail; group is left
+    send(FAKE + 2, signal.SIGKILL, True, verified)               # a group not seen at SIGTERM
+    send(os.getpgrp(), signal.SIGKILL, True, verified)           # our own group
+    send(1, signal.SIGKILL, True, verified)                      # pgid 1
+    send(FAKE + 3, signal.SIGKILL, True, frozenset({FAKE + 3}))  # gone
+    assert [c for c in groups.calls if c[1] != 0] == [(FAKE + 1, signal.SIGKILL)]
+
+
+def test_x1_stop_sends_sigkill_to_the_group_after_its_leader_ended(monkeypatch, no_real_kills):
+    rec = no_real_kills
+    child = FAKE + 1
+    _stub_processes(monkeypatch, groups={child: child}, starts={child: "S"})
+    alive = {"leader": True}
+    monkeypatch.setattr(wd, "_pid_exists", lambda pid: pid == child and alive["leader"])
+    monkeypatch.setattr(wd, "_group_exists", lambda pgid: pgid == child)       # a member is left
+
+    def send(pid, sig, group, verified=None):
+        rec.sends.append((pid, sig, group, verified))
+        alive["leader"] = False                                                 # the leader goes on SIGTERM
+    monkeypatch.setattr(wd, "_send", send)
+    wd.stop(None, [{"pid": child, "procStart": "S"}], grace_s=0.2)
+    assert rec.sends == [(child, signal.SIGTERM, True, None), (child, signal.SIGKILL, True, frozenset({child}))]
+
+
+def test_remove_inside_only_in_the_directory_acquire_made(tmp_path, no_real_kills):
+    work = wd.acquire(tmp_path / "W", KEY, "web", 1)
+    (Path(work.path) / "clone").mkdir()
+    assert work.remove_inside("clone") and not (Path(work.path) / "clone").exists()
+    for bad in ("", ".", "..", "a/b"):
+        assert work.remove_inside(bad) is False
+    real = work.path
+    elsewhere = tmp_path / "elsewhere"
+    (elsewhere / "clone").mkdir(parents=True)
+    work.path = elsewhere                                      # not the directory acquire made
+    assert work.remove_inside("clone") is False and (elsewhere / "clone").exists()
+    link = tmp_path / "W" / KEY / f"web-{os.getpid()}-{token()}"
+    link.symlink_to(elsewhere)
+    work.path = link                                           # a link of the right form
+    assert work.remove_inside("clone") is False and (elsewhere / "clone").exists()
+    link.unlink()
+    work.path = real
+    work.close()
+
+
+def test_the_net_refuses_killpg_of_this_process_group(no_real_kills):
+    for target in (os.getpgrp(), os.getpid()):
+        with pytest.raises(AssertionError):
+            os.killpg(target, signal.SIGCONT)
+    with pytest.raises(AssertionError):
+        os.kill(os.getpid(), signal.SIGCONT)                    # not one of the interrupt signals
+    assert len(no_real_kills.refused) == 3
+    no_real_kills.refused.clear()
