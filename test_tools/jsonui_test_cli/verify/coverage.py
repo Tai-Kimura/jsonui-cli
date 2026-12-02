@@ -108,9 +108,77 @@ def read_web(out: Path, ctx: CoverageContext) -> CoverageResult:
     return CoverageResult(True, None, files)
 
 
-def read_android(out: Path, ctx: CoverageContext) -> CoverageResult:
-    """<out>/jacoco.xml (06 §8.2)."""
-    raise NotImplementedError("android: L1 §8.2")
+def _source_index(ctx: CoverageContext) -> dict[str, list[Path]]:
+    """file name -> [paths] of the *.kt / *.java under the source roots (06 §8.2 step 3)."""
+    index: dict[str, list[Path]] = {}
+    for root in ctx.source_roots:
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames[:] = [d for d in dirnames if d not in ("build", ".gradle", ".kotlin")]
+            for name in filenames:
+                if name.endswith((".kt", ".java")):
+                    index.setdefault(name, []).append(Path(dirpath) / name)
+    return index
+
+
+def _declared_package(path: Path) -> str | None:
+    from .runners import kotlin_package
+    return kotlin_package(path)
+
+
+def read_android(out: Path, ctx: CoverageContext, exec_path: Path | None = None) -> CoverageResult:
+    """<out>/jacoco.xml (06 §8.2): {line: (mi, ci, mb, cb)} per source file, resolved through the source roots."""
+    import xml.etree.ElementTree as ET
+    out = Path(out)
+    xml = out / "jacoco.xml"
+    if not xml.exists():
+        unavailable = out / "jacoco-unavailable.txt"
+        if unavailable.exists():
+            return unmeasured(unavailable.read_text(encoding="utf-8", errors="replace").strip())
+        if exec_path is not None and not Path(exec_path).exists():
+            return unmeasured(f"no JaCoCo execution data at {exec_path} — enable unit-test coverage for the variant "
+                              "or correct test.verify.android.jacoco.exec")
+        return unmeasured("the JaCoCo report was not written (see the Gradle log)")
+    index = _source_index(ctx)
+    files: dict[str, FileCoverage] = {}
+    unresolved = 0
+    package = None
+    try:
+        for event, el in ET.iterparse(xml, events=("start", "end")):
+            if event == "start" and el.tag == "package":
+                package = (el.get("name") or "").replace("/", ".")
+            elif event == "end" and el.tag == "sourcefile":
+                name = el.get("name") or ""
+                lines = {}
+                for ln in el.iter("line"):
+                    try:
+                        lines[int(ln.get("nr"))] = (int(ln.get("mi", 0)), int(ln.get("ci", 0)),
+                                                    int(ln.get("mb", 0)), int(ln.get("cb", 0)))
+                    except (TypeError, ValueError):
+                        continue
+                cands = index.get(name, [])
+                if len(cands) > 1:
+                    cands = [c for c in cands if _declared_package(c) == package]
+                if len(cands) != 1:
+                    unresolved += 1
+                elif keeps(cands[0], ctx):
+                    real = Path(record.canonical_path(cands[0]))
+                    try:
+                        rec = record.record_path(real, ctx.repo_root)
+                    except ValueError:
+                        rec = str(real)
+                    files[str(real)] = FileCoverage(real, rec, sum(1 for v in lines.values() if v[1] > 0), lines)
+                el.clear()
+            elif event == "end" and el.tag == "package":
+                el.clear()
+    except (ET.ParseError, OSError) as e:
+        return unmeasured(f"the JaCoCo report cannot be read: {e}")
+    result = CoverageResult(True, None, files)
+    if unresolved:
+        result.notes = [f"jacoco: {unresolved} source file(s) could not be resolved"]
+    if not any(fc.executed_lines > 0 for fc in files.values()):
+        return unmeasured("the JaCoCo report is all zero — Robolectric needs isIncludeNoLocationClasses = true, "
+                          "or jacoco.classDirs does not match the classes that ran")
+    return result
 
 
 def read_ios(derived_data: Path, out: Path, ctx: CoverageContext) -> CoverageResult:
