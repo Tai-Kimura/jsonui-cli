@@ -96,6 +96,7 @@ def check_register(app: Path, work: Path, monkeypatch, platform: str, vm: str, g
     assert workdir.tree_digest(app) == before
     assert not list(work.rglob("lock.json"))
     assert tokens and left_behind(tokens) == []
+    assert not [d for d in work.rglob("*") if d.is_dir() and any(d.name.endswith("-" + t) for t in tokens)]
     first_rows, first_unit = _detected(doc)
 
     # 7: cached, and only locate_store's git ran
@@ -138,3 +139,5 @@ def check_register(app: Path, work: Path, monkeypatch, platform: str, vm: str, g
     assert [r[:3] for r in rows] == [r[:3] for r in first_rows] and [u[:3] for u in unit] == [u[:3] for u in first_unit]
     assert workdir.tree_digest(app) != before   # (the comment commit) — and still nothing left behind
     assert not list(work.rglob("lock.json")) and left_behind(tokens) == []
+    # no work directory of this test's runs is left, with or without its lock.json (the review's z5)
+    assert not [d for d in work.rglob("*") if d.is_dir() and any(d.name.endswith("-" + t) for t in tokens)]

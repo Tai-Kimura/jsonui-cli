@@ -195,8 +195,30 @@ _KOTLIN_BRANCHES_CLASS = re.compile(r"\bclass\s+(\w+BranchesTest)\b")
 _SWIFT_BRANCHES_CLASS = re.compile(r"\bclass\s+(\w+BranchesTest)\b")
 
 
-KOTLIN_ROW_CLEAR = (' @get:org.junit.Rule val juiMutantRowClear = object : org.junit.rules.ExternalResource()'
-                    ' { override fun after() { System.clearProperty("jui.mutant.row") } };')
+def kotlin_row_clear(nested_name: str) -> str:
+    """The rule that clears the mark after each test (07 §6.5), named per class: juiMutantRowClear_<8 hex of the sha1 of
+    the class's nested name> (a base class and a class extending it may both hold tests)."""
+    tag = hashlib.sha1(nested_name.encode("utf-8")).hexdigest()[:8]
+    return (f' @get:org.junit.Rule val juiMutantRowClear_{tag} = object : org.junit.rules.ExternalResource()'
+            ' { override fun after() { System.clearProperty("jui.mutant.row") } };')
+
+
+_JUNIT4 = re.compile(r"^\s*import\s+org\.junit\.Test\s*;?\s*$|@org\.junit\.Test\b", re.M)
+
+
+def kotlin_is_junit4(text: str) -> bool:
+    """The file's tests are JUnit 4 (07 §6.5): it imports org.junit.Test or writes @org.junit.Test. A JUnit 5 class gets
+    no rule and no mark (the rule would not run there), so its tests' reach is unknown."""
+    return _JUNIT4.search(text) is not None
+
+
+def _nested_name(bl, i: int) -> str:
+    names = []
+    while i is not None:
+        if bl[i].kind == "type" and bl[i].name:
+            names.append(bl[i].name)
+        i = bl[i].parent
+    return ".".join(reversed(names))
 
 
 def kotlin_mark(cls: str, name: str) -> str:
@@ -244,10 +266,14 @@ def mark_generated_tests(text: str, language: str) -> tuple[str, set[tuple[str, 
     cls = m.group(1)
     positions = [(h.end() - 1, mark(cls, h.group("name"))) for h in heads]
     if language == "kotlin":
-        opened = _kotlin_class_open(blocks(mask(text, "kotlin"), "kotlin"), cls, heads[0].start())
+        if not kotlin_is_junit4(text):
+            return text, set()
+        bl = blocks(mask(text, "kotlin"), "kotlin")
+        opened = _kotlin_class_open(bl, cls, heads[0].start())
         if opened is None:
             return text, set()
-        positions.append((opened, KOTLIN_ROW_CLEAR))
+        index = next(i for i, b in enumerate(bl) if b.kind == "type" and b.open == opened)
+        positions.append((opened, kotlin_row_clear(_nested_name(bl, index))))
     return _insert(text, positions), {(cls, h.group("name")) for h in heads}
 
 
@@ -259,6 +285,8 @@ def mark_unit_tests(text: str, language: str) -> tuple[str, set[tuple[str, str]]
     marked: set[tuple[str, str]] = set()
     positions: list[tuple[int, str]] = []
     if language == "kotlin":
+        if not kotlin_is_junit4(text):
+            return text, marked
         bl = blocks(mask(text, "kotlin"), "kotlin")
         ruled: set[int] = set()
         for m in _kotlin_test_funs(_without_comments(text, nested_blocks=True)):
@@ -276,19 +304,21 @@ def mark_unit_tests(text: str, language: str) -> tuple[str, set[tuple[str, str]]
             positions.append((body.open, kotlin_mark(owner.name, name)))
             if owner.open not in ruled:
                 ruled.add(owner.open)
-                positions.append((owner.open, KOTLIN_ROW_CLEAR))
+                positions.append((owner.open, kotlin_row_clear(_nested_name(bl, parent))))
             marked.add((owner.name, name))
     elif language == "swift":
         bl = blocks(mask(text, "swift"), "swift")
         index = {id(b): i for i, b in enumerate(bl)}
         for cls, name in _swift_tests(text):
+            if not name.startswith("test"):   # a helper (makeSUT()...): XCTest does not run it as a test
+                continue
             body = None
             for c in class_bodies(bl, cls, "swift"):
                 ci = index[id(c)]
                 body = next((b for b in bl if b.parent == ci and b.kind == "func" and b.name == name), None)
                 if body is not None:
                     break
-            if body is None:
+            if body is None or "->" in text[body.head_start:body.open]:   # a value-returning function is no test
                 continue
             positions.append((body.open, swift_mark(cls, name)))
             marked.add((cls, name))

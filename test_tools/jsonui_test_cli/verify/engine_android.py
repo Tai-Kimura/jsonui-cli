@@ -109,12 +109,15 @@ def compile_errors(text: str, to_record) -> list[CompileError]:
     """The Kotlin error lines of a build's output (07 §7.6), and the warning lines too when warnings are errors.
     to_record(real path) -> record path or None."""
     out = []
-    found = list(KOTLIN_ERROR.finditer(text))
-    if KOTLIN_WERROR in text:
-        found += list(KOTLIN_WARNING.finditer(text))
-    for m in found:
+    for m in KOTLIN_ERROR.finditer(text):
         real = os.path.realpath(m.group("path"))
         out.append(CompileError(to_record(real), int(m.group("line")), int(m.group("col")), m.group("msg"), real))
+    if KOTLIN_WERROR in text:   # only a switched file's warnings are errors; other modules' own warnings are not ours
+        for m in KOTLIN_WARNING.finditer(text):
+            real = os.path.realpath(m.group("path"))
+            rec = to_record(real)
+            if rec is not None:
+                out.append(CompileError(rec, int(m.group("line")), int(m.group("col")), m.group("msg"), real))
     return out
 
 
@@ -180,17 +183,36 @@ def selectors(tests: list[TestRef], baseline: bool, unit_classes: list[str]) -> 
 
 # --- the copy's paths (07 §7.2.3, §7.2.4) ---
 
+def real_existing(path: str) -> str:
+    """realpath of the part of path that exists, with the rest appended as it is (07 §7.2.4: compared on real paths)."""
+    head, rest = os.path.normpath(path), []
+    while not os.path.lexists(head) and os.path.dirname(head) != head:
+        head, tail_ = os.path.split(head)
+        rest.append(tail_)
+    return os.path.join(os.path.realpath(head), *reversed(rest))
+
+
+def _under(path: str, root: str) -> bool:
+    return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
+
+
 def config_path(cfg_cwd: Path, value: str, clone_root: Path, clone: Path, platform: str, key: str) -> Path:
-    """A path of the config (relative to cfg.cwd, or absolute) mapped into the copy: A = normpath(cfg.cwd / value)
-    (the value itself when absolute), outside src is unsupported-config. Never Path(copy cwd) / value: an absolute
-    value would drop the copy and point at the user's tree."""
-    a = os.path.normpath(value if os.path.isabs(value) else os.path.join(os.path.realpath(cfg_cwd), value))
+    """A path of the config (relative to cfg.cwd, or absolute) mapped into the copy (07 §7.2.4): A = normpath(cfg.cwd /
+    value) (the value itself when absolute), made real as far as it exists and compared with src's real path; outside is
+    unsupported-config. Never Path(copy cwd) / value: an absolute value would drop the copy and point at the user's
+    tree. After mapping, the copy's path must stay in the copy on its real path too (a directory on the way may be a
+    link out of the tree)."""
+    a = real_existing(value if os.path.isabs(value) else os.path.join(os.path.realpath(cfg_cwd), value))
     root = os.path.realpath(clone_root)
-    rel = os.path.relpath(a, root)
-    if rel == ".." or rel.startswith(".." + os.sep) or os.path.isabs(rel):
+    if not _under(a, root):
         raise JobFailed(None, "unsupported-config", f"test.verify.{platform}.{key} {value} is outside "
                                                     f"test.verify.mutate.cloneRoot ({root}) — widen cloneRoot")
-    return Path(clone) / rel
+    mapped = Path(clone) / os.path.relpath(a, root)
+    real = real_existing(str(mapped))
+    if not _under(real, os.path.realpath(clone)):
+        raise JobFailed(None, "unsupported-config", f"{value} resolves outside the copy ({real}) — it is reached "
+                                                    "through a link")
+    return mapped
 
 
 def checked_target(target: Path, inside: Path, shown: str) -> Path:
@@ -423,9 +445,11 @@ class AndroidEngine:
         for c in [t.container for t in tests] + (self.unit_classes.get(job.screen, []) if baseline else []):
             if c not in classes:
                 classes.append(c)
+        clone_real = os.path.realpath(self.copy_map.clone)
         for c in classes:
             for f in glob.glob(str(self.results / f"TEST-{glob.escape(c).replace('[*]', '*')}.xml")):
-                Path(f).unlink(missing_ok=True)
+                if _under(os.path.realpath(f), clone_real):   # never a file outside the copy (07 §7.2.4)
+                    Path(f).unlink(missing_ok=True)
         sel = selectors(tests, baseline, self.unit_classes.get(job.screen, []))
         so, se = self._logs(i)
         started = time.time()

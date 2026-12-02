@@ -419,8 +419,9 @@ class IosEngine:
             r, status = worst_hit(hits, status_of)
             verdicts[t] = Verdict(status, max((r.duration_ms or 0) / 1000, 0.0), (r.failure or "")[:500])
         if baseline:   # every test of the run, unit tests included (07 §8 step 5)
-            for r in rows or []:
-                self.durations[(r.container, r.name)] = max((r.duration_ms or 0) / 1000, 0.05)
+            for r in rows or []:   # several results of one test: the longest
+                k = (r.container, r.name)
+                self.durations[k] = max(self.durations.get(k, 0.05), (r.duration_ms or 0) / 1000, 0.05)
         process = "timeout" if res.timed_out else ("crash" if rows is None else "ok")
         got_reach = None
         if reach_path is not None:
