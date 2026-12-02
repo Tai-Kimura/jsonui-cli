@@ -89,7 +89,7 @@ def test_the_marks_of_the_generated_tests():
         if language == "kotlin":   # the clearing rule, once, right after the class body's "{"
             assert marked.count("juiMutantRowClear") == 1
             (line,) = [x for x in marked.splitlines() if "juiMutantRowClear" in x]
-            assert line.startswith("class RegisterBranchesTest") and line.endswith("{" + ms.KOTLIN_ROW_CLEAR)
+            assert line.startswith("class RegisterBranchesTest") and line.endswith("{" + ms.kotlin_row_clear("RegisterBranchesTest"))
         else:
             assert "UserDefaults.standard.set(" not in marked
 
@@ -108,7 +108,7 @@ def test_the_marks_of_the_unit_tests():
 
 def test_names_are_escaped_and_a_test_without_a_class_is_not_marked():
     assert ms.kotlin_mark("T", 'a "b" $c\\') == ' System.setProperty("jui.mutant.row", "T#a \\"b\\" \\$c\\\\");'
-    k = "class T {\n    @Test fun inside() {\n    }\n}\n@Test fun loose() {\n}\n"
+    k = "import org.junit.Test\n\nclass T {\n    @Test fun inside() {\n    }\n}\n@Test fun loose() {\n}\n"
     marked, got = ms.mark_unit_tests(k, "kotlin")
     assert '@Test fun inside() { System.setProperty("jui.mutant.row", "T#inside");' in marked
     assert got == {("T", "inside")}                                   # loose got no mark: its reach is unknown
@@ -341,10 +341,14 @@ SWIFT_TWO_CLASSES = """import XCTest
 @testable import Lib
 
 nonisolated final class ATests: XCTestCase {
+    func makeSUT() -> Int { Code.f(8) }
+    func helper() { _ = Code.f(9) }
     override func setUp() { _ = Code.f(2) }
     override func tearDown() { _ = Code.f(3) }
     @MainActor func test_one() {
         _ = Code.f(4)
+        _ = makeSUT()
+        helper()
     }
     @MainActor func test_two_async() async throws {
         try await Task.sleep(nanoseconds: 1_000_000)
@@ -396,6 +400,8 @@ def test_swift_marks_are_cleared_after_each_test(tmp_path, isolation):
     lines = set(reach.read_text(encoding="utf-8").splitlines())
     assert {"\t-2", "\t-3", "\t-6"} <= lines                      # setUp and tearDown: unmarked
     assert {"ATests/test_one\t-4", "ATests/test_two_async\t-5", "BTests/test_b\t-7"} <= lines
+    # the helpers carry no mark of their own: what they reach goes to the test that called them (the review's X1)
+    assert {"ATests/test_one\t-8", "ATests/test_one\t-9"} <= lines
     assert not any(x.endswith("\t-6") and x != "\t-6" for x in lines)
 
 
@@ -420,3 +426,63 @@ def test_kotlin_werror_names_the_warning_a_mutant_made(tmp_path):
     errs = ea.compile_errors(out, lambda real: "W.kt" if real == os.path.realpath(src) else None)
     assert [(e.path, e.line) for e in errs] == [("W.kt", 4)], out[-2000:]
     assert ea.classify(False, out, False) == "build_error"
+
+
+
+def test_only_xctest_test_methods_get_a_mark():
+    """The review's X1: _swift_tests returns every argument-less method; only test… methods without a return value
+    are marked (a helper's mark would match no test, and a one-expression body would stop compiling)."""
+    sw = ("import XCTest\n\nnonisolated final class T: XCTestCase {\n"
+          "    func makeSUT() -> Int { 1 }\n    func helper() {}\n    func testValue() -> Int { 2 }\n"
+          "    func test_a() {\n    }\n}\n")
+    marked, got = ms.mark_unit_tests(sw, "swift")
+    assert got == {("T", "test_a")} and marked.count("JuiMutantRow") == 2
+    assert "func makeSUT() -> Int { 1 }" in marked and "func helper() {}" in marked
+
+
+def test_junit5_classes_get_no_rule_and_no_mark():
+    """The review's z3: a JUnit 4 rule does not run under Jupiter, so a JUnit 5 file is left unmarked (unknown)."""
+    k = "import org.junit.jupiter.api.Test\n\nclass T {\n    @Test fun a() {\n    }\n}\n"
+    assert ms.mark_unit_tests(k, "kotlin") == (k, set())
+    assert ms.kotlin_is_junit4("class T {\n    @org.junit.Test fun a() {\n    }\n}\n")
+    assert not ms.kotlin_is_junit4(k)
+    k4 = "import org.junit.Test\n\nclass T {\n    @Test fun a() {\n    }\n}\n"
+    assert ms.mark_unit_tests(k4, "kotlin")[1] == {("T", "a")}
+
+
+KOTLIN_BASE_AND_SUB = """package probe
+
+import org.junit.Test
+
+open class BaseTest {
+  @Test fun base() {
+    Code.f(1)
+  }
+}
+
+class SubTest : BaseTest() {
+  @Test fun sub() {
+    Code.f(2)
+  }
+}
+"""
+
+
+def test_a_base_class_and_its_subclass_both_marked_compile(tmp_path):
+    """The review's Y1: each class gets its own rule name, so two marked classes where one extends the other compile
+    under -Werror."""
+    from tests import _android_runtime as ar
+    from tests import _toolchain as tc
+    compiler_cp, target_cp = ar.classpath()
+    tests, got = ms.mark_unit_tests(KOTLIN_BASE_AND_SUB, "kotlin")
+    assert got == {("BaseTest", "base"), ("SubTest", "sub")}
+    assert ms.kotlin_row_clear("BaseTest") != ms.kotlin_row_clear("SubTest")
+    tag = ms.file_tag("app/src/main/java/probe/Code.kt")
+    (tmp_path / "Code.kt").write_text("package probe\n\nobject Code {\n"
+                                      f"    fun f(k: Int): Int {{ JuiMutant_{tag}.on(-k); return k }}\n}}\n"
+                                      + ms.kotlin_switch(tag, tmp_path, set()), encoding="utf-8")
+    (tmp_path / "Tests.kt").write_text(tests, encoding="utf-8")
+    done = subprocess.run([str(tc.JAVA), "-cp", compiler_cp, "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler", "-Werror",
+                           "-no-stdlib", "-cp", target_cp, "-d", str(tmp_path / "out"), str(tmp_path / "Code.kt"),
+                           str(tmp_path / "Tests.kt")], capture_output=True, text=True, timeout=900)
+    assert done.returncode == 0, (done.stdout + done.stderr)[-3000:]
