@@ -600,6 +600,30 @@ def test_x1_stop_sends_sigkill_to_the_group_after_its_leader_ended(monkeypatch, 
     assert rec.sends == [(child, signal.SIGTERM, True, None), (child, signal.SIGKILL, True, frozenset({child}))]
 
 
+def test_a_group_seen_gone_while_waiting_gets_no_sigkill(monkeypatch, no_real_kills):
+    """A group that was empty once during the wait is not signalled again, even if its number exists again by
+    the deadline (it could be an unrelated group reusing the id)."""
+    rec = no_real_kills
+    gone_once, stays = FAKE + 11, FAKE + 12
+    _stub_processes(monkeypatch, groups={gone_once: gone_once, stays: stays},
+                    starts={gone_once: "S", stays: "S"})
+    checks = {gone_once: 0}
+
+    def group_exists(pgid):
+        if pgid == gone_once:
+            checks[gone_once] += 1
+            return checks[gone_once] != 1                       # gone at the first look, back afterwards
+        return pgid == stays
+    monkeypatch.setattr(wd, "_group_exists", group_exists)
+
+    def send(pid, sig, group, verified=None):
+        rec.sends.append((pid, sig, group, verified))
+    monkeypatch.setattr(wd, "_send", send)
+    wd.stop(None, [{"pid": gone_once, "procStart": "S"}, {"pid": stays, "procStart": "S"}], grace_s=0.5)
+    kills = [s for s in rec.sends if s[1] == signal.SIGKILL]
+    assert kills == [(stays, signal.SIGKILL, True, frozenset({stays}))]
+
+
 def test_remove_inside_only_in_the_directory_acquire_made(tmp_path, no_real_kills):
     work = wd.acquire(tmp_path / "W", KEY, "web", 1)
     (Path(work.path) / "clone").mkdir()
