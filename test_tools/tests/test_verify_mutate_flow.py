@@ -102,7 +102,11 @@ def _go(w):
 
 
 def _rows(doc):
-    return [(r["branch"], r["also"], r["detected"], r["killer"], r["mutantsTried"]) for r in doc["rows"]]
+    """Every field of every row; `method` is onSubmit for the table's rows (checked here, then left out)."""
+    assert all(set(r) == {"method", "branch", "also", "detected", "killer", "mutantsTried"} for r in doc["rows"])
+    assert [r["method"] for r in doc["rows"]][:4] == ["onSubmit"] * 4
+    return [(r["branch"], r["also"], r["detected"], r["killer"], r["mutantsTried"]) for r in doc["rows"]
+            if r["method"] == "onSubmit"]
 
 
 def _id(k):
@@ -384,3 +388,127 @@ def test_a_per_pair_prepare_failure(tmp_path, monkeypatch):
                    ("prepare", "second", ("c",))]
     assert held == [1] and removed == ["clone", "web"]
     assert any(x.startswith("verify mutate: a [web] failed — web/src/x.ts resolves outside the copy") for x in lines)
+
+
+def _prep_world(tmp_path, monkeypatch, engines):
+    log = []
+    for e in engines:
+        e.log = log
+    runner = mt._Run(tmp_path, mt.MutateOptions(), (lines := []).append, None)
+    runner.say = lines.append
+    runner.store = SimpleNamespace(repo_root=str(tmp_path), dir=str(tmp_path), key="0" * 16)
+    pairs = [mt.Pair(s, "web", mt.PairReport(s, "web"), run={"inputs": {"files": []}}) for s in ("a", "b", "c")]
+    jobs = {s: Job(s, "web", None, {}, {}) for s in ("a", "b", "c")}
+    work = SimpleNamespace(path=tmp_path, remove_inside=lambda n: log.append(("remove", n)))
+    rest = list(engines[1:])
+    monkeypatch.setattr(mt._Run, "_engine", lambda self, *a: rest.pop(0))
+    return runner, pairs, jobs, work, log, lines
+
+
+def test_e3_a_failure_in_the_second_prepare_then_a_third_succeeds(tmp_path, monkeypatch):
+    from jsonui_test_cli.verify.mutate_types import JobFailed
+    e1 = _PrepEngine("e1", None, JobFailed("a", "unsupported-config", "x"))
+    e2 = _PrepEngine("e2", None, JobFailed("b", "inputs-changed", "web/src/b.ts changed after the run record"))
+    e3 = _PrepEngine("e3", None)
+    runner, pairs, jobs, work, log, lines = _prep_world(tmp_path, monkeypatch, [e1, e2, e3])
+    current = {"engine": e1}
+    live = runner._prepare(current, "web", pairs, jobs, work, None, SimpleNamespace())
+    assert [p.screen for p in live] == ["c"] and current["engine"] is e3
+    assert [(p.report.state, p.report.reason) for p in pairs[:2]] == [("failed", "unsupported-config"),
+                                                                       ("skipped", "inputs-changed")]
+    assert pairs[1].report.text.startswith("inputs changed during the run (") and \
+        pairs[1].report.text.endswith(") — nothing written")
+    assert log == [("prepare", "e1", ("a", "b", "c")), ("close", "e1"), ("remove", "clone"), ("remove", "web"),
+                   ("prepare", "e2", ("b", "c")), ("close", "e2"), ("remove", "clone"), ("remove", "web"),
+                   ("prepare", "e3", ("c",))]
+
+
+def test_e3_a_failure_naming_no_pair_after_a_recovery_fails_the_rest(tmp_path, monkeypatch):
+    from jsonui_test_cli.verify.mutate_types import JobFailed
+    e1 = _PrepEngine("e1", None, JobFailed("a", "unsupported-config", "x"))
+    e2 = _PrepEngine("e2", None, JobFailed(None, "build-failed", "the build of the copy failed (exit 1): e"))
+    runner, pairs, jobs, work, log, lines = _prep_world(tmp_path, monkeypatch, [e1, e2])
+    current = {"engine": e1}
+    assert runner._prepare(current, "web", pairs, jobs, work, None, SimpleNamespace()) == []
+    assert current["engine"] is e2                         # the replacement: _platform's finally closes it
+    assert [(p.report.state, p.report.reason) for p in pairs] == [("failed", "unsupported-config"),
+                                                                   ("failed", "build-failed"),
+                                                                   ("failed", "build-failed")]
+
+
+def test_e3_platform_closes_every_engine_once(tmp_path, monkeypatch):
+    """_platform with a fake work and engines: each engine is closed exactly once, the last by the finally."""
+    from jsonui_test_cli.verify.mutate_types import JobFailed
+    e1 = _PrepEngine("e1", None, JobFailed("a", "unsupported-config", "x"))
+    e2 = _PrepEngine("e2", None, JobFailed(None, "build-failed", "boom"))
+    log = []
+    e1.log = e2.log = log
+    engines = [e1, e2]
+    monkeypatch.setattr(mt._Run, "_engine", lambda self, *a: engines.pop(0))
+
+    class Work(SimpleNamespace):
+        def release(self):
+            pass
+
+        def close(self, out=None):
+            log.append(("work.close",))
+
+        def remove_inside(self, n):
+            log.append(("remove", n))
+
+    work = Work(path=tmp_path, keep=False)
+    monkeypatch.setattr("jsonui_test_cli.verify.workdir.acquire", lambda *a, **k: work)
+    monkeypatch.setattr("jsonui_test_cli.verify.workdir.work_root", lambda: tmp_path)
+    runner = mt._Run(tmp_path, mt.MutateOptions(), (lines := []).append, None)
+    runner.say = lines.append
+    runner.store = SimpleNamespace(key="0" * 16, repo_root=str(tmp_path), dir=str(tmp_path))
+    pairs = [mt.Pair(s, "web", mt.PairReport(s, "web"), run={"expected": []}) for s in ("a", "b")]
+    for p in pairs:
+        p.report.state = "ready"
+    monkeypatch.setattr(mt._Run, "_job", lambda self, pair: Job(pair.screen, "web", None, {}, {}))
+    plan = M.ScopePlan()
+    plan.units = ["method:m"]
+    plan[PATH] = []
+    monkeypatch.setattr(mt.mx, "plan_scopes", lambda job, **kw: plan)
+    monkeypatch.setattr(mt.mx, "Board", lambda plans, orders, work=None: SimpleNamespace(
+        pairs={s: SimpleNamespace(mutants=[]) for s in plans}, k=lambda site: 0,
+        numbers_json=lambda ids: {}, render=lambda paths, dropped: {}, recover=None))
+    runner._platform("web", pairs)
+    closes = [x for x in log if x[0] in ("close", "work.close")]
+    assert closes == [("close", "e1"), ("close", "e2"), ("work.close",)]
+
+
+def test_d1_after_an_unexpected_error_later_platforms_still_print_their_pairs(tmp_path, monkeypatch):
+    def start(self):
+        self.store = SimpleNamespace(dir=str(tmp_path), repo_root=str(tmp_path), key="0" * 16)
+        self.mcfg = SimpleNamespace(budget_minutes=0, screen_budget_minutes={"web": 0, "android": 0})
+        self.plan = SimpleNamespace(platforms=["web", "android"])
+
+    def pairs(self):
+        web = mt.Pair("s", "web", mt.PairReport("s", "web"), cfg=object())
+        android = mt.Pair("s", "android", mt.PairReport("s", "android"), cfg=object())
+        return [web, android]
+
+    def check(pair, store, o, app):
+        if pair.platform == "android":
+            pair.report.state, pair.report.reason = "skipped", "no-run-record"
+            pair.report.text = "no run record (run `jsonui-test verify run s --platform android` first)"
+        else:
+            pair.report.state = "ready"
+
+    def platform(self, name, ready):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(mt._Run, "start", start)
+    monkeypatch.setattr(mt._Run, "pairs", pairs)
+    monkeypatch.setattr(mt.vconfig, "load", lambda app, p: object())
+    monkeypatch.setattr(mt, "check_preconditions", check)
+    monkeypatch.setattr(mt._Run, "_platform", platform)
+    lines = []
+    report = mt.run_mutate(tmp_path, mt.MutateOptions(screens=["s"]), progress=lines.append)
+    assert report.exit == 2
+    assert "verify mutate: s [android] skipped — no run record (run `jsonui-test verify run s --platform android` " \
+           "first)" in lines
+    android = next(p for p in report.pairs if p.platform == "android")
+    assert android.exit == 3
+    assert lines[-1].startswith("verify mutate: 2 pair(s) — 0 written, 0 cached, 1 skipped, 1 failed")
