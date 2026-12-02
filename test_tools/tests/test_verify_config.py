@@ -252,3 +252,16 @@ def test_project_platforms(tmp_path):
     assert config.project_platforms(tmp_path) == ["ios", "web"]
     _app(tmp_path, extra={"platforms": {}})
     assert config.project_platforms(tmp_path) is None
+
+
+@pytest.mark.parametrize("test_value", [None, [], "x"])
+def test_test_must_be_an_object_even_null(tmp_path, test_value):
+    app = _app(tmp_path, extra={"test": test_value})
+    with pytest.raises(VerifyConfigError, match="^test.verify must be an object$"):
+        config.load(app, "web")
+
+
+def test_verify_null_is_an_error(tmp_path):
+    app = _app(tmp_path, extra={"test": {"verify": None}})
+    with pytest.raises(VerifyConfigError, match="^test.verify must be an object$"):
+        config.load(app, "web")
