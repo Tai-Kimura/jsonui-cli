@@ -1,0 +1,149 @@
+{
+ "version": "2.0.1",
+ "type": "llvm.coverage.json.export",
+ "data": [
+  {
+   "files": [
+    {
+     "filename": "$SOURCE",
+     "summary": {
+      "lines": {
+       "count": 14,
+       "covered": 12,
+       "percent": 85.7
+      }
+     }
+    }
+   ],
+   "functions": [
+    {
+     "name": "$s6Signup17RegisterViewModelC4datavpfi",
+     "count": 3,
+     "filenames": [
+      "$SOURCE"
+     ],
+     "regions": [
+      [
+       4,
+       16,
+       4,
+       30,
+       3,
+       0,
+       0,
+       0
+      ]
+     ]
+    },
+    {
+     "name": "$s6Signup17RegisterViewModelC8onSubmityyF",
+     "count": 3,
+     "filenames": [
+      "$SOURCE"
+     ],
+     "regions": [
+      [
+       6,
+       21,
+       23,
+       6,
+       3,
+       0,
+       0,
+       0
+      ],
+      [
+       7,
+       32,
+       7,
+       42,
+       0,
+       0,
+       0,
+       0
+      ],
+      [
+       8,
+       12,
+       8,
+       30,
+       3,
+       0,
+       0,
+       0
+      ],
+      [
+       8,
+       31,
+       11,
+       10,
+       1,
+       0,
+       0,
+       0
+      ]
+     ]
+    },
+    {
+     "name": "$s6Signup17RegisterViewModelC8onSubmityyFyyYaYbScMYccfU_",
+     "count": 2,
+     "filenames": [
+      "$SOURCE"
+     ],
+     "regions": [
+      [
+       13,
+       21,
+       22,
+       10,
+       2,
+       0,
+       0,
+       0
+      ],
+      [
+       14,
+       16,
+       17,
+       14,
+       2,
+       0,
+       0,
+       0
+      ],
+      [
+       15,
+       51,
+       17,
+       14,
+       1,
+       0,
+       0,
+       0
+      ],
+      [
+       17,
+       42,
+       19,
+       14,
+       1,
+       0,
+       0,
+       0
+      ],
+      [
+       19,
+       21,
+       21,
+       14,
+       0,
+       0,
+       0,
+       0
+      ]
+     ]
+    }
+   ]
+  }
+ ]
+}

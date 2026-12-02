@@ -1,0 +1,58 @@
+{
+ "testNodes": [
+  {
+   "nodeType": "Test Plan",
+   "name": "VerifyApp",
+   "children": [
+    {
+     "nodeType": "Unit test bundle",
+     "name": "SignupTests",
+     "children": [
+      {
+       "nodeType": "Test Suite",
+       "name": "RegisterBranchesTest",
+       "children": [
+        {
+         "nodeType": "Test Case",
+         "name": "test_onSubmit_branch_1()",
+         "result": "Passed",
+         "durationInSeconds": 0.0124
+        },
+        {
+         "nodeType": "Test Case",
+         "name": "test_onSubmit_branch_3()",
+         "result": "Passed",
+         "durationInSeconds": 0.008
+        },
+        {
+         "nodeType": "Test Case",
+         "name": "test_onSubmit_branch_4()",
+         "result": "Failed",
+         "durationInSeconds": 0.031,
+         "children": [
+          {
+           "nodeType": "Failure Message",
+           "name": "XCTAssertEqual failed: (\"Register\") is not equal to (\"Login\")"
+          }
+         ]
+        },
+        {
+         "nodeType": "Test Case",
+         "name": "test_onSubmit_branch_5()",
+         "result": "Passed",
+         "durationInSeconds": 0.0096
+        },
+        {
+         "nodeType": "Test Case",
+         "name": "test_onSubmit_branch_5_also_422()",
+         "result": "Passed",
+         "durationInSeconds": 0.81
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}
