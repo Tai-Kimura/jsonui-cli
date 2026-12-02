@@ -20,12 +20,16 @@ from jsonui_test_cli.verify import mutate as mt
 from jsonui_test_cli.verify import proc, record, run
 from jsonui_test_cli.verify import run as vrun
 from tests._verify_mutate_e2e import check_register
-from tests._verify_mutate_safety import no_real_kills  # noqa: F401 (autouse: no real kill, 07 §15.4)
 from tests._verify_native import copy_app
 from tests._verify_project import isolate
 from tests.test_verify_run_executes_web import _pin
 
 VM = "web/src/viewmodels/RegisterViewModel.ts"
+
+#: 07 §15.4: this end-to-end test runs the real vitest and the real clean-up, so it is left out of conftest.py's
+#: no-real-kill net. What it can stop or delete goes through workdir's own checks (recorded children with their
+#: start time and group, a 6-hex marker on a `java` argv element, guarded simulators: none on web).
+pytestmark = pytest.mark.real_processes
 
 
 @pytest.fixture
