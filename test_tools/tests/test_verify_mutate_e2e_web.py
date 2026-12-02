@@ -20,6 +20,7 @@ from jsonui_test_cli.verify import mutate as mt
 from jsonui_test_cli.verify import proc, record, run
 from jsonui_test_cli.verify import run as vrun
 from tests._verify_mutate_e2e import check_register
+from tests._verify_mutate_safety import no_real_kills  # noqa: F401 (autouse: no real kill, 07 §15.4)
 from tests._verify_native import copy_app
 from tests._verify_project import isolate
 from tests.test_verify_run_executes_web import _pin
@@ -39,8 +40,9 @@ def app(tmp_path, monkeypatch):
 
 def _left_behind(work: Path):
     """What of the runs is still there: work directories (W/<key>/web-<pid>-<token>) and processes whose command
-    line names one."""
-    def check():
+    line names one (read only: nothing is stopped). `tokens`: check_register's own run tokens (unused here: the
+    work directory of this test alone is looked at)."""
+    def check(tokens=None):
         dirs = [str(p) for p in work.glob("*/*") if re.match(r"^(web|android|ios)-\d+-[0-9a-f]{6}$", p.name)]
         ps = subprocess.run(["ps", "-axo", "command="], capture_output=True, text=True).stdout.splitlines()
         procs = [line for line in ps if f"{work}{os.sep}" in line]
