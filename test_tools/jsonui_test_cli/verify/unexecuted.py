@@ -165,9 +165,122 @@ def web_arms(path: str, source: str, value: dict) -> list[Arm]:
     return out
 
 
+_BLOCK_ARM_KINDS = ("if-then", "if-else", "switch-case", "switch-default", "catch", "closure")
+_WHEN_ENTRY = re.compile(r"^\s*(?:else|[^{}]+?)\s*->\s*\S")
+
+
 def android_arms(path: str, source: str, lines: dict, extents: list[Extent]) -> list[Arm]:
-    """Arms of one file from its JaCoCo lines and the source blocks (06 §12.3)."""
-    raise NotImplementedError("android: L1 §12.3")
+    """Arms of one file from its JaCoCo lines and the source blocks (06 §12.3). `lines` is {nr: (mi, ci, mb, cb)}."""
+    code = mask(source, "kotlin")
+    bl = scan_blocks(code, "kotlin")
+    starts = [0] + [i + 1 for i, ch in enumerate(source) if ch == "\n"]
+
+    def line_of(index: int) -> int:
+        lo, hi = 0, len(starts) - 1
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            if starts[mid] <= index:
+                lo = mid
+            else:
+                hi = mid - 1
+        return lo + 1
+
+    def line_range(n: int) -> tuple[int, int]:
+        b = starts[n - 1]
+        e = source.find("\n", b)
+        e = len(source) if e < 0 else e
+        first = b
+        while first < e and source[first] in " \t":
+            first += 1
+        return first, e
+
+    def L(n: int):
+        return lines.get(n, (0, 0, 0, 0))
+
+    def follows_else(b) -> bool:
+        rest = code[b.close + 1:]
+        return rest.lstrip().startswith("else")
+
+    def if_of_else(b):
+        """The if-then block that closes right before this else block's head (the same if statement)."""
+        for q in bl:
+            if q.parent == b.parent and q.close < b.head_start and not code[q.close + 1:b.head_start].strip():
+                return q
+        return None
+
+    arms: list[Arm] = []
+    cond_of: dict[int, list[int]] = {}   # id(arm) -> its condition lines
+    no_else_if: dict[int, Arm] = {}      # condition line -> the if-then arm without an else
+    seen: set = set()
+
+    def add(arm: Arm, conds: list[int]) -> None:
+        key = (arm.start, arm.end, arm.kind)
+        if key in seen:
+            return
+        seen.add(key)
+        arms.append(arm)
+        cond_of[id(arm)] = conds
+
+    for E in extents:
+        inside = [b for b in bl if b.open >= E.start and b.close < E.end]
+        # 1. multi-line blocks
+        for b in inside:
+            if b.kind not in _BLOCK_ARM_KINDS:
+                continue
+            lo, lc = line_of(b.open), line_of(b.close)
+            if lc <= lo:
+                continue
+            body = [n for n in range(lo + 1, lc) if sum(L(n)[:2]) > 0]
+            if not body:
+                continue
+            count = 1 if any(L(n)[1] > 0 for n in body) else 0
+            conds: list[int] = []
+            if b.kind == "if-then":
+                conds = [line_of(b.head_start)]
+            elif b.kind == "if-else":
+                q = if_of_else(b)
+                conds = [line_of(q.head_start)] if q is not None else []
+            elif b.kind in ("switch-case", "switch-default"):
+                conds = [line_of(b.head_start)] + ([line_of(bl[b.parent].head_start)] if b.parent is not None else [])
+            arm = Arm(path, b.open, b.close + 1, b.kind, "arm", count, "block")
+            add(arm, conds)
+            if b.kind == "if-then" and not follows_else(b):
+                no_else_if[line_of(b.head_start)] = arm
+        # 2. one-line when entries, right under a switch-body block
+        for S in inside:
+            if S.kind != "switch-body":
+                continue
+            children = [c for c in bl if c.parent is not None and bl[c.parent] is S]
+            for n in range(line_of(S.open) + 1, line_of(S.close)):
+                b0, e0 = line_range(n)
+                if any(c.open <= b0 <= c.close for c in children):
+                    continue
+                text = code[starts[n - 1]:e0]
+                if not _WHEN_ENTRY.match(text) or text.rstrip().endswith("{"):
+                    continue
+                mi, ci = L(n)[:2]
+                if mi + ci == 0:
+                    continue
+                kind = "switch-default" if text.lstrip().startswith("else") else "switch-case"
+                add(Arm(path, b0, e0, kind, "arm", 1 if ci > 0 else 0, "entry"), [n, line_of(S.head_start)])
+        # 3. and 4. lines
+        block_arms = [a for a in arms if a.origin in ("block", "entry")]
+        all_conds = {n for a in block_arms for n in cond_of[id(a)]}
+        for n in range(line_of(E.start), line_of(max(E.start, E.end - 1)) + 1):
+            mi, ci, mb, cb = L(n)
+            b0, e0 = line_range(n)
+            if mb > 0 and cb > 0:
+                k = sum(1 for a in block_arms if a.count == 0 and n in cond_of[id(a)])
+                if mb - k <= 0:
+                    continue
+                text = code[starts[n - 1]:e0]
+                plain = not any(op in text for op in ("&&", "||", "?:", "?."))
+                then = no_else_if.get(n)
+                kind = "if-implicit-else" if plain and then is not None and then.count == 1 else "line-partial"
+                add(Arm(path, b0, e0, kind, "line", 0, "line"), [])
+            elif mb + cb > 0 and mb == 0 and n not in all_conds:
+                add(Arm(path, b0, e0, "line-partial", "line", 1, "line"), [])
+    return arms
 
 
 def ios_arms(path: str, source: str, regions: list) -> list[Arm]:
