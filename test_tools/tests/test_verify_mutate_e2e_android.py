@@ -1,0 +1,46 @@
+"""`verify mutate` end to end on the shared app's Android side (07 §17.4), EXECUTED with Gradle.
+
+The shared app is copied into a throwaway git repository and given its Gradle files by _verify_native (as
+test_verify_run_executes_android does, with gradleArgs that leave no daemon behind); records and work directories
+go under tmp_path. Gradle runs --offline: a cache that lacks something skips here, naming why, and fails with CI or
+JSONUI_REQUIRE_ANDROID_GRADLE set. Slow (several minutes): one Gradle test task per mutant.
+"""
+from __future__ import annotations
+
+import json
+import subprocess
+
+import pytest
+
+from tests import _verify_native as native
+from tests._verify_mutate_e2e import check_register
+from tests._verify_project import isolate
+from tests.test_verify_run_executes_android import GRADLE_ARGS
+
+VM = "android/app/src/main/java/com/example/verifyapp/RegisterViewModel.kt"
+
+
+@pytest.fixture
+def app(tmp_path, monkeypatch):
+    isolate(monkeypatch, tmp_path / "base")
+    monkeypatch.setenv("JSONUI_TEST_VERIFY_WORK_DIR", str(tmp_path / "work"))
+    root = native.copy_app(tmp_path / "app")
+    native.android_project(root)
+    cfg_path = root / "jui.config.json"
+    cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+    cfg["test"]["verify"]["android"]["gradleArgs"] = GRADLE_ARGS
+    cfg_path.write_text(json.dumps(cfg, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    native.commit_native(root)
+    return root
+
+
+def _marked_jvms() -> list[str]:
+    """Processes carrying a verify mutate run's marker (07 §7.4.1): none may outlive the run."""
+    out = subprocess.run(["ps", "-axo", "command="], capture_output=True, text=True).stdout
+    return [line for line in out.splitlines() if "-Djui.verify.mutate.run=" in line]
+
+
+def test_register_android(app, tmp_path, monkeypatch):
+    check_register(app, tmp_path / "work", monkeypatch, "android", VM, guard="data.isSubmitting",
+                   anchor="    fun onPasswordChanged(value: String) {\n", comment="        // unchanged behaviour\n",
+                   left_behind=_marked_jvms)

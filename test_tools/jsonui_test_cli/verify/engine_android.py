@@ -2,7 +2,7 @@
 
 All mutants of a platform go behind the switch in a throwaway copy and are compiled once; each run then starts the
 unit-test task with the control file saying which mutant is on. Every process is started through proc.run_native /
-proc.capture; the user's tree is never written; `gradlew --stop` is never used.
+proc.capture; the user's tree is never written; the user's Gradle daemons are never stopped.
 
 What it takes from the others (07 §1.2, agreed with workdir.py and mutate.py):
 - workdir: `Workdir` (path, token, pid, marker, kill_marked(), close()), `clone_tree`, `CopyMap`, `check_inputs`.

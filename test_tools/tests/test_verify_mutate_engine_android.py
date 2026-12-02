@@ -124,6 +124,8 @@ for cls, names in by_class.items():
                 f.write(cls.rsplit(".", 1)[-1] + "#" + n + "\t-1\n")
                 if k:
                     f.write(cls.rsplit(".", 1)[-1] + "#" + n + "\t" + str(k) + "\n")
+        if k == 8 and n != "onSubmit branch 1":
+            continue   # a partial report: only the first test has a result
         body = ""
         if k == 2 and n == "onSubmit branch 1":
             body = '<failure message="expected true">trace</failure>'
@@ -131,8 +133,11 @@ for cls, names in by_class.items():
             body = ('<failure message="test timed out after 100 milliseconds" '
                     'type="org.junit.runners.model.TestTimedOutException">t</failure>')
         cases.append('<testcase classname="%s" name="%s" time="0.25">%s</testcase>' % (cls, n, body))
-    with open(os.path.join(results, "TEST-%s.xml" % cls), "w") as f:
+    path = os.path.join(results, "TEST-%s.xml" % cls)
+    with open(path, "w") as f:
         f.write("<testsuite>" + "".join(cases) + "</testsuite>")
+    if k == 7:
+        os.utime(path, (1000, 1000))   # an old report: not this run's
 print("BUILD SUCCESSFUL")
 '''
 
@@ -304,3 +309,42 @@ def test_the_daemon_option_is_dropped_with_one_line(tmp_path):
     e.prepare([w.job])
     assert e.out.getvalue() == ea.DAEMON_IGNORED + "\n"
     assert "--daemon" not in (w.work.path / "gradlew-calls.txt").read_text().split("\t")
+
+
+def test_the_env_cwd_and_log_files_of_each_run(tmp_path, monkeypatch):
+    from jsonui_test_cli.verify import proc
+    w = make_world(tmp_path)
+    monkeypatch.setenv("FORCE_COLOR", "1")
+    seen = []
+    real = proc.run_native
+
+    def spy(argv, **kw):
+        seen.append((argv, kw))
+        return real(argv, **kw)
+    monkeypatch.setattr(proc, "run_native", spy)
+    e = engine(w, lambda job, dropped: {SRC: "class A\n"})
+    e.prepare([w.job])
+    e.run(w.job, [w.rows[0]], 0, False, 30.2)
+    (build, build_kw), (test, test_kw) = seen
+    work = w.work.path
+    for i, kw in enumerate((build_kw, test_kw), start=1):
+        assert kw["cwd"] == work / "clone" / "android"
+        assert (kw["stdout_path"], kw["stderr_path"]) == (work / "logs" / f"{i}.out", work / "logs" / f"{i}.err")
+        env = kw["env"]
+        assert env["GIT_CEILING_DIRECTORIES"] == str(work) and env["TMPDIR"] == f"{work / 'tmp'}/"
+        assert env["NO_COLOR"] == "1" and "FORCE_COLOR" not in env
+    assert build_kw["timeout_sec"] == ea.BUILD_TIMEOUT_S and test_kw["timeout_sec"] == 31
+    assert build[0] == str(work / "clone" / "android" / "gradlew") and test[-2:] == ["--tests",
+                                                                                     "p.ABranchesTest.onSubmit branch 1"]
+    assert not str(w.app) in " ".join(build + test)   # S4: nothing points into the user's tree
+
+
+def test_an_old_report_and_a_partial_one(tmp_path):
+    w = make_world(tmp_path)
+    e = engine(w, lambda job, dropped: {SRC: "class A\n"})
+    e.prepare([w.job])
+    old = e.run(w.job, w.rows, 7, False, 60)
+    assert old.process == "crash" and {v.status for v in old.verdicts.values()} == {"none"}
+    part = e.run(w.job, w.rows, 8, False, 60)
+    assert part.process == "ok"
+    assert [part.verdicts[t].status for t in w.rows] == ["passed", "none"]
