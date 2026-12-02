@@ -12,6 +12,7 @@ import io
 import json
 import os
 import plistlib
+import shutil
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -174,6 +175,8 @@ def world(tmp_path, monkeypatch):
         p.write_text(text.replace("#!PYTHON", "#!" + sys.executable), encoding="utf-8")
         p.chmod(0o755)
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    # the engine must reach the stand-ins only: never the real simctl (07 15.4)
+    assert shutil.which("xcrun") == str(bin_dir / "xcrun") and shutil.which("xcodebuild") == str(bin_dir / "xcodebuild")
     log = tmp_path / "calls.txt"
     monkeypatch.setenv("FAKE_LOG", str(log))
     app = tmp_path / "app"
@@ -185,7 +188,6 @@ def world(tmp_path, monkeypatch):
     (store_dir / "_ios-packages" / "checkouts").mkdir(parents=True)
     work = FakeWorkdir(tmp_path / "work")
     work.path.mkdir()
-    work.simulator_name = "jsonui-verify-mutate-1-a1b2c3"
     work.sims = []
     work.add_simulator = work.sims.append
     cfg = SimpleNamespace(cwd=app / "ios", raw={"scheme": "App", "testTarget": "AppTests",
