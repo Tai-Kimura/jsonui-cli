@@ -17,6 +17,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from jsonui_test_cli.cli import main
+from tests._verify_mutate_safety import no_real_kills  # noqa: F401,E402 (autouse: no real kill, 07 §15.4)
 
 
 class TestCLIValidate:

@@ -16,6 +16,7 @@ from jsonui_test_cli.verify import mutator as M
 from jsonui_test_cli.verify import record
 from jsonui_test_cli.verify.mutant_switch import Reach
 from jsonui_test_cli.verify.mutate_types import Job, RunResult, TestRef, Verdict
+from tests._verify_mutate_safety import no_real_kills  # noqa: F401 (autouse: no real kill, 07 §15.4)
 
 PATH = "src/a.ts"
 SOURCE = "x" * 100 + "\n"
@@ -29,10 +30,14 @@ def ref(branch, also=None):
 
 R1, R2, R2A, R3 = ref(1), ref(2), ref(2, "429"), ref(3)
 ROWS = [R1, R2, R2A, R3]
-REACH = {1: {R1, R2, R2A, R3}, 2: {R1, R2, R2A, R3}, 3: {R2, R2A}, 4: {R2A}, 5: {R3}}
-FAILS = {2: {R2, R2A, R3}, 3: {R2}, 4: {R2A}, 5: {R3}}
-OPS = {1: ("guard_off", 10), 2: ("cond_negate", 10), 3: ("field_drop", 20), 4: ("literal", 30), 5: ("call_drop", 40)}
-NAME = {R1: "r1", R2: "r2", R2A: "r2a", R3: "r3"}
+#: a second unit (s4): its one row reaches m6 only
+RO = TestRef(("row", "onOther", 1, None), "method:onOther", "t.test.ts", ("s.onOther", "branch 1"), "s.onOther",
+             "branch 1")
+REACH = {1: {R1, R2, R2A, R3}, 2: {R1, R2, R2A, R3}, 3: {R2, R2A}, 4: {R2A}, 5: {R3}, 6: {RO}}
+FAILS = {2: {R2, R2A, R3}, 3: {R2}, 4: {R2A}, 5: {R3}, 6: {RO}}
+OPS = {1: ("guard_off", 10), 2: ("cond_negate", 10), 3: ("field_drop", 20), 4: ("literal", 30), 5: ("call_drop", 40),
+       6: ("call_drop", 50)}
+NAME = {R1: "r1", R2: "r2", R2A: "r2a", R3: "r3", RO: "ro"}
 
 
 class Engine:
@@ -55,21 +60,25 @@ class Engine:
         return frozenset()
 
 
-def _world(tmp_path, options=None, engine=None):
+def _world(tmp_path, options=None, engine=None, other=False):
+    rows = ROWS + ([RO] if other else [])
     repo = tmp_path / "repo"
     (repo / "src").mkdir(parents=True)
     (repo / PATH).write_text(SOURCE, encoding="utf-8")
     files = [{"path": PATH, "role": "implementation", "sha256": hashlib.sha256(SOURCE.encode()).hexdigest()}]
     run = {"inputs": {"hash": record.combined_hash(files), "files": files}, "run": {"durationMs": 1000},
-           "expected": [{"method": "onSubmit", "branch": r.key[2], "also": r.key[3]} for r in ROWS],
-           "tests": [{"method": "onSubmit", "branch": r.key[2], "also": r.key[3], "status": "passed"} for r in ROWS],
+           "expected": [{"method": r.key[1], "branch": r.key[2], "also": r.key[3]} for r in rows],
+           "tests": [{"method": r.key[1], "branch": r.key[2], "also": r.key[3], "status": "passed"} for r in rows],
            "unit": []}
     plan = M.ScopePlan()
-    plan.units = ["method:onSubmit"]
+    plan.units = ["method:onSubmit"] + (["method:onOther"] if other else [])
     mutants = []
     for k, (op, start) in OPS.items():
+        if k == 6 and not other:
+            continue
+        owner = "onOther" if k == 6 else "onSubmit"
         site = M.Site(PATH, start, start + 1, op, f"b{k}", f"a{k}")
-        mutants.append(M.Mutant(site, f"{k:040d}", {"kind": "method", "name": "onSubmit"}, {"method:onSubmit": 0},
+        mutants.append(M.Mutant(site, f"{k:040d}", {"kind": "method", "name": owner}, {f"method:{owner}": 0},
                                 1, start + 1, 1, start + 2))
     board = SimpleNamespace(pairs={"s": M.PairMutants(plan, mutants, False)}, files={}, n_of={}, switched=[],
                             k=lambda site: next(k for k, (_o, s) in OPS.items() if s == site.start
@@ -81,7 +90,7 @@ def _world(tmp_path, options=None, engine=None):
     runner.store = store
     runner.mcfg = SimpleNamespace(budget_minutes=0, screen_budget_minutes={"web": 0})
     pair = mt.Pair("s", "web", mt.PairReport("s", "web"), run=run)
-    job = Job("s", "web", None, {"branchContracts": {"methods": {"onSubmit": {}}}}, run, rows=list(ROWS))
+    job = Job("s", "web", None, {"branchContracts": {"methods": {"onSubmit": {}}}}, run, rows=list(rows))
     return SimpleNamespace(runner=runner, pair=pair, job=job, engine=engine or Engine(), board=board, lines=lines,
                            store=store)
 
@@ -124,6 +133,16 @@ def test_the_table(tmp_path):
     tests = {tuple(t["key"]): t for t in state["tests"]}
     assert tests[R2.key]["tried"] == {_id(3): "killed"}
     assert tests[R2.key]["settled"] == {_id(1): "alive", _id(2): "killed"}
+    assert tests[R1.key]["tried"] == {_id(1): "alive", _id(2): "alive"} and tests[R1.key]["settled"] == {}
+    assert tests[R2A.key]["tried"] == {_id(3): "alive", _id(4): "killed"}
+    assert tests[R2A.key]["settled"] == {_id(1): "alive", _id(2): "killed"}
+    assert tests[R3.key]["tried"] == {_id(5): "killed"} and tests[R3.key]["settled"] == {_id(1): "alive",
+                                                                                       _id(2): "killed"}
+    assert state["mutants"] == {_id(1): "survived", _id(2): "killed", _id(3): "killed", _id(4): "killed",
+                                _id(5): "killed"}
+    by = {m["id"]: [(k["branch"], k["also"]) for k in m["killedBy"]] for m in doc["mutants"]}
+    assert by == {_id(1): [], _id(2): [(2, None), (2, "429"), (3, None)], _id(3): [(2, None)],
+                  _id(4): [(2, "429")], _id(5): [(3, None)]}
     assert state["rowsDone"] is True
     lines = [x for x in w.lines if " not detected " in x or "closing baseline" in x or x.split("] ")[1].startswith("rows ")]
     assert [x.split("] ")[1].split(" —")[0].split(" (")[0] for x in lines] == [
@@ -136,7 +155,11 @@ def test_rows_only(tmp_path):
     assert w.engine.calls == [BASE, (1, ("r1",), False), (2, ("r1",), False), (3, ("r2", "r2a"), False),
                               (4, ("r2a",), False), (5, ("r3",), False), CLOSE]
     assert doc["complete"] is False and w.pair.report.incomplete == ["rows-only"]
-    assert sorted(m["id"] for m in doc["mutants"]) == [_id(3), _id(4), _id(5)]
+    assert {m["id"]: m["status"] for m in doc["mutants"]} == {_id(3): "killed", _id(4): "killed", _id(5): "killed"}
+    assert w.pair.report.exit == 1 == doc["run"]["exit"]
+    assert mt.to_json(mt.MutateReport(pairs=[w.pair.report]))["pairs"][0]["baselineUnstable"] is False
+    assert state["mutants"] == {_id(3): "killed", _id(4): "killed", _id(5): "killed"}
+    assert all(t["settled"] == {} for t in state["tests"])
     assert _rows(doc) == [(1, None, "no", None, 2), (2, None, "yes", _id(3), 1), (2, "429", "yes", _id(4), 2),
                           (3, None, "yes", _id(5), 1)]
     assert state["rowsDone"] is True
@@ -160,6 +183,8 @@ def test_the_budget_after_run_2(tmp_path, monkeypatch):
     assert _rows(doc) == [(1, None, "no", None, 2), (2, None, "unknown", None, 0), (2, "429", "unknown", None, 0),
                           (3, None, "unknown", None, 0)]
     assert w.pair.report.exit == 1 and state["rowsDone"] is False
+    assert mt.to_json(mt.MutateReport(pairs=[w.pair.report]))["pairs"][0]["baselineUnstable"] is False
+    assert state["mutants"] == {} and all(t["settled"] == {} for t in state["tests"])
 
 
 def test_a_failed_closing_baseline(tmp_path):
@@ -170,6 +195,8 @@ def test_a_failed_closing_baseline(tmp_path):
     assert w.pair.report.exit == 3 == doc["run"]["exit"]
     assert mt.to_json(mt.MutateReport(pairs=[w.pair.report]))["pairs"][0]["baselineUnstable"] is True
     assert state["baselineUnstable"] is True and state["tests"] == [] and state["mutants"] == {}
+    assert {m["id"]: m["status"] for m in doc["mutants"]} == {_id(1): "survived", _id(2): "killed", _id(3): "killed",
+                                                               _id(4): "killed", _id(5): "killed"}
     assert any("closing baseline failed — onSubmit#3 did not pass" in x for x in w.lines)
     assert not any(" not detected " in x for x in w.lines)
 
@@ -185,6 +212,9 @@ def test_m5_carried_results_only_for_present_candidates(tmp_path):
     w2.runner.store = w2.store
     doc, _state = _go(w2)
     assert record.validate_record(doc, strict=True) is None
+    # the candidates that stayed were carried: neither (m4, r2a) nor (m5, r3) ran again
+    assert (4, ("r2a",), False) not in w2.engine.calls and (5, ("r3",), False) not in w2.engine.calls
+    assert not any(c[0] in (1, 2, 4, 5) for c in w2.engine.calls)
     r2 = next(r for r in doc["rows"] if (r["branch"], r["also"]) == (2, None))
     assert r2["killer"] != _id(3)
     m3 = next(m for m in doc["mutants"] if m["id"] == _id(3))
@@ -195,6 +225,17 @@ def test_m4_rows_done_is_false_after_a_narrowed_run(tmp_path):
     w = _world(tmp_path, mt.MutateOptions(budget=0, screen_budget=0, targets=["Other"]))
     _doc, state = _go(w)
     assert state["rowsDone"] is False
+
+
+def test_s4_rows_done_with_two_units_and_one_run(tmp_path):
+    w = _world(tmp_path, mt.MutateOptions(budget=0, screen_budget=0, methods=["onSubmit"]), other=True)
+    doc, state = _go(w)
+    assert all(c[0] != 6 for c in w.engine.calls)              # onOther's row was not run
+    assert state["rowsDone"] is False
+    assert w.pair.report.incomplete == ["selection"] and doc["complete"] is False
+    w2 = _world(tmp_path / "all", other=True)
+    _doc, state2 = _go(w2)
+    assert state2["rowsDone"] is True
 
 
 def test_m5_a_record_the_strict_check_refuses(tmp_path, monkeypatch):
@@ -210,4 +251,88 @@ def test_m5_a_record_the_strict_check_refuses(tmp_path, monkeypatch):
     assert rep.text == "the record was not written (strict:rows[0].killer)"
     pj = mt.to_json(mt.MutateReport(pairs=[rep]))["pairs"][0]
     assert pj["rows"] is None and pj["unit"] is None and pj["mutants"] is None
+    assert pj["incomplete"] == [] and pj["carriedUnits"] == [] and pj["complete"] is None
     assert doc is None and state is None
+
+
+def test_r5_a_carried_b_kill_finishes_a_row_without_rerunning_it():
+    """§10.3 step 1 and rowsDone are one rule: a settled (B) kill carried over finishes the row, its killer is the
+    first killed mutant in order(t), A does not run it, and mutantsTried counts only `tried` (0 here)."""
+    items = [mt.Item(r.key, r.unit, [r], NAME[r], True, Reach({k for k, refs in REACH.items() if r in refs}, set()))
+             for r in ROWS]
+    cands = [mt.Cand(_id(k), k, {"method:onSubmit": 0}, op, PATH, start, None, k) for k, (op, start) in OPS.items()
+             if k <= 5]
+    engine = Engine()
+    s = mt.Strategy(engine, None, items, cands, {}, 1.0, SimpleNamespace(allows=lambda a, b: True), 1.0)
+    s.K[(_id(2), R1.key)] = "killed"                          # carried from a B run: not in tried
+    s.K[(_id(5), R1.key)] = "killed"
+    assert s.done(items[0]) and s.killer[R1.key] == _id(2)    # order(r1) = m1, m2: m2 is the first killed
+    s.run_a()
+    assert all(NAME[R1] not in c[1] for c in engine.calls)
+    assert s.detected(items[0], False) == ("yes", _id(2), 0)
+
+
+def test_r11_a_state_with_odd_keys_is_no_state(tmp_path):
+    path = mt.state_path(tmp_path, "s", "web")
+    base = {"format": mt.STATE_FORMAT, "version": 1, "tool": mt.__version__, "inputsHash": "x"}
+    for key in (["row", ["m"], 1, None], ["row", "m", "1", None], ["row", "m", True, None], ["unit", "t", 3],
+                ["row", "m", 1], ["unit", {"a": 1}, "c"], ["x", "m", 1, None]):
+        mt._write_state(path, {**base, "tests": [{"key": key, "tried": {}, "settled": {}, "killer": None}]})
+        assert mt.read_state(path) is None, key
+    mt._write_state(path, {**base, "tests": [{"key": ["row", "m", 1, None], "tried": {}, "settled": {},
+                                             "killer": None}]})
+    assert mt.read_state(path) is not None
+
+
+def test_m4_a_worst_of_timeout_does_not_rerun():
+    a, b = ref(1), ref(2)
+    item = mt.Item(("unit", "T", "c"), "helper:T", [a, b], "T.c", True, None)
+    res = RunResult("ok", {a: Verdict("timeout", 1, ""), b: Verdict("none", 0, "")}, 1.0, None, "")
+    assert mt.Strategy._item_k(item, res) == "noverdict"
+    res = RunResult("ok", {a: Verdict("passed", 1, ""), b: Verdict("none", 0, "")}, 1.0, None, "")
+    assert mt.Strategy._item_k(item, res) is None
+
+
+def _main_world(tmp_path, monkeypatch, *, budget_left=True, platform_raises=None):
+    """run_mutate up to the platforms, with one ready pair and the platform step replaced."""
+    def start(self):
+        self.store = SimpleNamespace(dir=str(tmp_path), repo_root=str(tmp_path), key="0" * 16)
+        self.mcfg = SimpleNamespace(budget_minutes=1, screen_budget_minutes={"web": 0})
+        self.plan = SimpleNamespace(platforms=["web"])
+
+    def pairs(self):
+        p = mt.Pair("s", "web", mt.PairReport("s", "web"), cfg=object())
+        p.report.state = "ready"
+        return [p]
+
+    calls = []
+
+    def platform(self, name, ready):
+        calls.append(name)
+        if platform_raises:
+            raise platform_raises
+
+    monkeypatch.setattr(mt._Run, "start", start)
+    monkeypatch.setattr(mt._Run, "pairs", pairs)
+    monkeypatch.setattr(mt.vconfig, "load", lambda app, p: object())
+    monkeypatch.setattr(mt, "check_preconditions", lambda pair, store, o, app: None)
+    monkeypatch.setattr(mt._Run, "_budget_left", lambda self: budget_left)
+    monkeypatch.setattr(mt._Run, "_platform", platform)
+    lines = []
+    report = mt.run_mutate(tmp_path, mt.MutateOptions(screens=["s"]), progress=lines.append)
+    return report, calls, lines
+
+
+def test_m6_the_overall_budget_is_checked_before_a_platform_is_prepared(tmp_path, monkeypatch):
+    report, calls, lines = _main_world(tmp_path, monkeypatch, budget_left=False)
+    assert calls == [] and report.pairs[0].state == "skipped" and report.pairs[0].reason == "budget"
+    assert report.exit == 3
+    assert "verify mutate: s [web] skipped — not started — the overall budget (1 min) was used up" in lines
+
+
+def test_r12_an_unexpected_error_fails_the_open_pairs_and_ends_with_the_last_line(tmp_path, monkeypatch):
+    report, calls, lines = _main_world(tmp_path, monkeypatch, platform_raises=RuntimeError("boom"))
+    assert calls == ["web"] and report.exit == 2 and report.error == "RuntimeError: boom"
+    pair = mt.to_json(report)["pairs"][0]
+    assert (pair["state"], pair["exit"], pair["rows"]) == ("failed", 2, None)
+    assert lines[-1].startswith("verify mutate: 1 pair(s) — 0 written, 0 cached, 0 skipped, 1 failed")

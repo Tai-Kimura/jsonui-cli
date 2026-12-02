@@ -3,7 +3,7 @@
 The flow (07 §3): the pairs and their preconditions (§2.2, §4), per platform a work directory and the tree lock
 (workdir.py), the scopes / sites / numbers of every ready pair (mutator.Board), one engine prepare, then per pair
 the first baseline (§8), the carried results (§12), the strategy A and B (§10), the closing baseline, the second
-input check, the state file and mutation.json (§14). Nothing is written into the user's tree; every process starts
+input check, mutation.json (§14) and then the state file (§12.3, only when the record was written). Nothing is written into the user's tree; every process starts
 through proc.run_native. `run_mutate` never raises: what cannot start is `report.error` and exit 2.
 """
 from __future__ import annotations
@@ -313,11 +313,9 @@ class Strategy:
 
     # -- §10.3 A --
     def run_a(self) -> None:
-        U = [it for it in self.items if it.eligible and (self.selected is None or it.unit in self.selected)
-             and it.key not in self.killer and not any(self.K.get((cid, it.key)) == "killed"
-                                                       for cid in self.tried[it.key])]
+        U = [it for it in self.items if it.eligible and (self.selected is None or it.unit in self.selected)]
         while True:
-            U = [it for it in U if self._first_untried(it) is not None]
+            U = [it for it in U if not self.done(it)]
             if not U:
                 return
             r = U[0]
@@ -397,9 +395,15 @@ class Strategy:
         return "unknown", None, tried
 
     def done(self, it: Item) -> bool:
-        """The item has its verdict: killed by some mutant, or every candidate tried."""
-        return any(self.K.get((c.id, it.key)) == "killed" for c in self.cands) or \
-            all(c.id in self.tried[it.key] for c in self.cand(it))
+        """§10.3 step 1 and rowsDone (§12.3), one rule: some K[m][t] is killed (a carried B result included — its
+        killer is then the first killed m in order(t)), or every candidate is tried."""
+        if any(self.K.get((c.id, it.key)) == "killed" for c in self.cands):
+            if it.key not in self.killer:
+                first = next((c for c in self.order(it) if self.K.get((c.id, it.key)) == "killed"), None) or \
+                    next(c for c in self.cands if self.K.get((c.id, it.key)) == "killed")
+                self.killer[it.key] = first.id
+            return True
+        return all(c.id in self.tried[it.key] for c in self.cand(it))
 
     def untried_left(self) -> bool:
         return any(it.eligible and not self.done(it) for it in self.items
@@ -571,7 +575,14 @@ def _key_json(key: tuple) -> list:
 
 
 def _key_from(value) -> tuple | None:
-    if isinstance(value, list) and value and value[0] in ("row", "unit"):
+    """A row key ["row", method, branch, also] or a unit key ["unit", target, case] of the state file; None for
+    anything else."""
+    if not isinstance(value, list) or not value:
+        return None
+    if value[0] == "row" and len(value) == 4 and isinstance(value[1], str) and isinstance(value[2], int) \
+            and not isinstance(value[2], bool) and (value[3] is None or isinstance(value[3], str)):
+        return tuple(value)
+    if value[0] == "unit" and len(value) == 3 and all(isinstance(x, str) for x in value[1:]):
         return tuple(value)
     return None
 
@@ -907,6 +918,7 @@ class _Run:
         rep = pair.report
         rep.rows = rep.unit = rep.mutants = None
         rep.complete = None
+        rep.incomplete, rep.carried_units = [], []
 
     def _command(self, pair: Pair) -> list[str]:
         """run.command (07 §14, 00 I6)."""
@@ -932,14 +944,16 @@ class _Run:
         from . import run as vrun
         try:
             work = wd.acquire(wd.work_root(), self.store.key, platform, self.o.lock_wait,
-                              base=record.verify_base(), lock_name=vrun._tree_lock_name(self.app_dir, platform))
+                              base=record.verify_base(), lock_name=vrun._tree_lock_name(self.app_dir, platform),
+                              keep_held=True)
         except proc.LockBusy as e:
             for p in ready:
                 self._fail(p, "locked", str(e))
             return
-        work.keep = self.o.keep_work
         engine = None
         try:
+            work.keep = self.o.keep_work
+            work.release()            # the signals acquire held until this try (07 §7.2.2)
             jobs: dict[str, Job] = {}
             for pair in ready:
                 try:
@@ -1486,8 +1500,14 @@ def run_mutate(app_dir: Path, options: MutateOptions, progress=None) -> MutateRe
             return runner.report
         except Exception as e:   # a tool error: report it rather than raise (07 §2.1)
             runner.report.error = f"{type(e).__name__}: {e}"
-            runner.report.exit = EXIT_CANNOT_START
             _say_err(f"verify mutate: {runner.report.error}")
+            for rep in runner.report.pairs:
+                if rep.state in ("ready", "planned") and not (runner.o.dry_run and rep.plan is not None):
+                    rep.state, rep.reason, rep.text = "failed", None, runner.report.error
+                    rep.rows = rep.unit = rep.mutants = rep.complete = None
+                    rep.exit = EXIT_CANNOT_START
+            runner._finish()
+            runner.report.exit = EXIT_CANNOT_START
             return runner.report
     except proc.Interrupted as e:
         runner.report.exit = 128 + int(e.args[0])
