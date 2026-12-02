@@ -59,3 +59,21 @@ def test_a_missing_clone_root(tmp_path):
     with pytest.raises(VerifyConfigError) as e:
         load_mutate(app, repo_root=str(tmp_path / "repo"))
     assert e.value.args[0] == f"test.verify.mutate.cloneRoot: {(app / 'nope').resolve()} does not exist"
+
+
+@pytest.mark.parametrize("value,key", [(10 ** 400, "budgetMinutes"), (float("nan"), "budgetMinutes"),
+                                       (float("inf"), "budgetMinutes")])
+def test_r14_s5_huge_nan_and_infinite_budgets(tmp_path, value, key):
+    app = tmp_path / "repo" / "app"
+    app.mkdir(parents=True)
+    text = json.dumps({"platforms": {"web": {}}, "test": {"verify": {"mutate": {key: 0}}}})
+    text = text.replace(f'"{key}": 0', f'"{key}": {value if isinstance(value, int) else ("NaN" if value != value else "Infinity")}')
+    (app / "jui.config.json").write_text(text, encoding="utf-8")
+    with pytest.raises(VerifyConfigError) as e:
+        load_mutate(app, repo_root=str(tmp_path / "repo"))
+    assert e.value.args[0] == f"test.verify.mutate.{key}: must be 0 or more"
+    sb = json.dumps({"platforms": {"web": {}}, "test": {"verify": {"mutate": {"screenBudgetMinutes": {"web": 0}}}}})
+    (app / "jui.config.json").write_text(sb.replace('"web": 0', '"web": NaN'), encoding="utf-8")
+    with pytest.raises(VerifyConfigError) as e:
+        load_mutate(app, repo_root=str(tmp_path / "repo"))
+    assert e.value.args[0] == "test.verify.mutate.screenBudgetMinutes.web: must be 0 or more"
