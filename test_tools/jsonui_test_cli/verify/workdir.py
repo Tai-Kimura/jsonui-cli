@@ -80,80 +80,25 @@ PS_ENV = ["env", "LC_ALL=C", "TZ=UTC"]
 
 
 def _proc_start(pid: int) -> str:
-    code, out, _err = proc.capture([*PS_ENV, "ps", "-o", "lstart=", "-p", str(pid)])
+    """The process's start time as ps prints it under C / UTC; "" when ps cannot tell."""
+    code, out, _err = proc.capture([*PS_ENV, "ps", "-o", "lstart=", "-p", str(int(pid))])
     return out.strip() if code == 0 else ""
 
 
 def _alive(pid: int, started: str | None) -> bool:
     """A lock's owner is alive: the pid answers and (when recorded) started at the same time. A pid that answers
-    but whose start ps cannot tell (ps failed or printed nothing) counts as alive."""
+    but whose start ps cannot tell (ps failed or printed nothing) counts as alive; an empty or missing recorded
+    start is no start (7.2.2)."""
     if not _pid_exists(pid):
         return False
-    if started is None:
+    if not started:
         return True
     now = _proc_start(pid)
     return now == "" or now == started
 
 
-def _run_pids(marker: str, work_path: str | None = None) -> list[int]:
-    """The processes of a run (07 §7.2.2 step 2): the command line holds the marker, or the work directory's
-    absolute path followed by "/". This process and its own group are left out."""
-    code, out, _err = proc.capture(["ps", "-axo", "pid=,command="])
-    if code != 0:
-        return []
-    me = os.getpid()
-    try:
-        my_group = os.getpgid(0)
-    except OSError:
-        my_group = None
-    needles = [marker] + ([os.path.join(str(work_path), "")] if work_path else [])
-    pids = []
-    for line in out.splitlines():
-        pid_text, _sp, command = line.strip().partition(" ")
-        if not pid_text.isdigit() or int(pid_text) == me:
-            continue
-        pid = int(pid_text)
-        try:
-            if my_group is not None and os.getpgid(pid) == my_group:
-                continue
-        except OSError:
-            continue
-        if any(n in command for n in needles):
-            pids.append(pid)
-    return pids
-
-
-def _signal(pid: int, sig: int) -> None:
-    """The process, or its whole group when it leads one (vitest's workers carry no mark, 07 §7.2.2 step 2)."""
-    try:
-        if os.getpgid(pid) == pid:
-            os.killpg(pid, sig)
-        else:
-            os.kill(pid, sig)
-    except (ProcessLookupError, PermissionError, OSError):
-        pass
-
-
-def kill_marked(marker: str, grace_s: float = KILL_GRACE_S, work_path: str | None = None) -> None:
-    """SIGTERM a run's processes (the marker, or the work directory in the command line), SIGKILL what is left
-    after `grace_s` (7.2.2 step 2, 7.4.3)."""
-    pids = _run_pids(marker, work_path)
-    if not pids:
-        return
-    for pid in pids:
-        _signal(pid, signal.SIGTERM)
-    deadline = time.monotonic() + grace_s
-    left = pids
-    while time.monotonic() < deadline:
-        left = [p for p in left if _pid_exists(p)]
-        if not left:
-            return
-        time.sleep(0.2)
-    for pid in _run_pids(marker, work_path):
-        _signal(pid, signal.SIGKILL)
-
-
 def _pid_exists(pid: int) -> bool:
+    """Signal 0: whether the pid answers (nothing is sent)."""
     try:
         os.kill(pid, 0)
         return True
@@ -161,8 +106,115 @@ def _pid_exists(pid: int) -> bool:
         return False
     except PermissionError:
         return True
-    except (OverflowError, ValueError):
+    except (OverflowError, ValueError, TypeError):
         return False
+
+
+# --- stopping processes (07 §7.2.2 step 2, 7.4.3) ---
+#
+# Only two kinds of process are ever signalled, each checked at the kill site itself, whatever called it:
+#  (1) a child that this run (or a dead run of this command) started through proc.run_native and recorded in
+#      lock.json `children` with its start time: signalled by its process group, only while its pid still answers,
+#      its start time (ps under C / UTC) still equals the non-empty recorded one and it still leads its own group;
+#  (2) the Android build JVMs, which Gradle starts (they cannot be recorded): selected only when the marker
+#      `jui.verify.mutate.run=<token>` fullmatches the 6-hex token form and an element of their ps command line,
+#      split on whitespace, equals or ends with `-Djui.verify.mutate.run=<token>`. The token is the caller's own
+#      Workdir token or the token in a work folder's name — never text read from a file.
+# This process, its own group, pid 0 and pid 1 are never signalled. `_send` is the one place a signal leaves.
+
+MARKER = re.compile(re.escape(MARKER_KEY) + r"=([0-9a-f]{6})")
+
+
+def _pgid(pid: int) -> int | None:
+    try:
+        return os.getpgid(pid)
+    except (OSError, OverflowError, ValueError, TypeError):
+        return None
+
+
+def _never(pid) -> bool:
+    """Never signalled: not an int, pid 0 / 1, this process, a process of this process's group, or a pid whose
+    group cannot be read."""
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 1 or pid == os.getpid():
+        return True
+    group = _pgid(pid)
+    return group is None or group == _pgid(0)
+
+
+def _send(pid: int, sig: int, group: bool) -> None:
+    """The only place a signal is sent: to `pid`'s group (`group`) or to `pid`. Refuses this process, its group,
+    pid 0 / 1 and anything that is not an int."""
+    if _never(pid):
+        return
+    try:
+        if group:
+            os.killpg(pid, sig)
+        else:
+            os.kill(pid, sig)
+    except (ProcessLookupError, PermissionError, OSError):
+        pass
+
+
+def _marker_pids(marker: str) -> list[int]:
+    """(2): the processes whose ps command line, split on whitespace, has an element equal to or ending with
+    "-D" + marker. A marker that does not fullmatch jui.verify.mutate.run=<6 hex> selects nothing (ps is not
+    even run)."""
+    if not isinstance(marker, str) or not MARKER.fullmatch(marker):
+        return []
+    want = "-D" + marker
+    code, out, _err = proc.capture(["ps", "-axo", "pid=,command="])
+    if code != 0:
+        return []
+    pids = []
+    for line in out.splitlines():
+        pid_text, _sp, command = line.strip().partition(" ")
+        if not pid_text.isdigit() or _never(int(pid_text)):
+            continue
+        if any(el == want or el.endswith(want) for el in command.split()):
+            pids.append(int(pid_text))
+    return pids
+
+
+def _child_ok(child) -> bool:
+    """(1): a recorded child that is still the same process and still leads its own group."""
+    if not isinstance(child, dict):
+        return False
+    pid, start = child.get("pid"), child.get("procStart")
+    if not isinstance(pid, int) or isinstance(pid, bool) or not isinstance(start, str) or not start:
+        return False
+    if _never(pid) or not _pid_exists(pid) or _pgid(pid) != pid:
+        return False
+    return _proc_start(pid) == start
+
+
+def stop(token: str | None, children: list, grace_s: float = KILL_GRACE_S) -> None:
+    """SIGTERM a run's processes — its recorded children (by group) and the JVMs carrying its marker — and
+    SIGKILL what is left after `grace_s`. Every check is made again right before each signal."""
+    marker = f"{MARKER_KEY}={token}" if isinstance(token, str) else ""
+
+    def targets():
+        return [("child", c["pid"]) for c in children if _child_ok(c)] + \
+            [("marker", p) for p in _marker_pids(marker)]
+
+    first = targets()
+    if not first:
+        return
+    for kind, pid in first:
+        if kind == "child" and not _child_ok(next(c for c in children if c.get("pid") == pid)):
+            continue
+        _send(pid, signal.SIGTERM, group=(kind == "child"))
+    deadline = time.monotonic() + grace_s
+    while time.monotonic() < deadline:
+        if not any(_pid_exists(pid) for _kind, pid in first):
+            return
+        time.sleep(0.2)
+    for kind, pid in targets():
+        _send(pid, signal.SIGKILL, group=(kind == "child"))
+
+
+def kill_marked(token: str, grace_s: float = KILL_GRACE_S) -> None:
+    """The JVMs carrying this run's marker (7.4.3)."""
+    stop(token, [], grace_s)
 
 
 def _delete_simulator(udid: str) -> None:
@@ -237,7 +289,8 @@ def sweep(root: Path) -> None:
                 continue
             if _alive(pid, doc.get("procStart") if isinstance(doc.get("procStart"), str) else None):
                 continue
-            kill_marked(doc["processMarker"], work_path=str(path))
+            # the token is the folder name's (checked by _WORK_NAME), never text from the file
+            stop(token, [c for c in (doc.get("children") or []) if isinstance(c, dict)])
             sims = [u for u in (doc.get("simulators") or []) if isinstance(u, str)]
             if sims:
                 if names is None:
@@ -263,9 +316,13 @@ class Workdir:
     pid: int
     platform: str
     simulators: list = field(default_factory=list)
+    children: list = field(default_factory=list)   # [{"pid", "procStart"}] of run_native children not yet done
     keep: bool = False
     _lock_cm: object = None
     _closed: bool = False
+    _observing: bool = False
+    _held: object = None
+    _start: object = False                          # this process's procStart, read once (None when ps failed)
 
     @property
     def marker(self) -> str:
@@ -277,9 +334,11 @@ class Workdir:
 
     def _write_lock(self) -> None:
         from .. import __version__
-        doc = {"pid": self.pid, "procStart": _proc_start(self.pid), "token": self.token, "platform": self.platform,
+        if self._start is False:
+            self._start = _proc_start(self.pid) or None      # null when ps cannot tell (7.2.2)
+        doc = {"pid": self.pid, "procStart": self._start, "token": self.token, "platform": self.platform,
                "startedAt": _utc(), "tool": __version__, "processMarker": self.marker,
-               "simulators": list(self.simulators)}
+               "simulators": list(self.simulators), "children": list(self.children)}
         tmp = self.path / f".lock.json.{self.pid}.tmp"
         tmp.write_text(json.dumps(doc) + "\n", encoding="utf-8")
         os.replace(tmp, self.path / "lock.json")
@@ -290,10 +349,35 @@ class Workdir:
             self.simulators.append(udid)
             self._write_lock()
 
+    def observe(self, event: str, pid: int) -> None:
+        """proc.run_native's child hook: record a child at its start, drop it at its end (lock.json `children`).
+        A child whose start ps cannot tell is not recorded (7.2.2)."""
+        if self._observing or self._closed:
+            return
+        self._observing = True
+        try:
+            if event == "start":
+                start = _proc_start(pid)
+                if start:
+                    self.children.append({"pid": pid, "procStart": start})
+                    self._write_lock()
+            elif event == "end":
+                before = len(self.children)
+                self.children = [c for c in self.children if c["pid"] != pid]
+                if len(self.children) != before:
+                    self._write_lock()
+        finally:
+            self._observing = False
+
+    def release(self) -> None:
+        """Give back the signals acquire(keep_held=True) left held; the caller calls it inside its try."""
+        held, self._held = self._held, None
+        proc.release_interrupts(held)
+
     def kill_marked(self) -> None:
-        """SIGTERM this run's processes (the marker, or the work directory in the command line), SIGKILL after
-        10 s (7.2.2 step 2, 7.4.3)."""
-        kill_marked(self.marker, work_path=str(self.path))
+        """SIGTERM this run's processes (its recorded children by group, the JVMs carrying its marker), SIGKILL
+        after 10 s (7.2.2 step 2, 7.4.3)."""
+        stop(self.token, list(self.children))
 
     def close(self, out=None) -> None:
         """07 §15.2, in order, with the three signals held (7.2.2); may be called more than once."""
@@ -304,6 +388,8 @@ class Workdir:
         held = proc.hold_interrupts()
         try:
             try:
+                if proc.child_observer() == self.observe:
+                    proc.set_child_observer(None)
                 proc.kill_live()
                 self.kill_marked()
                 for udid in list(self.simulators):
@@ -326,12 +412,13 @@ class Workdir:
 
 
 def acquire(root: Path, store_key: str, platform: str, lock_wait: int, *, base: Path | None = None,
-            lock_name: str | None = None) -> Workdir:
+            lock_name: str | None = None, keep_held: bool = False) -> Workdir:
     """07 §7.2.2: sweep W, take the tree lock (when `base` and `lock_name` are given; proc.LockBusy when another
     verify holds it), make the work directory and its lock.json."""
     root = Path(root)
     sweep(root)
     cm = None
+    work = None
     if base is not None and lock_name:
         cm = proc.lock(base, lock_name, lock_wait)
         cm.__enter__()
@@ -350,13 +437,21 @@ def acquire(root: Path, store_key: str, platform: str, lock_wait: int, *, base: 
                     continue
             work = Workdir(path, token, os.getpid(), platform, _lock_cm=cm)
             work._write_lock()
-        finally:
+            for d in ("logs", "tmp", "reach", "switch"):
+                (path / d).mkdir(mode=0o700, exist_ok=True)
+            proc.set_child_observer(work.observe)
+        except BaseException:
             proc.release_interrupts(held)
-        for d in ("logs", "tmp", "reach", "switch"):
-            (path / d).mkdir(mode=0o700, exist_ok=True)
+            raise
+        if keep_held:
+            work._held = held        # still held: the caller releases inside its try (work.release(), 7.2.2)
+        else:
+            proc.release_interrupts(held)
         return work
     except BaseException:
-        if cm is not None:
+        if work is not None:
+            work.close(out=sys.stderr)   # an interrupt here leaves no work directory
+        elif cm is not None:
             cm.__exit__(None, None, None)
         raise
 
@@ -392,15 +487,17 @@ def _excluded(entry: os.DirEntry, rel: str, siblings: set[str], extra: list[str]
 
 
 def _link_text(link: str, src: Path, dst: Path, target: str) -> str:
-    """A link whose destination's real path is inside src points, relatively, at the same place in the copy;
-    any other keeps its text (07 §7.2.3 step 2)."""
+    """A link whose destination's real path is inside src points, relatively, at the same place in the copy; one
+    pointing outside src points at its destination's real path; a broken one keeps its text (07 §7.2.3 step 2)."""
     text = os.readlink(link)
     real = os.path.realpath(link)
+    if not os.path.lexists(real) or not os.path.exists(link):
+        return text                       # a broken link keeps its text
     src_real = os.path.realpath(src)
     if _inside(real, src_real):
         mapped = os.path.join(str(dst), os.path.relpath(real, src_real))
         return os.path.relpath(mapped, os.path.dirname(target))
-    return text
+    return real                           # outside src: the destination's real (absolute) path
 
 
 def clone_tree(src: Path, dst: Path, exclude: list[str], *, free_bytes=None) -> CloneStats:
@@ -481,7 +578,7 @@ class CopyMap:
             return None
         return self.clone / os.path.relpath(a, src)
 
-    def to_copy(self, record_path: str) -> Path | None:
+    def to_copy(self, record_path: str, screen: str | None = None) -> Path | None:
         """The file of the copy that stands for `record_path` (to write into); None when it is outside the copy.
         A file of the copy whose real path leaves the copy (through a link) raises JobFailed unsupported-config
         (07 §7.2.3, the check before writing)."""
@@ -490,7 +587,7 @@ class CopyMap:
             real = os.path.realpath(target)
             if not _inside(real, os.path.realpath(self.clone)):
                 from .mutate_types import JobFailed
-                raise JobFailed(None, "unsupported-config",
+                raise JobFailed(screen, "unsupported-config",
                                 f"{record_path} resolves outside the copy ({real}) — it is reached through a link")
         return target
 
