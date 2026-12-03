@@ -193,6 +193,7 @@ BUILDERS = {
         "rbMovedHTML",   # the card's mark when its robot moved and the view did not follow (ticket 2026-10-21-jui-viz-camera-does-not-follow-robot-walking-rooms)
         "coTag",   # a spec's checkout, its branch (ticket 2026-10-23-jui-viz-spec-board-shows-worktree-in-progress)
         "runsHTML",   # a session's background work under its row (ticket 2026-11-25-viz-show-running-tasks-of-local-sessions)
+        "relayHowHTML",   # how to turn the relay on, by whether the plugin is in (ticket 2026-12-03-viz-two-channels-per-session-picks-wrong-one)
     },
     "50-spec-diff.js": {"sdCountsHTML", "sdCardMarkHTML", "sdListHTML", "sdCellHTML", "sdSectionHTML", "sdGapBtnHTML", "sdGapHTML", "sdRowHTML"},   # a worktree's spec beside its base (ticket 2026-10-24-viz-worktree-spec-diff-against-base)
     "51-denials.js": {"denialHTML"},   # a call stopped by auto mode (ticket 2026-10-20-jui-viz-auto-mode-denial-approve-from-page)
@@ -218,7 +219,7 @@ BUILDER_TABLES = {"bodies": "the sheet's section renderers, each a template chec
 CONST_TABLES = {"ROLES", "ROLE_INK", "CASE_ICON", "COL_HINT", "COL_STATE", "EXACT_LABEL", "PLATFORM_JA",
                 "STATUS_CLASS", "CHIP", "titles"}
 # Literal markup the page defines once; each declaration is checked as HTML, like an …HTML name.
-CONST_HTML = {"SEGS", "TALK_ICON", "SWATCHES", "RELAY_HOW", "PERM_NOTE", "OV_LEGEND", "SHEET_LEGEND", "SHEET_LEGEND_LIVE"}
+CONST_HTML = {"SEGS", "TALK_ICON", "SWATCHES", "PERM_NOTE", "OV_LEGEND", "SHEET_LEGEND", "SHEET_LEGEND_LIVE"}
 # Numbers: names that only ever hold one, and fields the page itself computes as numbers.
 NUMERIC_NAMES = {"i", "k", "n", "specIdx", "pPct", "rPct", "fPct", "elsewhere", "compAll", "COMP_MAX"}
 NUMERIC_FIELDS = {"at", "start", "end", "abs", "seq", "passed", "failed", "busy", "live", "pend", "sessions"}

@@ -1300,7 +1300,7 @@ class World:
         session = self.sessions.get(sid)
         if session is None or session.get("cli") == "codex" or self.prompt_refusal(sid) is not None:
             return False
-        channel = self.perms.prompt_channel(sid)
+        channel = self.prompt_channel(sid)
         if channel is None or len(channel.inbox) >= PROMPTS_QUEUED_MAX:
             return False
         channel.inbox.append({"text": text, "at": at})
@@ -1666,13 +1666,20 @@ class World:
         self._dirty.add("sessions")
         return channel.id
 
+    def prompt_channel(self, sid: str):
+        """The channel a prompt for this session goes to (PermissionBook.prompt_channel), choosing by how the session's
+        process names jui-viz at launch when it has more than one."""
+        proc = self.session_proc.get(sid)
+        argv = self._argv_of(proc) if proc is not None else None
+        return self.perms.prompt_channel(sid, launch.named_vias(argv))
+
     def launch_of(self, sid: str) -> str:
         """Why this session can or cannot take a prompt from the page (a key of launch.REASONS): its process's argv,
         its entrypoint, and how its jui-viz channel is connected."""
         proc = self.session_proc.get(sid)
         if proc is None:
             return "unreadable"
-        channel = self.perms.prompt_channel(sid)
+        channel = self.prompt_channel(sid)
         return launch.classify(self._argv_of(proc), proc[2], channel.via if channel else None)
 
     def _argv_of(self, proc: tuple) -> list | None:
@@ -1735,7 +1742,7 @@ class World:
             return refused
         if self.sessions[sid].get("cli") == "codex":
             return 409, "Codex prompts must be submitted through the asynchronous prompt endpoint"
-        channel = self.perms.prompt_channel(sid)
+        channel = self.prompt_channel(sid)
         if len(channel.inbox) >= PROMPTS_QUEUED_MAX:
             return 429, "earlier prompts have not been taken yet"
         lines = [attachment_line(a) for a in attached or []]
@@ -1758,7 +1765,7 @@ class World:
             return None
         if sid not in self.perms.relay_sessions():
             return 409, "this session has no relay (relay: false)"
-        channel = self.perms.prompt_channel(sid)
+        channel = self.prompt_channel(sid)
         if channel is None:
             return 409, "this session's jui-viz plugin is older than 1.2.0 and cannot receive prompts"
         why = self.launch_of(sid)

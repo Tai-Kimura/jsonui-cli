@@ -204,10 +204,15 @@ class PermissionBook:
         """Sessions whose channel can deliver a prompt typed in the page."""
         return {c.session_id for c in self.channels.values() if c.session_id and c.prompts}
 
-    def prompt_channel(self, session_id: str) -> Channel | None:
-        """The one channel a prompt for this session goes to: the most recently seen that can deliver it."""
+    def prompt_channel(self, session_id: str, vias: set[str] | None = None) -> Channel | None:
+        """The one channel a prompt for this session goes to: of those that can deliver it, the most recently seen
+        whose ``via`` the launch names (``vias``, launch.named_vias); when none is named so, the most recently seen.
+        A session with jui-viz installed twice (the plugin and jui viz relay install) has two channels, and the CLI
+        hands text only to the one named at launch (ticket 2026-12-03-viz-two-channels-per-session-picks-wrong-one)."""
         able = [c for c in self.channels.values() if c.session_id == session_id and c.prompts]
-        return max(able, key=lambda c: c.last_seen) if able else None
+        named = [c for c in able if vias and c.via in vias]
+        pool = named or able
+        return max(pool, key=lambda c: c.last_seen) if pool else None
 
     def _new_id(self) -> str:
         return f"p{next(self._seq)}"

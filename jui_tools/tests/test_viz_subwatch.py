@@ -153,7 +153,7 @@ def world_with(tmp_path, channel=True):
     world.subwatch = SubagentWatch(stat=stat)
     ch = Channel()
     world.prompt_refusal = lambda sid: None if channel else (409, "no channel")
-    world.perms.prompt_channel = lambda sid: ch if channel else None
+    world.perms.prompt_channel = lambda sid, vias=None: ch if channel else None
     return world, ch, stat
 
 

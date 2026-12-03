@@ -1486,6 +1486,7 @@
   "panel.chip.sessions.of": "Sessions {n} / {all}",
   "panel.perm.note": "You can answer in the terminal too; the first answer is used",
   "panel.relay.how": "To turn it on, run `jui viz relay install` once and start the session with `claude --dangerously-load-development-channels server:jui-viz`",
+  "panel.relay.how.plugin": "The jui-viz@jsonui plugin is installed, so start the session with `claude --dangerously-load-development-channels plugin:jui-viz@jsonui` (no `jui viz relay install`: with it each session runs two channels)",
   "panel.sent.deny": "denied",
   "panel.sent.reason": ", with a reason",
   "panel.sent.rules": {

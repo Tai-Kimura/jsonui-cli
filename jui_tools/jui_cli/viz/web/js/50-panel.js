@@ -260,11 +260,14 @@ function renderPanel(model) {
 
 /* ---------- answering permission prompts from the view ---------- */
 const PERM_NOTE = esc(tl('panel.perm.note'));
-const RELAY_HOW = tlHTML('panel.relay.how');
+/* How to turn the relay on. With the plugin installed (the server slice's plugin), jui viz relay install would put
+   jui-viz in twice — two channels a session, a prompt going to the wrong one (ticket 2026-12-03-viz-two-channels-per-
+   session-picks-wrong-one) — so it is not suggested then. */
+const relayHowHTML = () => tlHTML(typeof LIVE !== 'undefined' && LIVE.slices.server && LIVE.slices.server.plugin ? 'panel.relay.how.plugin' : 'panel.relay.how');
 const sentWords = (p) => `${p.sentBehavior === 'deny' ? `${tl('panel.sent.deny')}${p.sentReason ? tl('panel.sent.reason') : ''}` : p.sentRules ? tl('panel.sent.rules', { n: p.sentRules.length }) : tl('panel.sent.allow')}${p.sentBy ? tl('panel.sent.via', { via: tl(p.sentBy === 'hook' ? 'panel.sent.hook' : 'panel.sent.relay') }) : ''}`;
 const permButtonsLive = (p, where) => (p.status === 'sent' ? `<p class="perm-sent">${tlHTML('panel.perm.sent', { what: sentWords(p) })}</p>`
   : p.tooLongToShow ? `<p class="perm-relay">${esc(tl('panel.perm.toolong'))}</p>`
-  : !p.can.allowDeny ? `<p class="perm-relay">${esc(tl('panel.perm.norelay'))}<small>${RELAY_HOW}</small></p>`
+  : !p.can.allowDeny ? `<p class="perm-relay">${esc(tl('panel.perm.norelay'))}<small>${relayHowHTML()}</small></p>`
     : `<button type="button" class="pa pa-allow" data-do="allow" data-perm="${esc(p.id)}" data-fk="${esc(where)}a-${esc(p.id)}">${esc(tl('panel.perm.allow'))}</button>${p.can.always && Array.isArray(p.suggestions) && p.suggestions.length ? `<button type="button" class="pa pa-always" data-do="always" data-perm="${esc(p.id)}" data-fk="${esc(where)}w-${esc(p.id)}">${esc(tl('panel.perm.always'))}</button>` : ''}<button type="button" class="pa pa-deny" data-do="deny" data-perm="${esc(p.id)}" data-fk="${esc(where)}d-${esc(p.id)}">${esc(tl('panel.perm.deny'))}</button>`);
 const permButtons = (p, where) => (SOURCE.mode === 'live' ? permButtonsLive(p, where) : permButtonsDemo(p, where));
 const permButtonsDemo = (p, where) => `<button type="button" class="pa pa-allow" data-do="allow" data-perm="${esc(p.id)}" data-fk="${esc(where)}a-${esc(p.id)}">${esc(tl('panel.perm.allow'))}</button><button type="button" class="pa pa-always" data-do="always" data-perm="${esc(p.id)}" data-fk="${esc(where)}w-${esc(p.id)}" title="${esc(tl('panel.perm.always.title', { rule: p.rule }))}">${esc(tl('panel.perm.always'))}</button><button type="button" class="pa pa-deny" data-do="deny" data-perm="${esc(p.id)}" data-fk="${esc(where)}d-${esc(p.id)}">${esc(tl('panel.perm.deny'))}</button>`;

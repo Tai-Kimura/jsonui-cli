@@ -15,6 +15,9 @@ the CLI drops the text unless the channel was named at launch; each session's "p
 whose argv carries the flags, named by a session file). A review instruction from CodeView (POST /api/review/send,
 requester's ruling 2026-12-02): the channel gets it once with sender jui_codeview_review, the event log has its line,
 the history heads it hist.who.review, and a short page prompt sent just before it is not taken as arrived by it.
+A session with jui-viz in twice (the plugin and jui viz relay install, ticket 2026-12-03-viz-two-channels-per-session-
+picks-wrong-one): started with --channels plugin:jui-viz@jsonui, its plugin channel says hello first and its MCP one
+after; its launch is "channels" (not "form") and what is sent to it goes to the plugin channel only.
 Dark and 390 px; no console error; nothing outside the server.
 """
 
@@ -38,7 +41,9 @@ S_NONE = "e2e00000-0000-4000-8000-0000000000d3"
 S_PLAIN = "e2e00000-0000-4000-8000-0000000000d4"
 S_IDE = "e2e00000-0000-4000-8000-0000000000d5"
 S_IDE_NO_RELAY = "e2e00000-0000-4000-8000-0000000000d6"
-CWDS = {S_OK: "/work/prompt-ok", S_OLD: "/work/prompt-old", S_NONE: "/work/prompt-none", S_PLAIN: "/work/prompt-plain", S_IDE: "/work/prompt-ide", S_IDE_NO_RELAY: "/work/prompt-idegone"}
+S_TWO = "e2e00000-0000-4000-8000-0000000000d7"    # jui-viz in twice (the plugin and relay install): two channels
+CWDS = {S_OK: "/work/prompt-ok", S_OLD: "/work/prompt-old", S_NONE: "/work/prompt-none", S_PLAIN: "/work/prompt-plain", S_IDE: "/work/prompt-ide", S_IDE_NO_RELAY: "/work/prompt-idegone",
+        S_TWO: "/work/prompt-two"}
 DEV = "--dangerously-load-development-channels"
 LINE1 = "一行目のテスト依頼"
 LINE2 = '二行目 <b>太字ではない</b> "引用" ' + "続く" * 20 + " 末尾TAILX"
@@ -180,6 +185,13 @@ async def run_send_prompt(pw, out, failures):
         session_process(S_PLAIN)                                            # `claude` as typed
         session_process(S_IDE, "--output-format", "stream-json", entrypoint="claude-vscode")
         session_process(S_IDE_NO_RELAY, "--output-format", "stream-json", entrypoint="claude-vscode")   # no channel at all
+        session_process(S_TWO, "--channels", "plugin:jui-viz@jsonui")
+        two = {}
+        for via in ("plugin", "mcp"):   # the MCP one says hello last: once it was the one chosen
+            _, h = local("POST", "/channel/hello", {"ppid": 1, "cwd": "/", "sessionId": S_TWO, "version": "2", "accepts": ["prompt"], "via": via})
+            two[via] = h["channelId"]
+            keep_polling(two[via])
+            time.sleep(0.05)
         for sid in (S_PLAIN, S_IDE):
             _, h = local("POST", "/channel/hello", {"ppid": 1, "cwd": "/", "sessionId": sid, "version": "2", "accepts": ["prompt"], "via": "plugin"})
             keep_polling(h["channelId"])
@@ -191,11 +203,11 @@ async def run_send_prompt(pw, out, failures):
         for _ in range(100):
             _, snap = local("GET", "/api/snapshot")
             launches = {s["id"]: s.get("launch") for s in snap["slices"]["sessions"]}
-            if launches.get(S_OK) == "dev" and launches.get(S_PLAIN) == "no-flag" and launches.get(S_IDE) == "vscode" and launches.get(S_IDE_NO_RELAY) == "vscode":
+            if launches.get(S_OK) == "dev" and launches.get(S_PLAIN) == "no-flag" and launches.get(S_IDE) == "vscode" and launches.get(S_IDE_NO_RELAY) == "vscode" and launches.get(S_TWO) == "channels":
                 break
             time.sleep(0.1)
         res["launches"] = {CWDS[k].rsplit("-", 1)[1]: v for k, v in launches.items()}
-        check(res["launches"] == {"ok": "dev", "old": None, "none": None, "plain": "no-flag", "ide": "vscode", "idegone": "vscode"}, f"the launches: {res['launches']}")
+        check(res["launches"] == {"ok": "dev", "old": None, "none": None, "plain": "no-flag", "ide": "vscode", "idegone": "vscode", "two": "channels"}, f"the launches: {res['launches']}")
         watch = Watch(origin=url)
         page = await new_page(browser, watch, "send-prompt", **DESKTOP)
         await page.goto(url + "/")
@@ -278,6 +290,16 @@ async def run_send_prompt(pw, out, failures):
         review_text = "レビューの指示の確認"
         status, answer = review_post({"id": "e2e-review-0001", "sessionId": S_OK, "text": review_text, "source": "codeview-review"})
         res["review"] = answer
+        # jui-viz in twice: what is sent goes to the channel the launch names (the plugin's), never the MCP one
+        status, answer = review_post({"id": "e2e-review-0002", "sessionId": S_TWO, "text": "二本の確認", "source": "codeview-review"})
+        res["two"] = answer
+        check(status == 200 and isinstance(answer, dict) and answer.get("state") == "sent", f"two channels: the review route takes it: {status} {answer}")
+        end = time.time() + 30
+        while time.time() < end and not got[two["plugin"]]:
+            await page.wait_for_timeout(200)
+        await page.wait_for_timeout(1000)
+        check(len(got[two["plugin"]]) == 1 and got[two["plugin"]][0]["text"].endswith("二本の確認") and got[two["mcp"]] == [],
+              f"two channels: the plugin channel got it once and the MCP one nothing: plugin {got[two['plugin']]} mcp {got[two['mcp']]}")
         check(status == 200 and isinstance(answer, dict) and answer.get("state") == "sent", f"the review route takes it: {status} {answer}")
         want = {"text": "Instruction from the user, sent from CodeView's review screen by the user's action (id: e2e-review-0001).\n\n" + review_text,
                 "sender": "jui_codeview_review"}

@@ -586,7 +586,7 @@ const ATTACH_MAX = 10, ATTACH_FILE_MAX = 20 * 1024 * 1024;
 const attachReady = () => HIST.attach.filter((a) => a.id);
 const attachBusy = () => HIST.attach.some((a) => a.up);
 const attachSize = (n) => (n < 1024 ? `${n} B` : n < 1048576 ? `${Math.round(n / 1024)} KB` : `${(n / 1048576).toFixed(1)} MB`);
-const RELAY_HOW_TEXT = RELAY_HOW.replace(/<[^>]+>/g, '');   // the same how-to as on a permission card, as plain text
+const relayHowText = () => relayHowHTML().replace(/<[^>]+>/g, '');   // the same how-to as on a permission card, as plain text
 const composeNorm = (t) => String(t || '').split(/\s+/).join(' ').trim();
 /* the server's line for one attached file (ingest.attachment_line): attached: <path> (<name>, <media>, <size>). A
    transcript written before 2.3.13 has the Japanese form 添付: <path>（<name>、<media>、<size>）, and is read the same. */
@@ -642,7 +642,7 @@ function composeTarget(id) {
   if (sess.cli === 'codex') return sess.prompt ? { why: '', name, note: '' } : { why: tl('hist.why.codex') };
   const ide = sess.launch === 'vscode' || sess.launch === 'desktop';
   if (ide) return { why: tl('hist.why.launch', { why: LAUNCH_WHY[sess.launch][1], dev: PROMPT_START, channels: PROMPT_START_CHANNELS }) };
-  if (!sess.relay) return { why: tl('hist.why.norelay') + RELAY_HOW_TEXT };
+  if (!sess.relay) return { why: tl('hist.why.norelay') + relayHowText() };
   if (!sess.prompt) return { why: tl('hist.why.old') };
   const L = LAUNCH_WHY[sess.launch] || LAUNCH_WHY.unreadable;
   if (!L[0]) {

@@ -143,6 +143,23 @@ def _mentions(entry: str) -> bool:
     return entry.startswith(f"plugin:{PLUGIN}@") or entry == f"server:{SERVER}"
 
 
+def named_vias(argv: list[str] | None) -> set[str]:
+    """How the launch names the jui-viz channel: "plugin" for ``plugin:jui-viz@jsonui``, "mcp" for ``server:jui-viz``,
+    in either flag. A session with jui-viz installed both as the plugin and with ``jui viz relay install`` runs two
+    channel.py (ticket 2026-12-03-viz-two-channels-per-session-picks-wrong-one); the CLI hands text only to the one
+    named here, so that is the one a prompt goes to and the launch is told by."""
+    if not argv:
+        return set()
+    entries = channel_entries(argv)
+    out = set()
+    for e in entries["dev"] + entries["channels"]:
+        if _names(e, "plugin") and e.startswith("plugin:"):
+            out.add("plugin")
+        elif _names(e, "mcp") and e.startswith("server:"):
+            out.add("mcp")
+    return out
+
+
 def classify(argv: list[str] | None, entrypoint: str | None = None, via: str | None = None) -> str:
     """A key of REASONS for one session: its process argv, its session file's entrypoint, and how its jui-viz
     channel is connected (channel.py says in its hello)."""

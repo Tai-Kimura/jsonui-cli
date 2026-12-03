@@ -1566,6 +1566,20 @@ def _relay_argv(action: str, claude: str) -> list[str]:
     return [claude, "mcp", "remove", "--scope", "user", RELAY_NAME]
 
 
+def _relay_row(registered: bool | None, plugin: str | None) -> tuple[bool, str]:
+    """doctor's relay row: the MCP registration (jui viz relay install) and the plugin. Both at once put jui-viz in twice:
+    each session runs two channel.py and the one named at launch is the only one the CLI hands text to (ticket
+    2026-12-03-viz-two-channels-per-session-picks-wrong-one). With the plugin, relay install is never suggested."""
+    if plugin is None:
+        return True, "permission relay: " + ("registered" if registered else "not registered (jui viz relay install)"
+                                            if registered is False else "unknown (could not check)")
+    if registered:
+        return False, (f"permission relay: installed twice, as the plugin {plugin} and with jui viz relay install, so each session "
+                       "runs two channels. Keep one: jui viz relay uninstall (the plugin stays), or remove the plugin")
+    return True, (f"permission relay: the plugin {plugin}" + ("" if registered is False else
+                                                              " (whether jui viz relay install was also run: unknown)"))
+
+
 def _relay_registered(claude: str) -> bool | None:
     try:
         done = subprocess.run([claude, "mcp", "get", RELAY_NAME], capture_output=True, text=True, timeout=15)
@@ -2201,8 +2215,9 @@ def _doctor_checks() -> list[dict]:
     checks.append(spirits_mod.doctor_check())
 
     if claude is not None:
-        registered = _relay_registered(claude)
-        add("relay", True, "permission relay: " + ("registered" if registered else "not registered (jui viz relay install)" if registered is False else "unknown (could not check)"))
+        from ..viz import hooks_installer
+
+        add("relay", *_relay_row(_relay_registered(claude), hooks_installer.plugin_enabled()))
 
     running = _running()
     if running is not None:

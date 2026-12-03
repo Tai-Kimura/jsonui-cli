@@ -1461,6 +1461,7 @@
   "panel.chip.sessions.of": "セッション {n} / {all}",
   "panel.perm.note": "ターミナルでも答えられ、先に答えた方が使われる",
   "panel.relay.how": "有効にするには `jui viz relay install` を 1 回、セッションを `claude --dangerously-load-development-channels server:jui-viz` で起動",
+  "panel.relay.how.plugin": "プラグイン jui-viz@jsonui が入っているので、セッションを `claude --dangerously-load-development-channels plugin:jui-viz@jsonui` で起動（`jui viz relay install` は要らない。入れると 1 つのセッションに channel が 2 本になる）",
   "panel.sent.deny": "拒否",
   "panel.sent.reason": "・理由つき",
   "panel.sent.rules": {

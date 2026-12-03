@@ -1667,5 +1667,17 @@ def server_slice(ctx: ServerContext, started_at: int, sources: dict | None = Non
         "pid": os.getpid(),
         "port": ctx.port,
         "sources": sources or {},
+        # the jui-viz plugin is enabled in settings.json: the page then does not suggest jui viz relay install (it would
+        # put jui-viz in twice, ticket 2026-12-03-viz-two-channels-per-session-picks-wrong-one)
+        "plugin": _plugin_enabled(),
         "at": now_ms(),
     }
+
+
+def _plugin_enabled() -> bool:
+    from . import hooks_installer
+
+    try:
+        return hooks_installer.plugin_enabled() is not None
+    except Exception:   # a settings.json that cannot be read says nothing here; the page keeps its general words
+        return False
