@@ -948,12 +948,16 @@ abstract class BaseBranchHarness(
     }
     val handler = readField(name)
       ?: error("branch-harness: no method or data handler named '" + name + "'")
+    // The handler's result is dropped on purpose, and said so with `.let { }`:
+    // as a bare statement, Kotlin 2.5 warns "Unused return value of 'invoke'"
+    // on each branch, which an app with allWarningsAsErrors cannot build.
+    // Not `val _ =`: unnamed locals are experimental (an error) on 2.4.
     when (handler) {
       is Function0<*> -> handler.invoke()
       is Function1<*, *> -> @Suppress("UNCHECKED_CAST") (handler as Function1<Any?, Any?>).invoke(args.getOrNull(0))
       is Function2<*, *, *> -> @Suppress("UNCHECKED_CAST") (handler as Function2<Any?, Any?, Any?>).invoke(args.getOrNull(0), args.getOrNull(1))
       else -> error("branch-harness: '" + name + "' is not invokable (" + handler.javaClass + ")")
-    }
+    }.let { }
   }
 }
 
