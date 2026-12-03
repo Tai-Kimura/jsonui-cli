@@ -460,13 +460,17 @@ jobs:
             --ignore=tests/test_verify_mutate_schema_web.py \
             --ignore=tests/test_verify_mutate_schema_kotlin.py \
             --ignore=tests/test_verify_mutate_schema_swift.py \
-            --ignore=tests/test_verify_mutant_switch.py
+            --ignore=tests/test_verify_mutant_switch.py \
+            --ignore=tests/test_branch_runtime_warning_free_android.py
       # The ten verify files above run the real vitest pin, Gradle, kotlinc,
       # swiftc / xcrun or a simulator, none of which this ubuntu job has; they
       # fail rather than skip when CI is set, so a job that should have the
       # tools cannot pass by skipping. run-suites.sh owns them: the verify run
       # and verify mutate EXECUTED legs, the Swift and Kotlin switch legs, and
       # its full test_tools leg for the web schema test.
+      # test_branch_runtime_warning_free_android.py compiles the emitted
+      # Android runtime under -Werror with the newest Kotlin compiler in a
+      # Gradle cache; this job has none, and run-suites.sh's Android leg owns it.
       # ⚠️ test_unit_stubs_ios_typecheck.py is in no job here: it needs swiftc
       # 6.2+ for `-default-isolation`, and the compiler job's image answers
       # 6.1.2 (run 36051178116). run-suites.sh's test_tools leg owns it, as it
