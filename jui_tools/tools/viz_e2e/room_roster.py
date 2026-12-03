@@ -50,6 +50,7 @@ N = 9
 SID = [f"{c}0e20000-0000-4000-8000-{0x7000 + i:012x}" for i, c in enumerate("123456789a")]
 NAMED = [f"c{i}e20000-0000-4000-8000-{0x7200 + i:012x}" for i in range(2)]   # one named session, then the one made again under its name
 NAMED_TITLE = "roster-named-lane"
+CROWD = [f"c{i:x}e20000-0000-4000-8000-{0x7200 + i:012x}" for i in range(12)]   # 8: more in the room until one has no desk
 OTHER = [f"b{i}e20000-0000-4000-8000-{0x7100 + i:012x}" for i in range(7)]   # one session each in seven other folders
 RO = "() => window.__dbg.roster()"
 WIDE = {"viewport": {"width": 1920, "height": 1080}, "device_scale_factor": 1}
@@ -375,31 +376,6 @@ async def run_room_roster(pw, out, failures, jt=None):
         check(failures, 3500 <= life["drawnFor"] <= 7000, f"shown again, the bubble is drawn about 4 s from its first drawn frame: {life}")
         await page.evaluate("() => window.__dbg.spiritLoadDelay(0)")
 
-        # 6d. a game: one player hidden ends it for the other too. Nothing is left to chance (ticket 2026-12-03-viz-e2e-room-
-        # roster-waits-for-a-game-to-start-by-chance: in the full runs a game never came in 60 s, the robots still busy
-        # with what the steps before left — a break, a nap, a rest): breaks, games and naps end and none starts, and the
-        # rests are cleared; the room must then have two robots playIdle takes (playWhy names, for each robot, the terms
-        # it fails) and no robot standing; only then is a game let start, and it starts at the next roll (p 1).
-        play_why = "() => { const w = window.__dbg.playWhy(); return { robots: w.robots.filter((r) => r.why.length).map((r) => `${r.id}@${r.room}: ${r.why.join(',')}`), rooms: w.rooms, list: window.__dbg.play().list, p: w.p, nextIn: w.nextIn, reduceMotion: w.reduceMotion }; }"
-        await page.evaluate("""() => { window.__dbg.brk({ p: { smoke: 0, vend: 0 }, endAll: true, restMaxSec: 0 });
-          window.__dbg.play({ p: 0, endAll: true, soloEnd: true, idleMs: 0, restMaxSec: 0, solo: { p: 0 } }); }""")
-        res["playReady"] = await until(page, f"""() => {{ const w = window.__dbg.playWhy(), r = w.rooms[{json.dumps(room)}];
-          return r && r.known && r.ready.length >= 2 && !r.standing.length && !r.game ? w : null; }}""",
-                                       "two robots in the room that can play", timeout=30000, why=play_why)
-        await page.evaluate("() => window.__dbg.play({ p: 1 })")
-        s = await until(page, "() => { const s = window.__dbg.roster(); return s.bots.filter((b) => b.play).length >= 2 ? s : null; }", "a game in the room", timeout=10000,
-                        why=play_why)
-        players = [b["id"] for b in s["bots"] if b["play"]][:2]
-        await page.evaluate("() => window.__dbg.play({ p: 0 })")   # no new game while this one is watched
-        hide = SID[rid.index(players[0])] if players[0] in rid else next(b["sid"] for b in s["bots"] if b["id"] == players[0])
-        await page.click(f"#roster-list [data-roster-check='{hide}']")
-        s = res["play"] = await until(page, f"() => {{ const s = window.__dbg.roster(); return s.bots.filter((b) => {json.dumps(players)}.includes(b.id) && b.play).length === 0 ? s : null; }}",
-                                      "the game over for both", timeout=8000, why="() => window.__dbg.play()")
-        check(failures, all(next(b for b in s["bots"] if b["id"] == p_)["play"] is None for p_ in players) and next(b for b in s["bots"] if b["id"] == players[1])["root"],
-              f"one player hidden: the game is over for its partner too, who stays shown: {players}")
-        await page.evaluate("() => window.__dbg.play({ p: 0, endAll: true })")
-        await page.click("[data-roster-bulk='all']")
-
         # 6e. a named session made again under its name takes its place and its check (ticket 2026-12-01-viz-roster-own-
         # order-survives-session-restart, requester 12-01: 「ここの並び替えを前回と同じ状態保存することできない？」): put first and
         # hidden, it ends and the session made again under the name comes in first and hidden, at the desk the last one had
@@ -584,6 +560,61 @@ async def run_room_roster(pw, out, failures, jt=None):
         s = await placed(phone, "390-open")
         check(failures, not s["folded"], f"390: opened: {s['folded']}")
         await phone.screenshot(path=str(out / "390-open.png"))
+        await page.set_viewport_size(WIDE["viewport"])
+        # 8. the room not full. Last in the scene: it changes the room's size, and 6e's desks and 7's subagent need the
+        # room as it was (ticket 2026-12-03-viz-e2e-room-roster-waits-for-a-game-to-start-by-chance, the ja full run of
+        # 2.6.3): no game starts in a room where a robot stands (40-scene.js playTick: no aisle to play in), and a robot
+        # stands when the room's desks are drawn out (30-source-live.js takeSeat; the draw is seeded by the room's id,
+        # which is new each run, so some runs had one standing and some none). A robot that stands keeps standing until
+        # it leaves. So the room is made full on purpose, more sessions coming in until one stands (else the arm proves
+        # nothing), and then the ones only the steps before needed end — the newcomer (6), the subagent (6b) and these —
+        # and the room must be left with none standing before the game is let start.
+        standing = f"() => Object.values(window.__dbg.seats()).some((s) => s.room === {json.dumps(room)} && s.standing)"
+        crowd = []
+        for sid in CROWD:
+            if await page.evaluate(standing):
+                break
+            hook(sid, hook_event_name="SessionStart", source="startup")
+            crowd.append(sid)
+            await until(page, "(sid) => window.__dbg.robots.some((R) => R.def.sessionId === sid && R.def.pos)", "a robot more in the room", arg=sid, timeout=20000,
+                        why="() => window.__dbg.seats()")
+        res["crowded"] = await page.evaluate(f"() => Object.entries(window.__dbg.seats()).filter(([, s]) => s.room === {json.dumps(room)} && s.standing).map(([id]) => id)")
+        check(failures, res["crowded"], f"the room made full: a robot stands ({len(crowd)} more came in): {res['crowded']}")
+        hook(N, hook_event_name="SessionEnd", reason="exit")
+        hook(5, hook_event_name="SubagentStop", agent_id=SUB, agent_type="general-purpose")
+        for sid in crowd:
+            hook(sid, hook_event_name="SessionEnd", reason="exit")
+        gone = json.dumps([SID[N], *crowd])
+        res["unfull"] = await until(page, f"""() => {{ const R = window.__dbg.robots, w = window.__dbg.playWhy(), r = w.rooms[{json.dumps(room)}];
+          return !R.some((x) => {gone}.includes(x.def.sessionId) || (x.def.room === {json.dumps(room)} && x.def.kind === 'sub')) && r && !r.standing.length ? w.rooms : null; }}""",
+                                    "the room left with none standing", timeout=60000,
+                                    why=f"() => ({{ rooms: window.__dbg.playWhy().rooms, left: window.__dbg.robots.filter((x) => {gone}.includes(x.def.sessionId) || x.def.kind === 'sub').map((x) => x.def.id) }})")
+
+        # 8b. a game: one player hidden ends it for the other too. Nothing is left to chance (ticket 2026-12-03-viz-e2e-room-
+        # roster-waits-for-a-game-to-start-by-chance: in the full runs a game never came in 60 s, the robots still busy
+        # with what the steps before left — a break, a nap, a rest): breaks, games and naps end and none starts, and the
+        # rests are cleared; the room must then have two robots playIdle takes (playWhy names, for each robot, the terms
+        # it fails) and no robot standing; only then is a game let start, and it starts at the next roll (p 1).
+        play_why = "() => { const w = window.__dbg.playWhy(); return { robots: w.robots.filter((r) => r.why.length).map((r) => `${r.id}@${r.room}: ${r.why.join(',')}`), rooms: w.rooms, list: window.__dbg.play().list, p: w.p, nextIn: w.nextIn, reduceMotion: w.reduceMotion }; }"
+        await page.evaluate("""() => { window.__dbg.brk({ p: { smoke: 0, vend: 0 }, endAll: true, restMaxSec: 0 });
+          window.__dbg.play({ p: 0, endAll: true, soloEnd: true, idleMs: 0, restMaxSec: 0, solo: { p: 0 } }); }""")
+        res["playReady"] = await until(page, f"""() => {{ const w = window.__dbg.playWhy(), r = w.rooms[{json.dumps(room)}];
+          return r && r.known && r.ready.length >= 2 && !r.standing.length && !r.game ? w : null; }}""",
+                                       "two robots in the room that can play", timeout=30000, why=play_why)
+        await page.evaluate("() => window.__dbg.play({ p: 1 })")
+        s = await until(page, "() => { const s = window.__dbg.roster(); return s.bots.filter((b) => b.play).length >= 2 ? s : null; }", "a game in the room", timeout=10000,
+                        why=play_why)
+        players = [b["id"] for b in s["bots"] if b["play"]][:2]
+        await page.evaluate("() => window.__dbg.play({ p: 0 })")   # no new game while this one is watched
+        hide = SID[rid.index(players[0])] if players[0] in rid else next(b["sid"] for b in s["bots"] if b["id"] == players[0])
+        await page.click(f"#roster-list [data-roster-check='{hide}']")
+        s = res["play"] = await until(page, f"() => {{ const s = window.__dbg.roster(); return s.bots.filter((b) => {json.dumps(players)}.includes(b.id) && b.play).length === 0 ? s : null; }}",
+                                      "the game over for both", timeout=8000, why="() => window.__dbg.play()")
+        check(failures, all(next(b for b in s["bots"] if b["id"] == p_)["play"] is None for p_ in players) and next(b for b in s["bots"] if b["id"] == players[1])["root"],
+              f"one player hidden: the game is over for its partner too, who stays shown: {players}")
+        await page.evaluate("() => window.__dbg.play({ p: 0, endAll: true })")
+        await page.click("[data-roster-bulk='all']")
+
         res["seconds"] = round(time.monotonic() - t0, 1)
     finally:
         await browser.close()

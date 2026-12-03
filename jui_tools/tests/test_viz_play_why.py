@@ -42,8 +42,20 @@ def test_the_other_terms_and_play_ticks_rest_are_named_too():
 
 def test_the_room_roster_game_waits_on_two_robots_that_can_play_before_it_lets_one_start():
     src = (E2E / "room_roster.py").read_text(encoding="utf-8")
-    six_d = src[src.index("# 6d."):src.index("# 6e.")]
+    six_d = src[src.index("# 8b."):src.index('res["seconds"]')]
     ready, start = six_d.index("two robots in the room that can play"), six_d.index("window.__dbg.play({ p: 1 })")
     assert ready < start, "the game is let start only after two robots are ready"
     assert "soloEnd: true" in six_d and "endAll: true" in six_d and "smoke: 0, vend: 0" in six_d
     assert "playWhy" in six_d.split("a game in the room")[1][:200] or "why=play_why" in six_d
+
+
+def test_the_room_is_made_full_then_left_with_none_standing_before_the_game():
+    """2.6.3's ja full run: a robot standing in a full room stopped every game (playTick), and whether one stood was
+    the seat draw's luck. The step makes the room full on purpose, checks one stands, ends the extra sessions and waits
+    for none standing — all before the game's wait."""
+    src = (E2E / "room_roster.py").read_text(encoding="utf-8")
+    step = src[src.index("# 8. the room not full"):src.index("# 8b. a game")]
+    order = [step.index(k) for k in ('"SessionStart"', "the room made full: a robot stands", '"SessionEnd"', '"SubagentStop"',
+                                     "the room left with none standing")]
+    assert order == sorted(order), order
+    assert "r.standing.length" in step
