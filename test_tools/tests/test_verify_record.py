@@ -4,8 +4,14 @@ Reads the shared samples in fixtures/verify-record/ (a byte-identical copy of
 the canonical specs/vectors/verify-record/, guarded by
 dev-guide/ci/check-canonical-sync.py). Every test writes only under tmp_path:
 JSONUI_TEST_VERIFY_DIR points at tmp_path/"state", git runs with no system or
-global config, and the last test checks that the default record store under
-the home directory was not touched.
+global config, and HOME and XDG_STATE_HOME point at a home of this module's
+own. The default record store is looked for under that home only: after every
+test, and once more at the end, it must not exist — a write that forgot
+JSONUI_TEST_VERIFY_DIR lands there and turns red. The person's real
+~/.local/state/jsonui-test/verify is never read: another process on the
+machine (an app running `jsonui-test verify`) may write there during the run,
+and once turned this module red with nothing wrong in the code (ticket
+2026-12-03-verify-record-default-store-check-reads-the-real-home).
 """
 from __future__ import annotations
 
@@ -24,27 +30,42 @@ from jsonui_test_cli.verify import record as vr
 SAMPLES = Path(__file__).parent / "fixtures" / "verify-record"
 VECTORS = json.loads((SAMPLES / "vectors.json").read_text("utf-8"))
 EXPECT = json.loads((SAMPLES / "expect.json").read_text("utf-8"))
-HOME_STORE = Path.home() / ".local" / "state" / "jsonui-test" / "verify"
+#: The default store below a home: what verify_base answers with no JSONUI_TEST_VERIFY_DIR.
+STORE_UNDER_HOME = Path(".local") / "state" / "jsonui-test" / "verify"
 
 
 def _listing(path: Path):
     return sorted(os.listdir(path)) if path.is_dir() else None
 
 
-HOME_STORE_BEFORE = _listing(HOME_STORE)
+def default_store_leak(home: Path):
+    """What the default store under *home* holds, or None when there is none."""
+    return _listing(home / STORE_UNDER_HOME)
 
 GIT_C = ["-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid",
          "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"]
 GIT_DATE = "2026-12-02T00:00:00Z"
 
 
+@pytest.fixture(scope="module")
+def module_home(tmp_path_factory) -> Path:
+    """The home every test of this module runs under (HOME and XDG_STATE_HOME)."""
+    return tmp_path_factory.mktemp("home")
+
+
 @pytest.fixture(autouse=True)
-def _sandbox(tmp_path, monkeypatch):
+def _sandbox(tmp_path, monkeypatch, module_home):
+    monkeypatch.setenv("HOME", str(module_home))
+    monkeypatch.setenv("XDG_STATE_HOME", str(module_home / ".local" / "state"))
     monkeypatch.setenv("JSONUI_TEST_VERIFY_DIR", str(tmp_path / "state"))
     # locate_store's own git reads os.environ: keep the person's git config out of it too.
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", "/dev/null")
     monkeypatch.setenv("GIT_CONFIG_SYSTEM", "/dev/null")
     assert proc.CAPTURE_DIR is None
+    before = default_store_leak(module_home)
+    yield
+    # Named at the test that wrote it (test_zz_default_store_untouched says it once more at the end).
+    assert default_store_leak(module_home) == before, "written to the default record store (JSONUI_TEST_VERIFY_DIR not passed?)"
 
 
 def _git(*args, cwd=None):
@@ -76,8 +97,9 @@ def test_t1_store_key_vectors():
         assert vr.store_key(item["commonDir"], item["appRel"]) == item["key"], item
 
 
-def test_t2_verify_base(monkeypatch):
-    default = Path.home() / ".local/state/jsonui-test/verify"
+def test_t2_verify_base(monkeypatch, module_home):
+    default = module_home / ".local/state/jsonui-test/verify"
+    assert Path.home() == module_home
     monkeypatch.delenv("JSONUI_TEST_VERIFY_DIR")
     assert vr.verify_base() == default
     monkeypatch.setenv("JSONUI_TEST_VERIFY_DIR", "/x/y")
@@ -736,8 +758,24 @@ def test_run_native_times_out_with_124(tmp_path):
     assert not proc._LIVE
 
 
-# --- last: the real store was not touched ------------------------------------
+# --- the default store check tells a leak ---------------------------------------
 
-def test_zz_default_store_untouched():
-    assert _listing(HOME_STORE) == HOME_STORE_BEFORE
+def test_a_write_without_the_override_lands_in_the_default_store_and_is_seen(tmp_path, monkeypatch, module_home):
+    """What the store check is for: code that forgot JSONUI_TEST_VERIFY_DIR writes to the default store under HOME,
+    and default_store_leak sees it. This test points HOME at a home of its own, so the module's home (checked after
+    every test and at the end) is not written, and an earlier leak there is not cleaned away."""
+    own = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(own))
+    monkeypatch.delenv("JSONUI_TEST_VERIFY_DIR")
+    assert default_store_leak(own) is None
+    loc = vr.locate_store(_repo(tmp_path / "r"))
+    assert loc.dir.is_relative_to(own / STORE_UNDER_HOME)
+    vr.write_record(loc.dir, json.loads((SAMPLES / "valid/min.web.run.json").read_text("utf-8")))
+    assert default_store_leak(own) == [loc.key]
+
+
+# --- last: the default store was not touched ---------------------------------
+
+def test_zz_default_store_untouched(module_home):
+    assert default_store_leak(module_home) is None
     assert shutil.which("git")
