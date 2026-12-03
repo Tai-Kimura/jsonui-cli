@@ -506,11 +506,46 @@ window.__dbg = {
       fallY: TOWER.fall ? Array.from({ length: Math.min(5, TOWER.fall.n) }, (_, i) => +TOWER.fall.pos[i * 3 + 1].toFixed(3)) : [] };
   },
   // play (10-18): the arms shorten the times; the real defaults stay in 40-scene.js
-  play: (opts) => { if (opts) { if (opts.solo) Object.assign(SOLO, opts.solo, { next: 0 }); Object.assign(PLAY, opts, { next: 0 }); if ('restMaxSec' in opts) robots.forEach((R) => { R.restUntil = 0; }); if (opts.endAll) [...PLAY.list].forEach(playEnd); } return { ends: PLAY.ends.slice(), list: PLAY.list.map((G) => ({ room: G.room, kind: G.kind, players: G.players.map((R) => R.def.id), started: !!G.t0,
+  play: (opts) => { if (opts) { if (opts.solo) Object.assign(SOLO, opts.solo, { next: 0 }); Object.assign(PLAY, opts, { next: 0 }); if ('restMaxSec' in opts) robots.forEach((R) => { R.restUntil = 0; }); if (opts.endAll) [...PLAY.list].forEach(playEnd); if (opts.soloEnd) robots.forEach((R) => { if (R.solo) soloStop(R); }); } return { ends: PLAY.ends.slice(), list: PLAY.list.map((G) => ({ room: G.room, kind: G.kind, players: G.players.map((R) => R.def.id), started: !!G.t0,
     ball: G.ball ? [+G.ball.position.x.toFixed(2), +G.ball.position.y.toFixed(2)] : null })),
     robots: robots.map((R) => ({ id: R.def.id, play: R.play ? R.play.phase : null, back: !!R.playBack, vis: R.robot.state, lamp: R.robot.lampState || R.robot.state, pose: R.robot.play ? R.robot.play.kind : null, rps: !!(R.robot.rps && R.robot.rps.visible),
       solo: R.solo ? R.solo.kind : null, zzz: !!(R.robot.zzz && R.robot.zzz.visible), bento: !!(R.robot.bento && R.robot.bento.visible), desk: !!(R.robot.desk && R.robot.desk.visible), seatKey: R.seatKey, tag: R.callText || '',
       x: +R.robot.root.position.x.toFixed(2), z: +R.robot.root.position.z.toFixed(2), seat: R.def.pos, room: R.def.room, path: R.path.length })) }; },
+  /* Why no game starts (ticket 2026-12-03-viz-e2e-room-roster-waits-for-a-game-to-start-by-chance): each robot with
+     the terms of playIdle it fails, in its order (40-scene.js; test_viz_bundle keeps the two lists the same), and
+     restUntil, which playTick checks beside it; per room, what playTick checks before it rolls. [] for a robot that
+     could play now. */
+  playWhy: () => {
+    const now = vizNow(), nowSec = performance.now() / 1000;
+    const why = (R) => {
+      const st = robotState[R.def.id], out = [];
+      if (!st) return ['no state'];
+      if (R.def.kind !== 'main') out.push('kind:' + R.def.kind);
+      if (st.state !== 'idle') out.push('state:' + st.state);
+      if (!(Number.isFinite(st.since) && st.since > 0)) out.push('since');
+      else if (now - st.since < PLAY.idleMs) out.push('idleMs');
+      if (LIVE.leaving[R.def.id]) out.push('leaving');
+      if (R.robot.call) out.push('call');
+      if (R.path.length) out.push('path');
+      if (R.playBack) out.push('playBack');
+      if (R.play) out.push('play');
+      if (R.solo) out.push('solo');
+      if (R.brk) out.push('brk');
+      if (R.shred) out.push('shred');
+      if (R.git) out.push('git');
+      if (rosterHides(R)) out.push('rosterHides');
+      if ((R.restUntil || 0) > nowSec) out.push('rest ' + ((R.restUntil || 0) - nowSec).toFixed(1) + 's');
+      return out;
+    };
+    const rooms = {};
+    for (const R of robots) {
+      const r = rooms[R.def.room] = rooms[R.def.room] || { ready: [], standing: [], game: PLAY.list.some((G) => G.room === R.def.room), known: !!PROJECT[R.def.room] };
+      if (R.def.standing) r.standing.push(R.def.id);
+      if (!why(R).length) r.ready.push(R.def.id);
+    }
+    return { p: PLAY.p, games: PLAY.games, list: PLAY.list.length, reduceMotion, nextIn: +(PLAY.next - nowSec).toFixed(1), rooms,
+      robots: robots.map((R) => ({ id: R.def.id, room: R.def.room, why: why(R) })) };
+  },
   rps: { round: rpsRound, T: RPS_T },   // じゃんけん's rounds (2.3.3): the arm finds a tie and reads the round after it
   towerPlay: () => TOWER.floors.map((F) => F.bays.map((b) => b.play || '')),   // a game's name on its window (2.3.3)
   calls: () => robots.map((R) => ({ id: R.def.id, call: R.robot.call ? { role: R.robot.call.role, state: R.robot.call.state, peer: R.robot.call.peer } : null,

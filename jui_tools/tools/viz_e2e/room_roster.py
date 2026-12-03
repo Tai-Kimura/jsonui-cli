@@ -375,10 +375,20 @@ async def run_room_roster(pw, out, failures, jt=None):
         check(failures, 3500 <= life["drawnFor"] <= 7000, f"shown again, the bubble is drawn about 4 s from its first drawn frame: {life}")
         await page.evaluate("() => window.__dbg.spiritLoadDelay(0)")
 
-        # 6d. a game: one player hidden ends it for the other too
-        await page.evaluate("() => window.__dbg.play({ p: 1, idleMs: 0, restMaxSec: 0, solo: { p: 0 } })")
-        s = await until(page, "() => { const s = window.__dbg.roster(); return s.bots.filter((b) => b.play).length >= 2 ? s : null; }", "a game in the room", timeout=60000,
-                        why="() => window.__dbg.play()")
+        # 6d. a game: one player hidden ends it for the other too. Nothing is left to chance (ticket 2026-12-03-viz-e2e-room-
+        # roster-waits-for-a-game-to-start-by-chance: in the full runs a game never came in 60 s, the robots still busy
+        # with what the steps before left — a break, a nap, a rest): breaks, games and naps end and none starts, and the
+        # rests are cleared; the room must then have two robots playIdle takes (playWhy names, for each robot, the terms
+        # it fails) and no robot standing; only then is a game let start, and it starts at the next roll (p 1).
+        play_why = "() => { const w = window.__dbg.playWhy(); return { robots: w.robots.filter((r) => r.why.length).map((r) => `${r.id}@${r.room}: ${r.why.join(',')}`), rooms: w.rooms, list: window.__dbg.play().list, p: w.p, nextIn: w.nextIn, reduceMotion: w.reduceMotion }; }"
+        await page.evaluate("""() => { window.__dbg.brk({ p: { smoke: 0, vend: 0 }, endAll: true, restMaxSec: 0 });
+          window.__dbg.play({ p: 0, endAll: true, soloEnd: true, idleMs: 0, restMaxSec: 0, solo: { p: 0 } }); }""")
+        res["playReady"] = await until(page, f"""() => {{ const w = window.__dbg.playWhy(), r = w.rooms[{json.dumps(room)}];
+          return r && r.known && r.ready.length >= 2 && !r.standing.length && !r.game ? w : null; }}""",
+                                       "two robots in the room that can play", timeout=30000, why=play_why)
+        await page.evaluate("() => window.__dbg.play({ p: 1 })")
+        s = await until(page, "() => { const s = window.__dbg.roster(); return s.bots.filter((b) => b.play).length >= 2 ? s : null; }", "a game in the room", timeout=10000,
+                        why=play_why)
         players = [b["id"] for b in s["bots"] if b["play"]][:2]
         await page.evaluate("() => window.__dbg.play({ p: 0 })")   # no new game while this one is watched
         hide = SID[rid.index(players[0])] if players[0] in rid else next(b["sid"] for b in s["bots"] if b["id"] == players[0])
