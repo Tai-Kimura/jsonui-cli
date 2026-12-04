@@ -1,10 +1,13 @@
-"""A review instruction from CodeView's review screen, sent to one session (POST /api/review/send, review_send.py).
+"""A review instruction from CodeView's review screen, or a prompt from its chat panel (source codeview-chat), sent to
+one session (POST /api/review/send, review_send.py).
 
 Requester's ruling, 2026-12-02: "CodeView のレビュー画面からの指示は、確認ダイアログの後に viz 経由で送ってよい". The route takes
 the message route's checks, reserves the id in talk.db's review_sends before sending (the same id and content returns the
 stored outcome, other content is 409, a cut-off send is 'unknown'), puts one fixed line before the text, and goes the way
-a page prompt goes. The channel's poll names the sender, but channel.py (jui-viz 1.5.0) keeps the page's tag
-(sender="jui_viz_page"): the first line alone marks a review instruction (design 08 A15, the form taken).
+a page prompt goes. The channel's poll names the sender, but channel.py (jui-viz 1.6.0) keeps the page's tag
+(sender="jui_viz_page"): the first line alone marks a review instruction (design 08 A15, the form taken). A chat prompt
+(requester's ruling, 2026-12-04: "送る前の確認ダイアログはいらない") goes the same route with its own first line
+(CHAT_HEAD) and poll sender (CHAT_SENDER), and the same tag.
 
 Unit arms run Router on a stand-in World; the HTTP arms run the app in process; the real-server arms run `jui viz start`
 in a temporary HOME on a free port (test_viz_send_prompt's Viz) with channel.py over stdio. Nothing here starts claude,
@@ -331,6 +334,13 @@ def test_r13_the_values_agree():
     ch = _channel_module()
     assert ch.REVIEW_SENDER == review_send.SENDER
     assert review_send.HEAD.format(id="<id>") in ch.INSTRUCTIONS
+    # C10: the chat's values agree too, and the page has words for it in both languages
+    assert ch.CHAT_SENDER == review_send.CHAT_SENDER
+    assert review_send.CHAT_HEAD.format(id="<id>") in ch.INSTRUCTIONS
+    web = Path(i18n.__file__).resolve().parent / "web" / "i18n"
+    for lang in ("ja", "en"):
+        words = json.loads((web / f"{lang}.json").read_text(encoding="utf-8"))
+        assert words.get("hist.who.chat") and words.get("ev.chat.sent"), lang
     assert (review_send.TEXT_MAX, review_send.BODY_MAX) == (20000, 128000)
 
 
@@ -681,7 +691,7 @@ def _start_channel(home: Path, sid: str):
         proc.stdin.flush()
     try:
         init = json.loads(proc.stdout.readline())
-        assert init["id"] == 1 and init["result"]["serverInfo"] == {"name": "jui-viz", "version": "3"}
+        assert init["id"] == 1 and init["result"]["serverInfo"] == {"name": "jui-viz", "version": "4"}
     except BaseException:
         proc.kill()   # a channel that did not start right is not left behind
         proc.wait()
@@ -745,12 +755,13 @@ def test_s4_nothing_refused_was_queued(viz):  # noqa: F811
     assert len(taken) == 1 and taken[0]["text"].endswith("\n\nthe only one taken")
 
 
-def test_s5_initialize_says_version_3_and_the_instructions_describe_the_head_line(tmp_path):
+def test_s5_initialize_says_version_4_and_the_instructions_describe_both_head_lines(tmp_path):
     home = tmp_path / "home"
     proc, init = _start_channel(home, S_NEW2)
     try:
-        assert init["result"]["serverInfo"] == {"name": "jui-viz", "version": "3"}
+        assert init["result"]["serverInfo"] == {"name": "jui-viz", "version": "4"}
         assert review_send.HEAD.format(id="<id>") in init["result"]["instructions"]
+        assert review_send.CHAT_HEAD.format(id="<id>") in init["result"]["instructions"]
         assert 'sender="jui_codeview_review"' not in init["result"]["instructions"]
     finally:
         _close(proc)

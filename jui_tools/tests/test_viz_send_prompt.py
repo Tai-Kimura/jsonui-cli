@@ -377,7 +377,7 @@ def _start_channel(home: Path, sid: str) -> subprocess.Popen:
         proc.stdin.write(json.dumps(msg) + "\n")
         proc.stdin.flush()
     init = json.loads(proc.stdout.readline())
-    assert init["id"] == 1 and init["result"]["serverInfo"] == {"name": "jui-viz", "version": "3"}
+    assert init["id"] == 1 and init["result"]["serverInfo"] == {"name": "jui-viz", "version": "4"}
     return proc
 
 
