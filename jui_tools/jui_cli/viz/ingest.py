@@ -16,7 +16,7 @@ from typing import Any
 
 from pathlib import Path
 
-from . import clockout, data_docs, gitbox, i18n, infra_docs, prices, review_send, robots
+from . import channel_guard, clockout, data_docs, gitbox, i18n, infra_docs, prices, review_send, robots
 from . import running as running_mod
 from .rooms import Rooms, tilde
 from .sources.jsonui_project import TEXTS_SUFFIX, JsonUIProject, is_linked, read_spec_file, test_dirs
@@ -209,6 +209,14 @@ def _skill_forked(response) -> bool:
     if isinstance(response, dict):
         return response.get("status") == "forked"
     return isinstance(response, str) and "(forked execution)" in response
+
+
+def queue_prompt(channel, entry: dict) -> None:
+    """The one gate to a session's channel queue (ticket 2026-12-04-viz-peer-and-intake-text-can-close-the-channel-wrapper):
+    whoever wrote the text (the page, a peer, Slack, a mail, a proposal, a denial, a review, viz's own notice), it
+    cannot open or close the <channel> item it is delivered in, and it has no control character but tab and LF
+    (channel_guard.neutral). Nothing else appends to channel.inbox (a test holds that)."""
+    channel.inbox.append({**entry, "text": channel_guard.neutral(entry["text"])})
 
 
 class World:
@@ -1303,7 +1311,7 @@ class World:
         channel = self.prompt_channel(sid)
         if channel is None or len(channel.inbox) >= PROMPTS_QUEUED_MAX:
             return False
-        channel.inbox.append({"text": text, "at": at})
+        queue_prompt(channel, {"text": text, "at": at})
         return True
 
     def _limited(self, session: dict, agent: dict, at: int) -> None:
@@ -1715,7 +1723,7 @@ class World:
             return refused
         lines = [attachment_line(a) for a in attached or []]
         full = "\n".join([text.rstrip(), *lines]).strip() if lines else text
-        refused = await self.codex_prompt(sid, full)
+        refused = await self.codex_prompt(sid, channel_guard.neutral(full))   # the gate to a Codex session (as queue_prompt)
         if refused is None:
             self._prompt_event(sid, shown or text, at, lines, sender)
         return refused
@@ -1750,7 +1758,7 @@ class World:
         entry = {"text": full, "at": at}
         if sender:   # review_send.SENDER: the channel's poll names it (a page prompt has no such key)
             entry["sender"] = sender
-        channel.inbox.append(entry)
+        queue_prompt(channel, entry)
         self._prompt_event(sid, shown or text, at, lines, sender)
         return None
 

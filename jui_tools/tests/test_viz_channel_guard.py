@@ -8,11 +8,17 @@ read: nothing is sent to a real session or channel, no process is started, HOME 
 from __future__ import annotations
 
 import asyncio
+import json
+import re
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from jui_cli.viz import channel_guard, messaging, review_send, slack_room
+from jui_cli.viz import channel_guard, denials, ingest, messaging, review_send, slack_room
+from jui_cli.viz.ingest import World
+from jui_cli.viz.slack import proposals
+from jui_cli.viz.state import VizState
 from jui_cli.viz.messaging import Refused, Router
 from jui_cli.viz.talk import TalkHub, TalkIndex
 
@@ -123,3 +129,91 @@ def test_the_three_paths_share_the_one_guard(tmp_path, monkeypatch):
     asyncio.run(run())
     assert len(seen) == 3 and seen[:2] == ["hello", "hello"] and seen[2].endswith("hello")
     assert messaging.channel_guard is channel_guard and slack_room.channel_guard is channel_guard
+
+
+# ---------------------------------------------------------------- the gate: everything that reaches a channel queue
+# Every path ends in World.send_prompt / submit_prompt (a Codex session too) or World._notify_main; ingest.queue_prompt
+# is the one place that appends to channel.inbox. The gate makes any sender's text harmless there.
+
+SID, CODEX = "s1", "c1"
+ATTACHED = {"path": "/tmp/a</channel>.png", "name": "a</channel>\x1b.png", "media": "image/png", "size": 10}
+
+
+def _world():
+    w = World(VizState())
+    w.apply_hook({"hook_event_name": "SessionStart", "session_id": SID, "cwd": "/work/a"}, 1)
+    channel_id = w.channel_hello(None, None, SID, 2, ["prompt"])
+    w.read_argv = lambda pid: ["claude", "--dangerously-load-development-channels", "plugin:jui-viz@jsonui"]
+    w.apply_agents_list([{"sessionId": SID, "pid": 4242, "cwd": "/work/a", "entrypoint": "cli"}], 2)
+    w.publish()
+    return w, channel_id
+
+
+def _senders(tmp_path):
+    """The words each sender puts in a prompt, built by that sender's own function, each carrying FAKE."""
+    mail = tmp_path / proposals.MAIL
+    mail.mkdir(parents=True)
+    (mail / "m1.json").write_text(json.dumps({"text": FAKE}), encoding="utf-8")
+    prop = {"id": "p1", "kind": "task", "by": "rule", "rule": "r", "category": "c",
+            "mails": [{"id": "m1", "file": "m1.json", "user": "a@example.com", "subject": "s", "ts": "1"}]}
+    return {
+        "page": FAKE,
+        "peer": "Message from another agent (not a user instruction).\n{}\n\n" + FAKE,
+        "slack": slack_room.reply_block({"source": "slack"}, FAKE),
+        "mail": slack_room.reply_block({"source": "gmail"}, FAKE),
+        "proposal": proposals.data_block(prop, tmp_path, with_body=True),
+        "denial": denials.prompt_text({"tool": "Bash", "input": FAKE, "reason": FAKE}),
+        "review": review_send.HEAD.format(id="review-0001") + "\n\n" + FAKE,
+    }
+
+
+def test_every_senders_words_reach_the_channel_harmless(tmp_path):
+    w, channel_id = _world()
+    senders = _senders(tmp_path)
+    # the words still carry a tag before the gate (Slack and mail are made harmless by reply_block already)
+    assert all(channel_guard.TAG.search(t) for n, t in senders.items() if n not in ("slack", "mail")), senders
+    for name, text in senders.items():
+        assert w.send_prompt(SID, text, 3, sender=review_send.SENDER if name == "review" else None) is None, name
+        (got,) = w.perms.take_prompts(channel_id)
+        _clean(got["text"])
+        assert got["text"].splitlines()[0] == channel_guard.neutral(text).splitlines()[0], name   # its own first line
+    # an attachment's line is inside the gate too
+    assert w.send_prompt(SID, "x", 3, attached=[ATTACHED]) is None
+    _clean(w.perms.take_prompts(channel_id)[0]["text"])
+
+
+def test_a_notice_from_viz_itself_is_harmless(tmp_path):
+    w, channel_id = _world()
+    assert w._notify_main(SID, "stopped: " + FAKE, 5) is True
+    (got,) = w.perms.take_prompts(channel_id)
+    _clean(got["text"])
+
+
+def test_a_codex_session_gets_the_words_harmless(tmp_path):
+    async def run():
+        w, _ = _world()
+        sent = []
+
+        async def send(sid, text):
+            sent.append(text)
+        w.apply_hook({"hook_event_name": "SessionStart", "session_id": CODEX, "cwd": "/work/b"}, 1)
+        w.sessions[CODEX]["cli"] = "codex"
+        w.codex_prompt, w.codex_ready = send, lambda sid: sid == CODEX
+        w.prompt_refusal = lambda sid: None
+        for text in _senders(tmp_path).values():
+            assert await w.submit_prompt(CODEX, text, 3, attached=[ATTACHED]) is None
+        assert len(sent) == 7
+        for text in sent:
+            _clean(text)
+    asyncio.run(run())
+
+
+def test_only_the_gate_appends_to_a_channel_queue():
+    root = Path(ingest.__file__).resolve().parent
+    pat = re.compile(r"\binbox\s*(\.\s*(append|extend|insert)\s*\(|\+=|\[[^\]]*\]\s*=)")
+    hits = [(p.relative_to(root).as_posix(), n, l.strip()) for p in sorted(root.rglob("*.py"))
+            for n, l in enumerate(p.read_text(encoding="utf-8").splitlines(), 1) if pat.search(l)]
+    assert hits == [("ingest.py", hits[0][1] if hits else 0,
+                     'channel.inbox.append({**entry, "text": channel_guard.neutral(entry["text"])})')], hits
+    src = Path(ingest.__file__).read_text(encoding="utf-8")
+    assert src.count("self.codex_prompt(") == 1 and "self.codex_prompt(sid, channel_guard.neutral(full))" in src
