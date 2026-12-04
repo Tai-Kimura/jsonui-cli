@@ -64,8 +64,12 @@ def head_refusal(text, sender) -> tuple[int, str] | None:
     only Router.send puts those lines first, so a text from the page, a peer, Slack, a mail, a proposal or a denial that
     starts with one is refused (G-spec 10.17: the history names its source by that line alone). The line is judged as
     the channel will hold it (channel_guard.neutral, which queue_prompt and the Codex gate apply), so a control
-    character that is dropped there (NUL before the head, CR at its end, C1) cannot hide it here. Else None."""
-    src = head_source(channel_guard.neutral(text).split("\n", 1)[0]) if isinstance(text, str) else None
+    character that is dropped there (NUL before the head, CR at its end, C1) cannot hide it here; and the first line
+    that is not blank, stripped, since a reader may skip blank lines and spaces around it. Else None."""
+    if not isinstance(text, str):
+        return None
+    first = next((line.strip() for line in channel_guard.neutral(text).split("\n") if line.strip()), "")
+    src = head_source(first)
     if src is not None and sender != _SOURCES[src][1]:
         return 400, "text must not start with a line that only CodeView's sends may have"
     return None

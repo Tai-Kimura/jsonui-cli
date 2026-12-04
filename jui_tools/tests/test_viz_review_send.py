@@ -547,7 +547,9 @@ def test_c13_only_review_send_may_put_a_codeview_first_line_on_a_prompt():
             assert await world.submit_prompt(A, first, 5) == why
             # judged as the channel will hold it: control characters that queue_prompt drops do not hide the head
             for text in ("\x00" + first + "\nx", first + "\r\nx", "\x07" + first, "\x85" + first + "\nx",
-                         first[:10] + "\x1b" + first[10:] + "\nx"):
+                         first[:10] + "\x1b" + first[10:] + "\nx",
+                         # nor blank lines or spaces around it, which a reader may skip
+                         "\n" + first, "  \n\t" + first, " " + first + " ", "\x00\n" + first):
                 assert await world.submit_prompt(A, text, 5) == why, repr(text)
                 assert world.send_prompt(A, text, 5) == why, repr(text)
                 assert review_send.head_refusal(text, review_send.SENDER if first == head else review_send.CHAT_SENDER) is None
@@ -556,7 +558,7 @@ def test_c13_only_review_send_may_put_a_codeview_first_line_on_a_prompt():
         assert [e for e in state.events if e["kind"] == "PromptSent"] == []
         assert await world.submit_prompt(A, head + "\n\n本文", 6, None, "本文", sender=review_send.SENDER) is None
         assert await world.submit_prompt(A, chat + "\n\n本文", 7, None, "本文", sender=review_send.CHAT_SENDER) is None
-        for text in ("x" + head, "一行目\n" + chat, " " + chat):
+        for text in ("x" + head, "一行目\n" + chat, "一行目\n\n" + head):
             assert await world.submit_prompt(A, text, 8) is None, text
         assert [p.get("sender") for p in world.perms.take_prompts(channel)] == [
             review_send.SENDER, review_send.CHAT_SENDER, None, None, None]
