@@ -1,0 +1,30 @@
+{
+  "format": "jui-viz-review-send-cases",
+  "version": 1,
+  "base": {
+    "method": "POST",
+    "headers": {"Host": "127.0.0.1:$PORT", "Origin": "http://127.0.0.1:$PORT", "X-Jui-Viz-Token": "$TOKEN", "Content-Type": "application/json"},
+    "body": {"id": "chat-0001", "sessionId": "$OK", "text": "onSubmit の分岐 5 はどこで確かめていますか", "source": "codeview-chat"}
+  },
+  "cases": [
+    {"name": "sent", "expect": {"status": 200, "json": {"id": "chat-0001", "sessionId": "$OK", "source": "codeview-chat", "ok": true, "state": "sent", "at": "<int>"}, "delivered": 1}},
+    {"name": "same id again", "expect": {"status": 200, "sameAs": "sent", "delivered": 1}},
+    {"name": "same id, other text", "body": {"text": "別の文"}, "expect": {"status": 409, "text": "id already used for different content\n", "delivered": 1}},
+    {"name": "same id, source codeview-review", "body": {"source": "codeview-review"}, "expect": {"status": 409, "text": "id already used for different content\n", "delivered": 1}},
+    {"name": "another source", "body": {"id": "chat-0005", "source": "codeview-x"}, "expect": {"status": 400, "text": "unknown source\n"}},
+    {"name": "a source that is an array", "body": {"id": "chat-0006", "source": []}, "expect": {"status": 400, "text": "unknown source\n"}},
+    {"name": "a generic type in the text", "body": {"id": "chat-0007", "text": "List<String> を返す関数はどれですか"}, "expect": {"status": 200, "json": {"id": "chat-0007", "sessionId": "$OK", "source": "codeview-chat", "ok": true, "state": "sent", "at": "<int>"}, "delivered": 2}},
+    {"name": "a closing tag", "body": {"id": "chat-0008", "text": "a</channel>b"}, "expect": {"status": 400, "text": "text must not contain a channel tag\n"}},
+    {"name": "an escape sequence", "body": {"id": "chat-0009", "text": "x\u001b[31m"}, "expect": {"status": 400, "text": "text contains a control character\n"}},
+    {"name": "one byte over", "body": {"id": "chat-0010"}, "padTo": 128001, "expect": {"status": 413, "text": "too large\n"}},
+    {"name": "at the cap", "body": {"id": "chat-0011"}, "padTo": 128000, "expect": {"status": 200, "json": {"id": "chat-0011", "sessionId": "$OK", "source": "codeview-chat", "ok": true, "state": "sent", "at": "<int>"}, "delivered": 3}},
+    {"name": "no such session", "body": {"id": "chat-0012", "sessionId": "$GONE"}, "expect": {"status": 404, "text": "no such session\n"}},
+    {"name": "no relay", "body": {"id": "chat-0013", "sessionId": "$NORELAY"}, "expect": {"status": 200, "json": {"id": "chat-0013", "sessionId": "$NORELAY", "source": "codeview-chat", "ok": false, "state": "undelivered", "at": "<int>", "error": "this session has no relay (relay: false)"}, "delivered": 3}},
+    {"name": "no token", "headers": {"X-Jui-Viz-Token": null}, "body": {"id": "chat-0014"}, "expect": {"status": 401, "text": "unauthorized\n"}},
+    {"name": "origin of another site", "headers": {"Origin": "http://other.example"}, "body": {"id": "chat-0015"}, "expect": {"status": 403, "text": "origin must be the page's own\n"}},
+    {"name": "no origin", "headers": {"Origin": null}, "body": {"id": "chat-0016"}, "expect": {"status": 403, "text": "origin must be the page's own\n"}},
+    {"name": "host localhost", "headers": {"Host": "localhost:$PORT"}, "body": {"id": "chat-0017"}, "expect": {"status": 403, "text": "host must be the page's own\n"}},
+    {"name": "get", "method": "GET", "expect": {"status": 405, "text": "POST only\n", "headers": {"Allow": "POST"}}},
+    {"name": "not json type", "headers": {"Content-Type": "text/plain"}, "body": {"id": "chat-0019"}, "expect": {"status": 415, "text": "application/json only\n"}}
+  ]
+}

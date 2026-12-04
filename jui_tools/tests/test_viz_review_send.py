@@ -39,6 +39,7 @@ C = '33333333-3333-4333-8333-333333333333'
 BODY = {"id": "review-0001", "sessionId": A, "text": "onSubmit の分岐 5 を直してください", "source": "codeview-review"}
 HEAD1 = "Instruction from the user, sent from CodeView's review screen by the user's action (id: review-0001)."
 CASES = Path(__file__).resolve().parent / "fixtures" / "viz" / "review_send_cases.json"
+CHAT_CASES = Path(__file__).resolve().parent / "fixtures" / "viz" / "chat_send_cases.json"   # CodeView's chat; the same form
 DAY = 86_400_000
 
 
@@ -574,9 +575,9 @@ def test_h_http_route_checks_caps_and_idempotence(tmp_path):
 # ---------------------------------------------------------------- A14.3 the real server
 
 
-def review(v: Viz, sid=S_NEW, text="指示", id=None, method="POST", body: bytes | None = None, **over):
+def review(v: Viz, sid=S_NEW, text="指示", id=None, method="POST", body: bytes | None = None, source="codeview-review", **over):
     data = body if body is not None else json.dumps(
-        {"id": id or "review-" + uuid.uuid4().hex[:12], "sessionId": sid, "text": text, "source": "codeview-review"},
+        {"id": id or "review-" + uuid.uuid4().hex[:12], "sessionId": sid, "text": text, "source": source},
         ensure_ascii=False).encode("utf-8")
     status, text_ = v.raw(method, "/api/review/send", v.page_headers(**over), data if method == "POST" else None)
     return status, (json.loads(text_) if status == 200 else text_)
@@ -623,8 +624,10 @@ def _json_matches(want: dict, got) -> bool:
     return True
 
 
-def test_s1_the_shared_cases(viz):  # noqa: F811
-    spec = json.loads(CASES.read_text(encoding="utf-8"))
+@pytest.mark.parametrize("cases", [CASES, CHAT_CASES], ids=["review", "chat"])
+def test_s1_the_shared_cases(viz, cases):  # noqa: F811
+    """C11a: CodeView keeps a copy of each file and runs it against its fake viz; here they run against the real one."""
+    spec = json.loads(cases.read_text(encoding="utf-8"))
     assert spec["format"] == "jui-viz-review-send-cases" and spec["version"] == 1
     names = {"$PORT": str(viz.port), "$TOKEN": viz.token, "$OK": S_NEW, "$NORELAY": S_NONE,
              "$GONE": "e2e00000-0000-4000-8000-0000000000ff"}
@@ -673,6 +676,15 @@ def test_s2_the_poll_names_the_sender_of_a_review_only(viz):  # noqa: F811
     assert status == 200 and got["state"] == "sent"
     assert _taken(viz, "new") == [{"text": "Instruction from the user, sent from CodeView's review screen by the user's action "
                                            "(id: review-0002).\n\n指示", "sender": "jui_codeview_review"}]
+    assert viz.prompt()[0] == 200
+    assert _taken(viz, "new") == [{"text": TEXT}]
+
+
+def test_c11b_the_poll_names_the_sender_of_a_chat_prompt(viz):  # noqa: F811
+    status, got = review(viz, id="chat-0002", text="質問", source="codeview-chat")
+    assert status == 200 and got["state"] == "sent" and got["source"] == "codeview-chat"
+    assert _taken(viz, "new") == [{"text": review_send.CHAT_HEAD.format(id="chat-0002") + "\n\n質問",
+                                   "sender": "jui_codeview_chat"}]
     assert viz.prompt()[0] == 200
     assert _taken(viz, "new") == [{"text": TEXT}]
 
@@ -765,3 +777,23 @@ def test_s5_initialize_says_version_4_and_the_instructions_describe_both_head_li
         assert 'sender="jui_codeview_review"' not in init["result"]["instructions"]
     finally:
         _close(proc)
+
+
+def test_c11c_channel_py_delivers_a_chat_prompt_with_its_head_line_and_the_page_tag(viz):  # noqa: F811
+    """As S3, without its sleep: the prompt stays in the channel's queue until the next poll, which comes within
+    _lines' 10 s."""
+    viz.local("POST", "/hook", {"hook_event_name": "SessionStart", "session_id": S_NEW2, "cwd": "/work/a004", "source": "startup"})
+    viz.wait(lambda: S_NEW2 in viz.sessions(), "the second session")
+    procs = []
+    try:
+        two, _ = _start_channel(viz.home, S_NEW2)
+        procs.append(two)
+        viz.wait(lambda: viz.sessions()[S_NEW2]["prompt"], "the second channel")
+        viz.wait(lambda: viz.sessions()[S_NEW2].get("launch") == "dev", "the launch")
+        status, got = review(viz, sid=S_NEW2, id="chat-0003", text="質問", source="codeview-chat")
+        assert status == 200 and got["state"] == "sent", got
+        assert _lines(two, 10) == [{"jsonrpc": "2.0", "method": "notifications/claude/channel",
+                                    "params": {"content": review_send.CHAT_HEAD.format(id="chat-0003") + "\n\n質問",
+                                               "meta": {"sender": "jui_viz_page"}}}]
+    finally:
+        _close(*procs)

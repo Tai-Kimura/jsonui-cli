@@ -181,16 +181,28 @@ db_schema/）。ユーザー向け仕様は `docs/jui_tools_README.md` の check
   同期のフックは、表示中のページ（presence、12 秒）が無ければ即座に空で返る。
 - **CodeView のレビュー画面からの指示**（`server.py` の `POST /api/review/send`、`review_send.py`、`talk.py` の `review_sends`）:
   CodeView（この端末のビューア）の「変更のレビュー」画面が、確認ダイアログで送信先と全文を見せた後に送る。リクエストの検査は
-  `prompt_checks`（上限は 128,000 バイト）。本体はちょうど `{"id","sessionId","text","source"}`、`source` は `codeview-review` だけ、
+  `prompt_checks`（上限は 128,000 バイト）。本体はちょうど `{"id","sessionId","text","source"}`、`source` は `codeview-review`（レビュー画面）か `codeview-chat`（チャットの欄。下の項）、
   本文は 1〜20,000 文字で、制御文字と channel のタグを含むものは断る。ID は送る前に `talk.db` の `review_sends` に予約する
   （本文は残さない）: 同じ ID・同じ内容は保存済みの結果、違う内容は 409、途中で切れた送信は `unknown`（自動では送り直さない）。
   届け方はページのプロンプトと同じ道（`World.submit_prompt`）で、本文の前に
   `Instruction from the user, sent from CodeView's review screen by the user's action (id: <id>).` と空行を足す。poll は
-  `sender: "jui_codeview_review"` を添えるが、`channel.py`（1.5.0）はタグの `sender` を `jui_viz_page` のままにする（値がタグに
+  `sender: "jui_codeview_review"` を添えるが、`channel.py`（1.6.0）はタグの `sender` を `jui_viz_page` のままにする（値がタグに
   出ることを試作で確かめられなかったため。設計 08 の A15 の「不合格のとき」の形）。マークは先頭の 1 行だけ。
   履歴では見出しが `hist.who.review`、イベントログは `ev.review.sent`。
   `/api/prompt` はページ専用のまま（10-19 の裁定）。この口を呼ぶ CLI のコマンド・MCP ツールは作らない。
   依頼者の決定（2026-12-02）:「CodeView のレビュー画面からの指示は、確認ダイアログの後に viz 経由で送ってよい」。
+- **CodeView のチャットからのプロンプト**（同じ `POST /api/review/send`、`source` は `codeview-chat`）:
+  CodeView のチャットの欄から、利用者が送信のキーかクリックで送る。送信先のセッションは欄に出ていて、確認ダイアログは無い
+  （依頼者の裁定、2026-12-04:「送る前の確認ダイアログはいらない」）。検査・予約・届け方はレビューと同じ。本文の前に
+  `review_send.CHAT_HEAD`（`Prompt from the user, sent from CodeView's chat by the user's action (id: <id>).`）と空行を足し、
+  poll は `sender: "jui_codeview_chat"`（`CHAT_SENDER`）を添える。タグは今も `jui_viz_page` のまま。
+  予約の hash（digest）には `source` が入る（`[source, sessionId, text]`）。同じ ID・同じ文で `source` だけ違えば 409。
+  レビューの digest は前と同じバイト列なので、保存済みの hash はそのまま合う。
+  履歴では見出しが `hist.who.chat`、イベントログは `ev.chat.sent`、サーバーのログは `chat send: <id> -> <state> (<session>)`。
+  ページの `REVIEW_HEAD`（`55-history.js`）は 2 つの 1 行目の両方に当たり、どちらもページ自身の送信を「届いた」にしない。
+  channel は `VERSION` `"4"`、プラグインは jui-viz 1.6.0（INSTRUCTIONS にチャットの 1 行目の説明を足した）。
+  CodeView のチャットは `POST /api/call-command` も呼ぶ（新しいセッションのコマンドを出して見せるだけで、何も起動しない）。
+  事例の正本は `tests/fixtures/viz/chat_send_cases.json`（形はレビューの事例と同じ）。
 - **停止**（2.3.20、jui-viz 1.3.0。`server.py` の `POST /api/stop` と `POST /hook/stop`、`ingest.request_stop` / `hook_stop`、`55-history.js` の stopPaint）:
   応答の履歴タブの「送信」の隣。押すとサーバーがそのセッションに停止の要求（`sessions[].stopAt`）を立て、次の道具の区切りで
   同期の `forward.py --stop`（PreToolUse・PostToolUse、timeout 3、接続 0.3 s・返事 0.7 s で諦めて何も出さない）が
