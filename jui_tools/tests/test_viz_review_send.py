@@ -431,6 +431,93 @@ def test_c6_head_source_names_each_head_and_nothing_else():
     assert review_send.head_id(head) == "abcdefgh"
 
 
+
+def test_c7_a_history_item_whose_first_line_is_the_chat_head_says_codeview_chat():
+    from jui_cli.viz.sources import history
+
+    def rec(content):
+        return {"type": "user", "isMeta": True, "promptSource": "system", "timestamp": "2026-10-19T00:20:50.811Z",
+                "origin": {"kind": "channel", "server": "plugin:jui-viz:jui-viz"}, "message": {"role": "user", "content": content}}
+    wrap = '<channel source="plugin:jui-viz:jui-viz" sender="jui_viz_page">\n{}\n</channel>'
+    (item,) = history.items_of(rec(wrap.format(CHAT_HEAD1 + "\n\n一行目")), {})
+    assert item["source"] == "codeview-chat" and item["text"] == CHAT_HEAD1 + "\n\n一行目"
+    (item,) = history.items_of(rec(wrap.format("一行目\n" + CHAT_HEAD1)), {})
+    assert "source" not in item
+
+
+def test_c8_the_event_line_of_a_chat_prompt_says_codeview_chat_and_its_first_40_characters(tmp_path):
+    async def run():
+        state, world, channel = _real_world()
+        hub = TalkHub(lambda: TalkIndex(tmp_path / 'talk.db', tmp_path / 'projects', tmp_path / 'sessions', registry=lambda: []),
+                      sessions=lambda: world.sessions, agents=lambda: world.agents)
+        text = "先頭の文 " + "x" * 300 + " TAIL-SECRET"
+        try:
+            got = await review_send.Router(world, hub).send({**CHAT, "id": "chat-0009", "text": text})
+            assert got["state"] == "sent"
+            head = review_send.CHAT_HEAD.format(id="chat-0009")
+            assert world.perms.take_prompts(channel) == [{"text": head + "\n\n" + text, "at": got["at"],
+                                                          "sender": "jui_codeview_chat"}]
+            world.publish()
+            (event,) = [e for e in state.events if e["kind"] == "PromptSent"]
+            shown = " ".join(text.split())[:39] + "…"
+            assert event["text"] == i18n.tl("ev.chat.sent", label=world.sessions[A]["label"], head=shown)
+            assert "TAIL-SECRET" not in json.dumps(state.snapshot(), ensure_ascii=False)
+        finally:
+            hub.close()
+    asyncio.run(run())
+
+
+def test_c9_the_http_route_takes_a_chat_prompt_and_logs_chat_send_without_the_text(tmp_path, capsys):
+    from tests.test_viz_server import _client, _ctx, _host
+
+    async def run():
+        world, hub, router, delivered = setup(tmp_path)
+        ctx = _ctx(world=world, talk=hub)
+        client = await _client(ctx)
+        headers = {**_host(ctx), "Origin": f"http://127.0.0.1:{ctx.port}", "X-Jui-Viz-Token": ctx.token,
+                   "Content-Type": "application/json"}
+        try:
+            res = await client.post("/api/review/send", data=json.dumps({**CHAT, "text": "CHAT-SECRET の文"}), headers=headers)
+            assert res.status == 200 and (await res.json())["source"] == "codeview-chat"
+            res = await client.post("/api/review/send", data=json.dumps({**BODY, "id": "review-0007"}), headers=headers)
+            assert res.status == 200
+        finally:
+            await client.close()
+            hub.close()
+    asyncio.run(run())
+    err = capsys.readouterr().err
+    assert f"chat send: chat-0001 -> sent ({A})" in err
+    assert f"review send: review-0007 -> sent ({A})" in err
+    assert "CHAT-SECRET" not in err
+
+
+def test_c12_the_page_never_takes_a_chat_prompt_for_its_own():
+    """composeArrived (55-history.js, run in node, cut as test_viz_attachments cuts it): a channel item whose first line
+    is CHAT_HEAD (or HEAD) never marks the page's own prompt arrived, even when the page sent those very words; a plain
+    item with the page's words does."""
+    import shutil
+    from tests.test_viz_bundle import web_text
+    node = shutil.which("node")
+    assert node, "node is needed (the jui_tools job has it; a skip would hide the arm)"
+    src = web_text("js", "55-history.js")
+    norm = src[src.index("const composeNorm"):src.index("\n", src.index("const composeNorm"))]
+    norm += "\n" + src[src.index("const REVIEW_HEAD"):src.index("\n", src.index("const REVIEW_HEAD"))]
+    start = src.index("function composeArrived(")
+    arrived = src[start:src.index("\n}\n", start) + 3]
+    sent = "同じ文"
+    texts = [sent, CHAT_HEAD1 + "\n\n" + sent, HEAD1 + "\n\n" + sent]
+    script = norm + "\n" + arrived + f"""
+let painted = 0; const composePaint = () => {{ painted += 1; }};
+const HIST = {{ id: 's1', sent: null }};
+const SESSIONS = []; const SESSION_OF = {{}};
+const run = (text) => {{ HIST.sent = {{ id: 's1', text, at: 100000 }};
+  composeArrived([{{ kind: 'channel', server: 'plugin:jui-viz:jui-viz', text, at: 100500 }}]); return !!HIST.sent.arrivedAt; }};
+process.stdout.write(JSON.stringify({json.dumps(texts)}.map(run)));"""
+    out = subprocess.run([node, "-"], input=script, capture_output=True, text=True, timeout=30)
+    assert out.returncode == 0, out.stderr
+    assert json.loads(out.stdout) == [True, False, False]
+
+
 # ---------------------------------------------------------------- A14.2 HTTP
 
 

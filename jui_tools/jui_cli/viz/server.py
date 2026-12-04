@@ -12,7 +12,8 @@ Routes (design: dev-guide, 05 §3):
   POST /hook/stop   the synchronous --stop hook: {"continue": false, ...} when the page asked the session to stop (the same checks)
   GET  /api/snapshot  the whole state (token)
   POST /api/prompt    a prompt typed in the page for one session (prompt_checks: the page's own origin only)
-  POST /api/review/send  a review instruction from CodeView's review screen for one session (prompt_checks with
+  POST /api/review/send  a review instruction from CodeView's review screen, or a prompt from its chat panel (source
+                    codeview-chat), for one session (prompt_checks with
                     review_send.BODY_MAX; review_send.Router: a reserved id, then World.submit_prompt)
   POST /api/attach    one file for a prompt, kept in <viz home>/uploads/<session>/ (the same checks, octet-stream)
   POST /api/attach-remove  an attachment taken off before sending (the same checks)
@@ -629,7 +630,8 @@ def make_app(ctx: ServerContext) -> web.Application:
         return web.json_response(result)
 
     async def api_review_send(request: web.Request) -> web.Response:
-        """A review instruction from CodeView's review screen for one session (review_send.py): the checks of
+        """A review instruction from CodeView's review screen, or a prompt from its chat panel, for one session
+        (review_send.py): the checks of
         prompt_checks with review_send.BODY_MAX, then review_send.Router (an id reserved before sending). The log says the
         id, the outcome and the session, never the text."""
         nonlocal review_router
@@ -648,7 +650,7 @@ def make_app(ctx: ServerContext) -> web.Application:
             result = await review_router.send(body)
         except review_send.Refused as exc:
             return web.Response(status=exc.status, text=str(exc) + "\n")
-        log(f"review send: {result['id']} -> {result['state']} ({result['sessionId']})")
+        log(f"{'chat' if result['source'] == review_send.CHAT_SOURCE else 'review'} send: {result['id']} -> {result['state']} ({result['sessionId']})")
         if ctx.publish:
             ctx.publish()
         return web.json_response(result)
@@ -656,9 +658,10 @@ def make_app(ctx: ServerContext) -> web.Application:
     async def api_prompt(request: web.Request) -> web.Response:
         """A prompt typed in the page's 応答の履歴 tab, for one session (requester's ruling, 10-19: "別端末からは送れなくて
         いいよ"). Every check in prompt_checks must pass; then World.send_prompt queues it for that session's channel.
-        This route stays the page's own. CodeView's review screen has its own route (api_review_send) (requester's
-        ruling, 2026-12-02: "CodeView のレビュー画面からの指示は、確認ダイアログの後に viz 経由で送ってよい"), and nothing
-        else changed — no other machine, a confirmation before every send."""
+        This route stays the page's own. CodeView has its own route (api_review_send): its review screen sends after a
+        confirmation (requester's ruling, 2026-12-02: "CodeView のレビュー画面からの指示は、確認ダイアログの後に viz 経由で
+        送ってよい"), its chat panel without one (requester's ruling, 2026-12-04: "送る前の確認ダイアログはいらない"). This
+        page's own prompts still go through its confirmation; still nothing from another machine."""
         refused = prompt_checks(request, ctx)
         if refused is not None:
             log(f"refused: /api/prompt ({refused.text.strip()})")
@@ -814,7 +817,8 @@ def make_app(ctx: ServerContext) -> web.Application:
         return web.json_response({"ok": gone})
 
     async def api_call_command(request: web.Request) -> web.Response:
-        """The call button's command (2.3.5, callcmd.py): {"projectId", "name", "role", "cli"?} -> {"command", "flag", "root"}
+        """The call button's command, also asked for by CodeView's chat (its 新しいセッション item, which shows and
+        copies it; CodeView runs nothing either) (2.3.5, callcmd.py): {"projectId", "name", "role", "cli"?} -> {"command", "flag", "root"}
         ("cli": "codex" for the dialog's Codex tab: callcmd.codex_command, "flag" is then "codex").
         Nothing is run and nothing is written: the line is made here so its quoting is one piece of Python with its own
         arms (tests/test_viz_callcmd.py: zsh and bash, run and pasted). The checks of /api/prompt (prompt_checks: POST,
@@ -1397,7 +1401,8 @@ def prompt_checks(request: web.Request, ctx: ServerContext, max_body: int = PROM
       * Origin exactly ``http://127.0.0.1:<port>`` (403), and present: a browser sends it on every POST, so a
         request without one is not the page (CSRF from another site carries that site's origin). Two local programs
         write this Origin by hand because they are not pages: jui viz message (message_client.py) and CodeView
-        (POST /api/review/send). The check is against other sites' pages, which it still stops; a local process is not
+        (POST /api/review/send from its review screen and its chat panel; POST /api/call-command from its chat panel).
+        The check is against other sites' pages, which it still stops; a local process is not
         stopped by any of these (the last paragraph).
       * X-Jui-Viz-Token, the per-start token from the served page (401).
       * Content-Type application/json (415): another site's form can only post the three "simple" types without a

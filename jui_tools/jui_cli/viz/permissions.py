@@ -164,7 +164,7 @@ def _keys(tool: str, tool_input: dict) -> list[str]:
     return out
 
 
-#: Prompts waiting for one channel's next poll; more is refused (the page sends one at a time, after a confirmation).
+#: Prompts waiting for one channel's next poll; more is refused (the page sends one at a time, after a confirmation; CodeView's chat panel sends one at a time, without one).
 PROMPTS_QUEUED_MAX = 5
 
 

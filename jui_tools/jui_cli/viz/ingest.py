@@ -1733,6 +1733,8 @@ class World:
         head = head if len(head) <= PROMPT_HEAD else head[: PROMPT_HEAD - 1] + "…"
         if sender == review_send.SENDER:   # a review instruction from CodeView (POST /api/review/send)
             line = i18n.tl("ev.review.sent", label=self.sessions[sid]['label'], head=head)
+        elif sender == review_send.CHAT_SENDER:   # a prompt from CodeView's chat (POST /api/review/send, source codeview-chat)
+            line = i18n.tl("ev.chat.sent", label=self.sessions[sid]['label'], head=head)
         else:
             extra = i18n.tl("ev.attachments.paren", n=len(lines)) if lines and text.strip() else ""
             line = i18n.tl("ev.prompt.sent", label=self.sessions[sid]['label'], head=head, extra=extra)
@@ -1756,7 +1758,7 @@ class World:
         lines = [attachment_line(a) for a in attached or []]
         full = "\n".join([text.rstrip(), *lines]).strip() if lines else text
         entry = {"text": full, "at": at}
-        if sender:   # review_send.SENDER: the channel's poll names it (a page prompt has no such key)
+        if sender:   # review_send.SENDER or CHAT_SENDER: the channel's poll names it (a page prompt has no such key)
             entry["sender"] = sender
         queue_prompt(channel, entry)
         self._prompt_event(sid, shown or text, at, lines, sender)
