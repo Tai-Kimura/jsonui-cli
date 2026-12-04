@@ -203,6 +203,9 @@ db_schema/）。ユーザー向け仕様は `docs/jui_tools_README.md` の check
   channel は `VERSION` `"4"`、プラグインは jui-viz 1.6.0（INSTRUCTIONS にチャットの 1 行目の説明を足した）。
   CodeView のチャットは `POST /api/call-command` も呼ぶ（新しいセッションのコマンドを出して見せるだけで、何も起動しない）。
   事例の正本は `tests/fixtures/viz/chat_send_cases.json`（形はレビューの事例と同じ）。
+  1 行目が `HEAD` か `CHAT_HEAD` の文は、その頭の sender（`SENDER`・`CHAT_SENDER`）が付いていなければ、
+  `World.submit_prompt` と `send_prompt` が 400 で断る（`review_send.head_refusal`。Codex のセッションでも、送る前に断る）。
+  ページ・peer・Slack・メール・提案・却下の道からは、この 1 行目を作れない。履歴の見出しは 1 行目だけで決まるため。
 - **停止**（2.3.20、jui-viz 1.3.0。`server.py` の `POST /api/stop` と `POST /hook/stop`、`ingest.request_stop` / `hook_stop`、`55-history.js` の stopPaint）:
   応答の履歴タブの「送信」の隣。押すとサーバーがそのセッションに停止の要求（`sessions[].stopAt`）を立て、次の道具の区切りで
   同期の `forward.py --stop`（PreToolUse・PostToolUse、timeout 3、接続 0.3 s・返事 0.7 s で諦めて何も出さない）が

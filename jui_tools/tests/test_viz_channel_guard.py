@@ -200,8 +200,9 @@ def test_a_codex_session_gets_the_words_harmless(tmp_path):
         w.sessions[CODEX]["cli"] = "codex"
         w.codex_prompt, w.codex_ready = send, lambda sid: sid == CODEX
         w.prompt_refusal = lambda sid: None
-        for text in _senders(tmp_path).values():
-            assert await w.submit_prompt(CODEX, text, 3, attached=[ATTACHED]) is None
+        for name, text in _senders(tmp_path).items():
+            sender = review_send.SENDER if name == "review" else None   # as Router.send names it (head_refusal)
+            assert await w.submit_prompt(CODEX, text, 3, attached=[ATTACHED], sender=sender) is None, name
         assert len(sent) == 7
         for text in sent:
             _clean(text)

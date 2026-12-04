@@ -529,6 +529,74 @@ process.stdout.write(JSON.stringify({json.dumps(texts)}.map(run)));"""
     assert json.loads(out.stdout) == [True, False, False]
 
 
+
+def test_c13_only_review_send_may_put_a_codeview_first_line_on_a_prompt():
+    """G-spec 10.17: World.submit_prompt (the page, a peer, Slack, a mail, a proposal; none of them names a sender) and
+    send_prompt (a denial comes there directly) refuse a text whose first line is HEAD or CHAT_HEAD unless the sender is
+    that head's own; nothing is queued and no event is written. review_send's two sources still pass, with the same
+    first line further down any text is the text's own."""
+    head, chat = review_send.HEAD.format(id="abcdefgh"), review_send.CHAT_HEAD.format(id="abcdefgh")
+    why = (400, "text must not start with a line that only CodeView's sends may have")
+
+    async def run():
+        state, world, channel = _real_world()
+        for first in (head, chat):
+            for sender in (None, "jui_viz_page", review_send.SENDER if first == chat else review_send.CHAT_SENDER):
+                assert await world.submit_prompt(A, first + "\n\n本文", 5, None, None, sender=sender) == why, (first, sender)
+                assert world.send_prompt(A, first + "\n\n本文", 5, sender=sender) == why, (first, sender)
+            assert await world.submit_prompt(A, first, 5) == why
+        assert world.perms.take_prompts(channel) == []
+        world.publish()
+        assert [e for e in state.events if e["kind"] == "PromptSent"] == []
+        assert await world.submit_prompt(A, head + "\n\n本文", 6, None, "本文", sender=review_send.SENDER) is None
+        assert await world.submit_prompt(A, chat + "\n\n本文", 7, None, "本文", sender=review_send.CHAT_SENDER) is None
+        for text in ("x" + head, "一行目\n" + chat, " " + chat):
+            assert await world.submit_prompt(A, text, 8) is None, text
+        assert [p.get("sender") for p in world.perms.take_prompts(channel)] == [
+            review_send.SENDER, review_send.CHAT_SENDER, None, None, None]
+
+        # a Codex session is refused before it is asked
+        asked = []
+
+        async def codex(sid, text):
+            asked.append(text)
+            return None
+        world.sessions[A]["cli"] = "codex"
+        world.codex_prompt = codex
+        world.prompt_refusal = lambda sid: None   # a connected Codex session, as far as this arm needs
+        assert await world.submit_prompt(A, chat + "\n\n本文", 9) == why and asked == []
+        assert await world.submit_prompt(A, chat + "\n\n本文", 9, None, "本文", sender=review_send.CHAT_SENDER) is None
+        assert len(asked) == 1
+    asyncio.run(run())
+
+
+def test_c13_the_page_route_answers_400_and_a_denial_never_starts_with_a_head(tmp_path):
+    """End to end on two routes: POST /api/prompt (the page) answers 400 with the reason and queues nothing; a denial's
+    text starts with denials.source_line, so a tool named like CHAT_HEAD does not make its first line one."""
+    from jui_cli.viz import denials
+    from tests.test_viz_server import _client, _ctx, _host
+    card = {"tool": review_send.CHAT_HEAD.format(id="abcdefgh"), "input": "", "reason": "", "sessionId": A}
+    assert review_send.head_source(denials.prompt_text(card).split("\n", 1)[0]) is None
+
+    async def run():
+        state, world, channel = _real_world()
+        ctx = _ctx(world=world)
+        client = await _client(ctx)
+        headers = {**_host(ctx), "Origin": f"http://127.0.0.1:{ctx.port}", "X-Jui-Viz-Token": ctx.token,
+                   "Content-Type": "application/json"}
+        try:
+            for first in (review_send.HEAD, review_send.CHAT_HEAD):
+                body = {"sessionId": A, "text": first.format(id="abcdefgh") + "\n\n本文"}
+                res = await client.post("/api/prompt", data=json.dumps(body, ensure_ascii=False), headers=headers)
+                assert res.status == 400 and await res.text() == "text must not start with a line that only CodeView's sends may have\n"
+            res = await client.post("/api/prompt", data=json.dumps({"sessionId": A, "text": "本文"}, ensure_ascii=False), headers=headers)
+            assert res.status == 200
+            assert [p["text"] for p in world.perms.take_prompts(channel)] == ["本文"]
+        finally:
+            await client.close()
+    asyncio.run(run())
+
+
 # ---------------------------------------------------------------- A14.2 HTTP
 
 

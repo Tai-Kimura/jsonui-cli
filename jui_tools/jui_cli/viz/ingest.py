@@ -1714,7 +1714,11 @@ class World:
     async def submit_prompt(self, sid: str, text: str, at: int, attached: list[dict] | None = None,
                             shown: str | None = None, sender: str | None = None) -> tuple[int, str] | None:
         """The HTTP prompt path: Claude's channel queue or an acknowledged Codex daemon request. ``shown`` is what the
-        event log says instead of the text (a long prompt's own head, its text being one fixed line)."""
+        event log says instead of the text (a long prompt's own head, its text being one fixed line). A first line that
+        is review_send.HEAD or CHAT_HEAD with another sender is refused first (review_send.head_refusal), for Codex too."""
+        refused = review_send.head_refusal(text, sender)
+        if refused is not None:
+            return refused
         session = self.sessions.get(sid)
         if not session or session.get("cli") != "codex":
             return self.send_prompt(sid, text, at, attached, shown, sender)
@@ -1746,7 +1750,11 @@ class World:
         channel only, and the event log gets when, to whom and the first PROMPT_HEAD characters — never the whole
         text, which lives only in the channel's queue until its next poll. ``attached`` (attachments.Attachments.take)
         adds one line per file with its absolute path, which the session opens with Read. Returns None, or
-        (HTTP status, why)."""
+        (HTTP status, why). The same first-line check as submit_prompt (review_send.head_refusal): a denial comes here
+        without it."""
+        refused = review_send.head_refusal(text, sender)
+        if refused is not None:
+            return refused
         refused = self.prompt_refusal(sid)
         if refused is not None:
             return refused

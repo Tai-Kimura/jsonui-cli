@@ -59,6 +59,16 @@ def head_source(line: str) -> str | None:
     return None
 
 
+def head_refusal(text, sender) -> tuple[int, str] | None:
+    """(400, why) when text's first line is HEAD or CHAT_HEAD and sender is not that head's own (SENDER, CHAT_SENDER):
+    only Router.send puts those lines first, so a text from the page, a peer, Slack, a mail, a proposal or a denial that
+    starts with one is refused (G-spec 10.17: the history names its source by that line alone). Else None."""
+    src = head_source(text.split("\n", 1)[0]) if isinstance(text, str) else None
+    if src is not None and sender != _SOURCES[src][1]:
+        return 400, "text must not start with a line that only CodeView's sends may have"
+    return None
+
+
 def _utf8(value: str) -> bool:
     try:
         value.encode("utf-8")
