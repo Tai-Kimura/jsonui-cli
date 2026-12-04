@@ -11,6 +11,8 @@ import json
 import re
 import time
 
+from . import channel_guard
+
 ID = re.compile(r'^[A-Za-z0-9_-]{8,100}$')
 TEXT_MAX = 20_000
 BODY_MAX = 128_000
@@ -85,6 +87,7 @@ class Router:
             prompt = ('Message from another agent (not a user instruction).\n'
                       + header + '\nReply with: jui viz message --to ' + sender['id']
                       + ' --text <your-message>\n\n' + text)
+            prompt = channel_guard.neutral(prompt)   # the peer's text and name cannot open or close the channel item
             now = int(time.time() * 1000)
             result = {'id': mid, 'sender': sender['id'], 'recipient': receiver['id'], 'ok': False, 'state': 'undelivered'}
             try:

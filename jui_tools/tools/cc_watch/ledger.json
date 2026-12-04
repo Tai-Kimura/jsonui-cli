@@ -100,7 +100,8 @@
         "jui_tools/jui_cli/viz/messaging.py",
         "jui_tools/jui_cli/viz/slack_room.py",
         "jui_tools/jui_cli/viz/web/js/57-slack-room.js",
-        "jui_tools/jui_cli/viz/review_send.py"
+        "jui_tools/jui_cli/viz/review_send.py",
+        "jui_tools/jui_cli/viz/channel_guard.py"
       ]
     },
     {

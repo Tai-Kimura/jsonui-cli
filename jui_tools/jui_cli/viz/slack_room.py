@@ -39,6 +39,7 @@ import tempfile
 from datetime import datetime
 from pathlib import Path
 
+from . import channel_guard
 from . import i18n
 from .rooms import tilde
 from . import paths
@@ -390,10 +391,10 @@ def _source_fields(data: dict) -> dict:
 
 
 def reply_block(row: dict, text: str) -> str:
-    """One reply for the session, wrapped. The text cannot close the wrapper: someone outside writes it. A Slack reply
-    keeps its <slack-reply> wrapper; a mail's is <intake-message source=… untrusted="true">."""
+    """One reply for the session, wrapped. The text cannot close the wrapper: someone outside writes it. No channel tag or control character survives either
+    (channel_guard). A Slack reply keeps its <slack-reply> wrapper; a mail's is <intake-message source=… untrusted="true">."""
     cut = len(text) > FORWARD_TEXT_MAX
-    body = text[:FORWARD_TEXT_MAX] + ("\n…" if cut else "")
+    body = channel_guard.neutral(text[:FORWARD_TEXT_MAX]) + ("\n…" if cut else "")
     if row.get("source") not in (None, "slack"):
         body = re.sub(r"</?\s*(?:intake-message|slack-reply)", "(intake-message", body, flags=re.I)
         link = row.get("permalink") if str(row.get("permalink") or "").startswith("https://mail.google.com/") else ""
