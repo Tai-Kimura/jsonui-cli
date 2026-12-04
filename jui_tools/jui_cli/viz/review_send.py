@@ -62,8 +62,10 @@ def head_source(line: str) -> str | None:
 def head_refusal(text, sender) -> tuple[int, str] | None:
     """(400, why) when text's first line is HEAD or CHAT_HEAD and sender is not that head's own (SENDER, CHAT_SENDER):
     only Router.send puts those lines first, so a text from the page, a peer, Slack, a mail, a proposal or a denial that
-    starts with one is refused (G-spec 10.17: the history names its source by that line alone). Else None."""
-    src = head_source(text.split("\n", 1)[0]) if isinstance(text, str) else None
+    starts with one is refused (G-spec 10.17: the history names its source by that line alone). The line is judged as
+    the channel will hold it (channel_guard.neutral, which queue_prompt and the Codex gate apply), so a control
+    character that is dropped there (NUL before the head, CR at its end, C1) cannot hide it here. Else None."""
+    src = head_source(channel_guard.neutral(text).split("\n", 1)[0]) if isinstance(text, str) else None
     if src is not None and sender != _SOURCES[src][1]:
         return 400, "text must not start with a line that only CodeView's sends may have"
     return None

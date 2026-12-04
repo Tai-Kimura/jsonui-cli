@@ -545,6 +545,12 @@ def test_c13_only_review_send_may_put_a_codeview_first_line_on_a_prompt():
                 assert await world.submit_prompt(A, first + "\n\n本文", 5, None, None, sender=sender) == why, (first, sender)
                 assert world.send_prompt(A, first + "\n\n本文", 5, sender=sender) == why, (first, sender)
             assert await world.submit_prompt(A, first, 5) == why
+            # judged as the channel will hold it: control characters that queue_prompt drops do not hide the head
+            for text in ("\x00" + first + "\nx", first + "\r\nx", "\x07" + first, "\x85" + first + "\nx",
+                         first[:10] + "\x1b" + first[10:] + "\nx"):
+                assert await world.submit_prompt(A, text, 5) == why, repr(text)
+                assert world.send_prompt(A, text, 5) == why, repr(text)
+                assert review_send.head_refusal(text, review_send.SENDER if first == head else review_send.CHAT_SENDER) is None
         assert world.perms.take_prompts(channel) == []
         world.publish()
         assert [e for e in state.events if e["kind"] == "PromptSent"] == []
