@@ -31,8 +31,8 @@ The rules (the research at the end of the plan, measured 10-20 on 1,192 transcri
 
 Where it is kept: ``<viz state home>/talk.db`` (SQLite, 0600, its folder 0700): an index of the transcripts, never the
 source for native SendMessage. The relays table additionally owns provider-neutral messages and their retry ids;
-it survives transcript-index rebuilds. Deleting talk.db also deletes those messages. The review_sends table owns the ids of review instructions sent from
-CodeView (review_send.py): id, content hash and outcome, never the text; it survives rebuilds too. No path, body or name
+it survives transcript-index rebuilds. Deleting talk.db also deletes those messages. The review_sends table owns the ids of what CodeView sends through
+review_send.py (its review screen's instructions and its chat's prompts): id, content hash and outcome, never the text; it survives rebuilds too. No path, body or name
 leaves this module for a log.
 The page's side of it (frames and requests) is talk_contract.json; ``TalkHub`` is the server's half.
 """

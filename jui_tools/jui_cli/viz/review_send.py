@@ -1,7 +1,9 @@
-"""Review instructions sent from CodeView's review screen to one session (POST /api/review/send).
+"""What CodeView sends to one session (POST /api/review/send).
 
-CodeView, the viewer on this machine, shows the session and the whole text in a confirmation, then sends here (requester's
-ruling, 2026-12-02: "CodeView のレビュー画面からの指示は、確認ダイアログの後に viz 経由で送ってよい"). The checks are the
+CodeView, the viewer on this machine, sends two things here: review instructions from its review screen, after its own
+confirmation (requester's ruling, 2026-12-02: "CodeView のレビュー画面からの指示は、確認ダイアログの後に viz 経由で送ってよい"),
+and prompts from its chat panel, without one (requester's ruling, 2026-12-04: "送る前の確認ダイアログはいらない"). Each source
+has its own first line (HEAD, CHAT_HEAD) and poll sender (SENDER, CHAT_SENDER). The checks are the
 message route's (server.prompt_checks with BODY_MAX). The id is reserved in talk.db's review_sends before sending: the same id
 with the same content returns the stored outcome, other content is 409, an interrupted send stays 'unknown' and is never
 retried here. The text goes the way a prompt typed in the page goes (World.submit_prompt), after one fixed line (HEAD) the
@@ -23,12 +25,17 @@ from .messaging import ID, Refused
 SOURCE = "codeview-review"
 SENDER = "jui_codeview_review"
 HEAD = "Instruction from the user, sent from CodeView's review screen by the user's action (id: {id})."
+CHAT_SOURCE = "codeview-chat"
+CHAT_SENDER = "jui_codeview_chat"
+CHAT_HEAD = "Prompt from the user, sent from CodeView's chat by the user's action (id: {id})."
 TEXT_MAX = 20_000
 BODY_MAX = 128_000
 SESSION_MAX = 100
 UNKNOWN = "delivery outcome unknown; inspect the session before sending again"
 _HEAD_RE = re.compile(r"Instruction from the user, sent from CodeView's review screen by the user's action "
                       r"\(id: ([A-Za-z0-9_-]{8,100})\)\.")
+_CHAT_HEAD_RE = re.compile(r"Prompt from the user, sent from CodeView's chat by the user's action \(id: ([A-Za-z0-9_-]{8,100})\)\.")
+_SOURCES = {SOURCE: (HEAD, SENDER), CHAT_SOURCE: (CHAT_HEAD, CHAT_SENDER)}
 _CONTROL = channel_guard.CONTROL
 _TAG = channel_guard.TAG
 _KEYS = {"id", "sessionId", "text", "source"}
@@ -39,6 +46,17 @@ def head_id(line: str) -> str | None:
     """The id of HEAD when line is HEAD itself (the history marks such a channel item), else None."""
     m = _HEAD_RE.fullmatch(line) if isinstance(line, str) else None
     return m.group(1) if m else None
+
+
+def head_source(line: str) -> str | None:
+    """SOURCE when line is HEAD itself, CHAT_SOURCE when it is CHAT_HEAD itself, else None (not a str: None)."""
+    if not isinstance(line, str):
+        return None
+    if _HEAD_RE.fullmatch(line):
+        return SOURCE
+    if _CHAT_HEAD_RE.fullmatch(line):
+        return CHAT_SOURCE
+    return None
 
 
 def _utf8(value: str) -> bool:
@@ -56,7 +74,8 @@ def check(body: dict) -> None:
     mid, sid, text = body["id"], body["sessionId"], body["text"]
     if not isinstance(mid, str) or not ID.fullmatch(mid):
         raise Refused(400, "invalid id")
-    if body["source"] != SOURCE or not isinstance(body["source"], str):
+    src = body["source"]
+    if not isinstance(src, str) or src not in _SOURCES:   # isinstance first: `[] in dict` is a TypeError
         raise Refused(400, "unknown source")
     if not isinstance(sid, str) or not sid or len(sid) > SESSION_MAX or not _utf8(sid):
         raise Refused(400, "invalid sessionId")
@@ -78,7 +97,10 @@ class Router:
     async def send(self, body: dict) -> dict:
         check(body)
         mid, sid, text = body["id"], body["sessionId"], body["text"]
-        digest = hashlib.sha256(json.dumps([SOURCE, sid, text], ensure_ascii=False).encode()).hexdigest()
+        src = body["source"]
+        head, sender = _SOURCES[src]
+        # a review's digest is the same bytes as before codeview-chat came (its src is SOURCE), so stored hashes still match
+        digest = hashlib.sha256(json.dumps([src, sid, text], ensure_ascii=False).encode()).hexdigest()
         now = int(time.time() * 1000)
         async with self.lock:
             try:
@@ -92,7 +114,7 @@ class Router:
                 if stored is not None:
                     return stored
                 # reserved, never recorded: the earlier send was cut off; nothing is sent again
-                return {"id": mid, "sessionId": sid, "source": SOURCE, "ok": False, "state": "unknown", "at": at,
+                return {"id": mid, "sessionId": sid, "source": src, "ok": False, "state": "unknown", "at": at,
                         "error": UNKNOWN}
             session = self.world.sessions.get(sid)
             if session is None or session.get("status") == "ended":
@@ -102,10 +124,10 @@ class Router:
             except (OSError, sqlite3.Error) as exc:
                 raise Refused(503, _UNAVAILABLE) from exc
             # from here on the reservation stays, whatever happens
-            result = {"id": mid, "sessionId": sid, "source": SOURCE, "ok": False, "state": "undelivered", "at": now}
+            result = {"id": mid, "sessionId": sid, "source": src, "ok": False, "state": "undelivered", "at": now}
             try:
-                refusal = await self.world.submit_prompt(sid, HEAD.format(id=mid) + "\n\n" + text, now, None, text,
-                                                         sender=SENDER)
+                refusal = await self.world.submit_prompt(sid, head.format(id=mid) + "\n\n" + text, now, None, text,
+                                                         sender=sender)
                 if refusal is None:
                     result.update(ok=True, state="sent")
                 else:

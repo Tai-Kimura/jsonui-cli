@@ -354,6 +354,83 @@ def test_r14_a_history_item_whose_first_line_is_the_head_says_its_source(tmp_pat
     assert item["source"] == "codeview-review" and item["text"] == HEAD1 + "\n\n一行目"
 
 
+
+# ---------------------------------------------------------------- CodeView's chat (source codeview-chat; G-spec 6.10)
+
+CHAT = {"id": "chat-0001", "sessionId": A, "text": "onSubmit の分岐 5 はどこで確かめていますか", "source": "codeview-chat"}
+CHAT_HEAD1 = "Prompt from the user, sent from CodeView's chat by the user's action (id: chat-0001)."
+
+
+def test_c1_check_takes_codeview_chat_and_refuses_other_sources_without_a_type_error():
+    review_send.check(dict(CHAT))
+    review_send.check({**CHAT, "text": "a" * 20000})
+    for src in ("codeview-x", [], {}, None, 1):
+        with pytest.raises(Refused) as exc:
+            review_send.check({**CHAT, "source": src})
+        assert (exc.value.status, str(exc.value)) == (400, "unknown source"), src
+    with pytest.raises(Refused) as exc:
+        review_send.check({**CHAT, "text": "a" * 20001})
+    assert (exc.value.status, str(exc.value)) == (400, "text must contain 1 to 20000 characters")
+
+
+def test_c2_c3_a_chat_prompt_goes_with_its_own_head_and_sender_and_says_its_source(tmp_path):
+    async def run():
+        world, hub, router, delivered = setup(tmp_path)
+        try:
+            got = await router.send(dict(CHAT))
+            assert got["source"] == "codeview-chat" and got["state"] == "sent"
+            assert CHAT_HEAD1 == review_send.CHAT_HEAD.format(id="chat-0001")
+            assert delivered == [(A, CHAT_HEAD1 + "\n\n" + CHAT["text"], got["at"], None, CHAT["text"], "jui_codeview_chat")]
+            assert (await _lookup(hub, "chat-0001"))[1] == got
+            assert (await _lookup(hub, "chat-0001"))[1]["source"] == "codeview-chat"
+        finally:
+            hub.close()
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("first,then", [("codeview-chat", "codeview-review"), ("codeview-review", "codeview-chat")])
+def test_c4_the_same_id_and_text_under_the_other_source_is_409(tmp_path, first, then):
+    async def run():
+        world, hub, router, delivered = setup(tmp_path)
+        try:
+            await router.send({**CHAT, "source": first})
+            with pytest.raises(Refused) as exc:
+                await router.send({**CHAT, "source": then})
+            assert (exc.value.status, str(exc.value)) == (409, "id already used for different content")
+            assert len(delivered) == 1
+        finally:
+            hub.close()
+    asyncio.run(run())
+
+
+def test_c5_the_same_chat_prompt_again_is_its_stored_outcome_and_a_cut_off_one_is_unknown(tmp_path):
+    async def run():
+        world, hub, router, delivered = setup(tmp_path)
+        try:
+            one = await router.send(dict(CHAT))
+            assert await router.send(dict(CHAT)) == one and len(delivered) == 1
+            import hashlib
+            body = {**CHAT, "id": "chat-0002"}
+            digest = hashlib.sha256(json.dumps(["codeview-chat", A, CHAT["text"]], ensure_ascii=False).encode()).hexdigest()
+            await hub.run(lambda: hub._ensure().review_reserve("chat-0002", digest, A, now_ms()))
+            got = await router.send(body)
+            assert got["state"] == "unknown" and got["source"] == "codeview-chat" and got["ok"] is False
+            assert got["error"] == review_send.UNKNOWN and len(delivered) == 1
+        finally:
+            hub.close()
+    asyncio.run(run())
+
+
+def test_c6_head_source_names_each_head_and_nothing_else():
+    head, chat = review_send.HEAD.format(id="abcdefgh"), review_send.CHAT_HEAD.format(id="abcdefgh")
+    assert review_send.head_source(head) == "codeview-review"
+    assert review_send.head_source(chat) == "codeview-chat"
+    for line in ("x" + head, "x" + chat, chat + "x", chat + "\n2 行目", "1 行目\n" + chat, None, 1, [chat]):
+        assert review_send.head_source(line) is None, line
+    assert review_send.head_id(chat) is None
+    assert review_send.head_id(head) == "abcdefgh"
+
+
 # ---------------------------------------------------------------- A14.2 HTTP
 
 
