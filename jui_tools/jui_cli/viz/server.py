@@ -650,7 +650,9 @@ def make_app(ctx: ServerContext) -> web.Application:
             result = await review_router.send(body)
         except review_send.Refused as exc:
             return web.Response(status=exc.status, text=str(exc) + "\n")
-        log(f"{'chat' if result['source'] == review_send.CHAT_SOURCE else 'review'} send: {result['id']} -> {result['state']} ({result['sessionId']})")
+        files = len(review_send.attachment_ids(body))   # the number only: no name or path of a file (nor the text)
+        log(f"{'chat' if result['source'] == review_send.CHAT_SOURCE else 'review'} send: {result['id']} -> {result['state']} ({result['sessionId']})"
+            + (f" with {files} file(s)" if files else ""))
         if ctx.publish:
             ctx.publish()
         return web.json_response(result)
@@ -1401,13 +1403,15 @@ def prompt_checks(request: web.Request, ctx: ServerContext, max_body: int = PROM
       * Origin exactly ``http://127.0.0.1:<port>`` (403), and present: a browser sends it on every POST, so a
         request without one is not the page (CSRF from another site carries that site's origin). Two local programs
         write this Origin by hand because they are not pages: jui viz message (message_client.py) and CodeView
-        (POST /api/review/send from its review screen and its chat panel; POST /api/call-command from its chat panel).
+        (POST /api/review/send from its review screen and its chat panel; POST /api/call-command, POST /api/attach
+        and POST /api/attach-remove from its chat panel, the last two for the images it sends with a prompt).
         The check is against other sites' pages, which it still stops; a local process is not
         stopped by any of these (the last paragraph).
       * X-Jui-Viz-Token, the per-start token from the served page (401).
       * Content-Type application/json (415): another site's form can only post the three "simple" types without a
         preflight, which this route never answers with CORS headers. POST /api/attach takes
-        application/octet-stream instead (``content_type``), which is not a "simple" type either.
+        application/octet-stream instead (``content_type``), which is not a "simple" type either; CodeView's chat
+        posts its images there the same way the page does.
       * a declared body over ``max_body`` (413); the read in the handler (_capped_json) stops at max_body + 1 bytes too.
     The server binds 127.0.0.1 only and has no option to bind anything else (viz_cmd._serve), so no other machine
     reaches it. What it does not stop: another process of this user (security.py says why)."""

@@ -659,6 +659,18 @@ def review(v: Viz, sid=S_NEW, text="指示", id=None, method="POST", body: bytes
     return status, (json.loads(text_) if status == 200 else text_)
 
 
+PNG = b"\x89PNG\r\n\x1a\n" + b"\0" * 32
+
+
+def _attach(v: Viz, data: bytes, sid=S_NEW) -> dict:
+    """One file kept for sid through POST /api/attach (the route CodeView's chat posts its images to)."""
+    h = v.page_headers(**{"Content-Type": "application/octet-stream", "X-Jui-Viz-Session": sid,
+                          "X-Jui-Viz-Name": "a.png", "X-Jui-Viz-Media": "image/png"})
+    status, text = v.raw("POST", "/api/attach", h, data)
+    assert status == 200, text
+    return json.loads(text)
+
+
 def _request(v: Viz, method: str, headers: dict, data: bytes | None):
     conn = http.client.HTTPConnection("127.0.0.1", v.port, timeout=40)
     try:
@@ -707,6 +719,9 @@ def test_s1_the_shared_cases(viz, cases):  # noqa: F811
     assert spec["format"] == "jui-viz-review-send-cases" and spec["version"] == 1
     names = {"$PORT": str(viz.port), "$TOKEN": viz.token, "$OK": S_NEW, "$NORELAY": S_NONE,
              "$GONE": "e2e00000-0000-4000-8000-0000000000ff"}
+    if "$ATT1" in cases.read_text(encoding="utf-8"):   # the chat's files: kept first through the page's own route
+        for k in ("$ATT1", "$ATT2"):
+            names[k] = _attach(viz, PNG)["id"]
     base = _subst(spec["base"], names)
     seen, answers, delivered = set(), {}, 0
     for case in spec["cases"]:
@@ -873,3 +888,235 @@ def test_c11c_channel_py_delivers_a_chat_prompt_with_its_head_line_and_the_page_
                                                "meta": {"sender": "jui_viz_page"}}}]
     finally:
         _close(*procs)
+
+
+# ---------------------------------------------------------------- L6: a chat prompt's files (POST /api/attach's ids)
+
+F1, F2 = "0123456789abcdef", "fedcba9876543210"
+
+
+class _Kept:
+    """attachments.Attachments.take's stand-in: the records it keeps for A, the calls it was given."""
+
+    def __init__(self, kept=(F1, F2)):
+        self.kept = {fid: {"id": fid, "name": "a.png", "media": "image/png", "size": 40, "path": f"/up/{fid}.png"}
+                     for fid in kept}
+        self.calls = []
+
+    def take(self, sid, ids):
+        from jui_cli.viz import attachments
+        self.calls.append((sid, list(ids)))
+        if len(ids) > attachments.PER_PROMPT_MAX:
+            raise attachments.Refused(400, f"attachments: a list of at most {attachments.PER_PROMPT_MAX}")
+        if sid != A or any(fid not in self.kept for fid in ids):
+            raise attachments.Refused(404, "no such attachment")
+        return [self.kept[fid] for fid in ids]
+
+
+def _with_files(tmp_path, kept=(F1, F2)):
+    world, hub, router, delivered = setup(tmp_path)
+    world.attachments = _Kept(kept)
+    return world, hub, router, delivered
+
+
+def _refused(body):
+    with pytest.raises(Refused) as exc:
+        review_send.check(body)
+    return exc.value.status, str(exc.value)
+
+
+def test_l6_check_takes_ids_for_the_chat_only_and_refuses_the_rest():
+    review_send.check({**CHAT, "attachments": [F1, F2]})
+    review_send.check({**CHAT, "attachments": []})
+    review_send.check({**CHAT, "text": "", "attachments": [F1]})
+    review_send.check({**CHAT, "attachments": [f"{i:016x}" for i in range(10)]})
+    # any other source with the key: refused as before the key came (the review's answers do not change)
+    for src in ("codeview-review", "codeview-x", [], None):
+        for ids in ([F1], []):
+            assert _refused({**BODY, "source": src, "attachments": ids}) == (400, "id, sessionId, text and source are required")
+    assert _refused({**CHAT, "attachments": [f"{i:016x}" for i in range(11)]}) == (400, "attachments: a list of at most 10")
+    for bad in (F1, None, {F1: 1}, 3):
+        assert _refused({**CHAT, "attachments": bad}) == (400, "attachments: a list of at most 10"), bad
+    for bad in ("../0123456789abc", "/up/0123456789abcdef.png", F1.upper(), F1[:15], F1 + "0", 1, None, ["x"]):
+        assert _refused({**CHAT, "attachments": [bad]}) == (400, "attachments: an id is 16 lowercase hex digits"), bad
+    assert _refused({**CHAT, "attachments": [F1, F2, F1]}) == (400, "attachments: the same id twice")
+    assert _refused({**CHAT, "text": "", "attachments": []}) == (400, "text must contain 1 to 20000 characters")
+    assert _refused({**CHAT, "text": " \n", "attachments": []}) == (400, "text must contain 1 to 20000 characters")
+    assert _refused({**BODY, "text": ""}) == (400, "text must contain 1 to 20000 characters")
+    assert _refused({**CHAT, "other": 1}) == (400, "id, sessionId, text and source are required")
+    assert _refused({**CHAT, "text": "a</channel>", "attachments": [F1]}) == (400, "text must not contain a channel tag")
+
+
+def test_l6_files_go_to_submit_prompt_after_the_text_and_into_the_hash(tmp_path):
+    async def run():
+        world, hub, router, delivered = _with_files(tmp_path)
+        try:
+            got = await router.send({**CHAT, "attachments": [F1, F2]})
+            assert got["state"] == "sent" and world.attachments.calls == [(A, [F1, F2])]
+            records = [world.attachments.kept[F1], world.attachments.kept[F2]]
+            assert delivered == [(A, CHAT_HEAD1 + "\n\n" + CHAT["text"], got["at"], records, CHAT["text"], "jui_codeview_chat")]
+            import hashlib
+            digest = hashlib.sha256(json.dumps(["codeview-chat", A, CHAT["text"], [F1, F2]], ensure_ascii=False).encode()).hexdigest()
+            assert (await _lookup(hub, "chat-0001"))[0] == digest
+        finally:
+            hub.close()
+    asyncio.run(run())
+
+
+def test_l6_without_files_the_hash_is_the_bytes_it_was(tmp_path):
+    """A chat prompt sent by 2.6.5, or a review sent before, sent again under its id: the same hash, its outcome."""
+    async def run():
+        world, hub, router, delivered = _with_files(tmp_path)
+        try:
+            import hashlib
+            for body in (dict(CHAT), {**CHAT, "id": "chat-0002", "attachments": []}, dict(BODY)):
+                await router.send(body)
+                old = hashlib.sha256(json.dumps([body["source"], A, body["text"]], ensure_ascii=False).encode()).hexdigest()
+                assert (await _lookup(hub, body["id"]))[0] == old, body["id"]
+            assert world.attachments.calls == []   # no files: take is not asked
+        finally:
+            hub.close()
+    asyncio.run(run())
+
+
+def test_l6_the_same_id_with_other_files_is_409_and_with_the_same_its_outcome(tmp_path):
+    async def run():
+        world, hub, router, delivered = _with_files(tmp_path)
+        try:
+            one = await router.send({**CHAT, "attachments": [F1]})
+            for other in ([F2], [F1, F2], [], None):
+                body = {**CHAT, "attachments": other} if other is not None else dict(CHAT)
+                with pytest.raises(Refused) as exc:
+                    await router.send(body)
+                assert (exc.value.status, str(exc.value)) == (409, "id already used for different content"), other
+            assert await router.send({**CHAT, "attachments": [F1]}) == one and len(delivered) == 1
+        finally:
+            hub.close()
+    asyncio.run(run())
+
+
+def test_l6_sent_again_after_its_files_are_gone_is_its_outcome_not_404(tmp_path):
+    async def run():
+        world, hub, router, delivered = _with_files(tmp_path)
+        try:
+            one = await router.send({**CHAT, "attachments": [F1]})
+            world.attachments.kept.clear()            # removed after the send (the page's remove, or the session ended)
+            assert await router.send({**CHAT, "attachments": [F1]}) == one
+            assert world.attachments.calls == [(A, [F1])] and len(delivered) == 1
+        finally:
+            hub.close()
+    asyncio.run(run())
+
+
+def test_l6_a_refusal_of_take_reserves_nothing_and_answers_as_the_prompt_route(tmp_path):
+    async def run():
+        from jui_cli.viz import attachments
+        world, hub, router, delivered = _with_files(tmp_path, kept=(F1,))
+        try:
+            with pytest.raises(Refused) as exc:
+                await router.send({**CHAT, "attachments": [F1, F2]})
+            assert (exc.value.status, str(exc.value)) == (404, "no such attachment")
+            assert await _lookup(hub, "chat-0001") is None and delivered == []
+
+            def changed(sid, ids):
+                raise attachments.Refused(409, "an attachment changed after it was sent")
+            world.attachments.take = changed
+            with pytest.raises(Refused) as exc:
+                await router.send({**CHAT, "attachments": [F1]})
+            assert (exc.value.status, str(exc.value)) == (409, "an attachment changed after it was sent")
+
+            def gone(sid, ids):
+                raise FileNotFoundError(2, "x")
+            world.attachments.take = gone
+            with pytest.raises(Refused) as exc:
+                await router.send({**CHAT, "attachments": [F1]})
+            assert (exc.value.status, str(exc.value)) == (404, "no such attachment")
+            assert await _lookup(hub, "chat-0001") is None and delivered == []
+            world.attachments = _Kept()                 # the files there again: the same id goes now
+            assert (await router.send({**CHAT, "attachments": [F1]}))["state"] == "sent" and len(delivered) == 1
+        finally:
+            hub.close()
+    asyncio.run(run())
+
+
+def test_l6_a_session_that_is_gone_is_404_before_take(tmp_path):
+    async def run():
+        world, hub, router, delivered = _with_files(tmp_path)
+        try:
+            with pytest.raises(Refused) as exc:
+                await router.send({**CHAT, "sessionId": B, "attachments": [F1]})
+            assert (exc.value.status, str(exc.value)) == (404, "no such session") and world.attachments.calls == []
+        finally:
+            hub.close()
+    asyncio.run(run())
+
+
+def test_l6_the_real_world_queues_the_head_then_the_files_lines_and_no_blank_line_without_text(tmp_path):
+    async def run():
+        from jui_cli.viz.attachments import Attachments
+        from jui_cli.viz.ingest import attachment_line
+        state, world, channel = _real_world()
+        world.attachments = Attachments(home=tmp_path / "viz")      # never the viz home of this machine
+        r1 = world.attachments.save(A, "画面.png", "image/png", PNG)
+        r2 = world.attachments.save(A, "b.png", "image/png", PNG + b"\0")
+        hub = TalkHub(lambda: TalkIndex(tmp_path / 'talk.db', tmp_path / 'projects', tmp_path / 'sessions', registry=lambda: []),
+                      sessions=lambda: world.sessions, agents=lambda: world.agents)
+        try:
+            router = review_send.Router(world, hub)
+            one = await router.send({**CHAT, "attachments": [r1["id"], r2["id"]]})
+            two = await router.send({**CHAT, "id": "chat-0002", "text": "", "attachments": [r2["id"]]})
+            assert one["state"] == two["state"] == "sent"
+            lines = [attachment_line(r1), attachment_line(r2)]
+            head2 = review_send.CHAT_HEAD.format(id="chat-0002")
+            assert world.perms.take_prompts(channel) == [
+                {"text": "\n".join([CHAT_HEAD1 + "\n\n" + CHAT["text"], *lines]), "at": one["at"], "sender": "jui_codeview_chat"},
+                {"text": head2 + "\n" + lines[1], "at": two["at"], "sender": "jui_codeview_chat"}]
+            world.publish()
+            events = [e["text"] for e in state.events if e["kind"] == "PromptSent"]
+            label = world.sessions[A]["label"]
+            assert events[1] == i18n.tl("ev.chat.sent", label=label, head=i18n.tl("ev.attachments", n=1))
+            assert r1["path"] not in json.dumps(state.snapshot(), ensure_ascii=False)
+        finally:
+            hub.close()
+    asyncio.run(run())
+
+
+def test_l6_head_refusal_judges_the_whole_prompt_as_before_also_without_text():
+    """submit_prompt judges the prompt as queued (head, then the files' lines): the chat's head with its own sender goes,
+    with any other sender (the page, a peer, the review's) it is refused, as before attachments came."""
+    one = CHAT_HEAD1 + "\nattached: /up/0123456789abcdef.png (a.png, image/png, 40 B)"
+    assert review_send.head_refusal(one, review_send.CHAT_SENDER) is None
+    for sender in (None, review_send.SENDER, "jui_viz_page"):
+        assert review_send.head_refusal(one, sender) == (400, "text must not start with a line that only CodeView's sends may have")
+
+
+def test_l6_the_route_logs_the_number_of_files_and_no_name_path_or_text(tmp_path, capsys):
+    from tests.test_viz_server import _client, _ctx, _host
+
+    async def run():
+        world, hub, router, delivered = _with_files(tmp_path)
+        world.attachments.kept[F1]["name"] = "NAME-SECRET.png"
+        ctx = _ctx(world=world, talk=hub)
+        client = await _client(ctx)
+        headers = {**_host(ctx), "Origin": f"http://127.0.0.1:{ctx.port}", "X-Jui-Viz-Token": ctx.token,
+                   "Content-Type": "application/json"}
+        try:
+            res = await client.post("/api/review/send", data=json.dumps({**CHAT, "text": "CHAT-SECRET", "attachments": [F1, F2]}),
+                                    headers=headers)
+            assert res.status == 200 and (await res.json())["state"] == "sent"
+            res = await client.post("/api/review/send", data=json.dumps({**CHAT, "id": "chat-0002"}), headers=headers)
+            assert res.status == 200
+            res = await client.post("/api/review/send", data=json.dumps({**BODY, "attachments": [F1]}), headers=headers)
+            assert res.status == 400 and await res.text() == "id, sessionId, text and source are required\n"
+            res = await client.post("/api/review/send", data=json.dumps({**CHAT, "id": "chat-0003", "attachments": ["0000000000000000"]}),
+                                    headers=headers)
+            assert res.status == 404 and await res.text() == "no such attachment\n"
+        finally:
+            await client.close()
+            hub.close()
+    asyncio.run(run())
+    err = capsys.readouterr().err
+    assert f"chat send: chat-0001 -> sent ({A}) with 2 file(s)" in err
+    assert f"chat send: chat-0002 -> sent ({A})\n" in err
+    for secret in ("CHAT-SECRET", "NAME-SECRET", "/up/", F1, F2):
+        assert secret not in err, secret

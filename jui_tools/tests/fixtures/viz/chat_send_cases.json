@@ -25,6 +25,16 @@
     {"name": "no origin", "headers": {"Origin": null}, "body": {"id": "chat-0016"}, "expect": {"status": 403, "text": "origin must be the page's own\n"}},
     {"name": "host localhost", "headers": {"Host": "localhost:$PORT"}, "body": {"id": "chat-0017"}, "expect": {"status": 403, "text": "host must be the page's own\n"}},
     {"name": "get", "method": "GET", "expect": {"status": 405, "text": "POST only\n", "headers": {"Allow": "POST"}}},
-    {"name": "not json type", "headers": {"Content-Type": "text/plain"}, "body": {"id": "chat-0019"}, "expect": {"status": 415, "text": "application/json only\n"}}
+    {"name": "not json type", "headers": {"Content-Type": "text/plain"}, "body": {"id": "chat-0019"}, "expect": {"status": 415, "text": "application/json only\n"}},
+    {"name": "with an attachment", "body": {"id": "chat-0020", "attachments": ["$ATT1"]}, "expect": {"status": 200, "json": {"id": "chat-0020", "sessionId": "$OK", "source": "codeview-chat", "ok": true, "state": "sent", "at": "<int>"}, "delivered": 4}},
+    {"name": "with an attachment, same id again", "body": {"id": "chat-0020", "attachments": ["$ATT1"]}, "expect": {"status": 200, "sameAs": "with an attachment", "delivered": 4}},
+    {"name": "same id, other attachments", "body": {"id": "chat-0020", "attachments": ["$ATT2"]}, "expect": {"status": 409, "text": "id already used for different content\n", "delivered": 4}},
+    {"name": "attachments with a review", "body": {"id": "chat-0021", "source": "codeview-review", "attachments": ["$ATT1"]}, "expect": {"status": 400, "text": "id, sessionId, text and source are required\n"}},
+    {"name": "an attachment not kept", "body": {"id": "chat-0022", "attachments": ["0123456789abcdef"]}, "expect": {"status": 404, "text": "no such attachment\n"}},
+    {"name": "eleven attachments", "body": {"id": "chat-0023", "attachments": ["0000000000000000", "0000000000000001", "0000000000000002", "0000000000000003", "0000000000000004", "0000000000000005", "0000000000000006", "0000000000000007", "0000000000000008", "0000000000000009", "000000000000000a"]}, "expect": {"status": 400, "text": "attachments: a list of at most 10\n"}},
+    {"name": "the same attachment twice", "body": {"id": "chat-0024", "attachments": ["$ATT1", "$ATT1"]}, "expect": {"status": 400, "text": "attachments: the same id twice\n"}},
+    {"name": "an attachment id with a path", "body": {"id": "chat-0025", "attachments": ["../0123456789abc"]}, "expect": {"status": 400, "text": "attachments: an id is 16 lowercase hex digits\n"}},
+    {"name": "no text, an attachment only", "body": {"id": "chat-0026", "text": "", "attachments": ["$ATT2"]}, "expect": {"status": 200, "json": {"id": "chat-0026", "sessionId": "$OK", "source": "codeview-chat", "ok": true, "state": "sent", "at": "<int>"}, "delivered": 5}},
+    {"name": "no text, no attachment", "body": {"id": "chat-0027", "text": "", "attachments": []}, "expect": {"status": 400, "text": "text must contain 1 to 20000 characters\n"}}
   ]
 }
