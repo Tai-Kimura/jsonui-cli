@@ -316,6 +316,11 @@ def test_a_reason_in_a_sentence_is_kept_and_the_no_verdict_form_is_no_card():
              "afresh. (The server-side auto mode classifier reviewed this call, but Claude Code could not look up whose "
              "artifact this is or who can see it)")
     assert denial_of(_result(text=retry)) == []      # 10-30, 2.1.312: not a denial either, no card
+    did_not_run = ("The call did not run. People from outside the user's organization, such as invited guests, can open "
+                   "this artifact, and Auto mode had not taken that into account. Send the same call again with the same "
+                   "slug. If it is refused again, tell the user.")
+    assert denial_of(_result(text=did_not_run)) == []   # 12-07, 2.1.336: not a denial, no card
+    assert len(denial_of(_result())) == 1               # a denial beside it is still a card
 
 
 def test_the_probe_sees_the_known_forms_and_flags_a_new_one(tmp_path):

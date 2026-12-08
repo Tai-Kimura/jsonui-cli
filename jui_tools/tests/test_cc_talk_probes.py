@@ -186,6 +186,39 @@ def test_the_artifact_lookup_retry_is_a_known_transient_form(tmp_path):
     assert P.auto_mode_denial(_ctx(projects)) == {"known": "all", "reason": "all", "no_verdict": "unseen"}
 
 
+#: 12-07, 2.1.336: an Artifact call that people outside the user's organization can open, sent back to be made again
+CALL_DID_NOT_RUN = ("The call did not run. People from outside the user's organization, such as invited guests, can open "
+                    "this artifact, and Auto mode had not taken that into account. Send the same call again with the same "
+                    "slug. If it is refused again, tell the user.")
+
+
+def test_the_call_did_not_run_form_is_a_known_transient_form(tmp_path):
+    """12-08's red (known all -> some): not a denial, the call may be made again. A denial beside it still counts."""
+    projects = _files(tmp_path, [[_denial(DENIED), _denial(CALL_DID_NOT_RUN)]])
+    assert P.auto_mode_denial(_ctx(projects)) == {"known": "all", "reason": "all", "no_verdict": "unseen"}
+
+
+def test_the_call_did_not_run_form_is_known_by_its_fixed_parts_only(tmp_path):
+    """Only the start and the ask to send the call again: the same start without the ask is a form not known."""
+    assert P.is_transient(CALL_DID_NOT_RUN)
+    assert P.is_transient(CALL_DID_NOT_RUN.replace("this artifact", "the page").replace("the same slug", "the same name"))
+    alone = "The call did not run. Auto mode stopped it for another reason."
+    assert not P.is_transient(alone)
+    projects = _files(tmp_path, [[_denial(DENIED), _denial(alone)]])
+    assert P.auto_mode_denial(_ctx(projects))["known"] == "some"
+
+
+def test_a_denial_and_the_call_did_not_run_form_are_not_taken_for_each_other(tmp_path):
+    """Both ways: a denial that quotes the transient form's words is still a denial (its reason is read, and one
+    without "Reason: " makes reason some), and the transient form (no "Reason: ") is not read as a denial."""
+    quoting = f"{DENIED[:DENIED.index(' Reason: ')]} The call did not run. Send the same call again."
+    assert not P.is_transient(quoting)
+    projects = _files(tmp_path, [[_denial(DENIED), _denial(quoting)]])
+    assert P.auto_mode_denial(_ctx(projects)) == {"known": "all", "reason": "some", "no_verdict": "unseen"}
+    projects = _files(tmp_path / "b", [[_denial(DENIED), _denial(CALL_DID_NOT_RUN)]])
+    assert P.auto_mode_denial(_ctx(projects))["reason"] == "all"
+
+
 def test_a_commands_own_output_quoting_auto_mode_is_not_a_denial(tmp_path):
     quoted = "Exit code 2\nREFUSE: not an additive conflict:\n  POST /api/denial    a card of a call stopped by auto mode"
     projects = _files(tmp_path, [[_denial(DENIED), _denial(quoted)]])

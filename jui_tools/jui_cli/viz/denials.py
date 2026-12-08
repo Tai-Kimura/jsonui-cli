@@ -26,7 +26,10 @@ from . import i18n
 #: action dangerous (it gave no explanation)"). Another form seen, "The server-side auto mode classifier gave no
 #: verdict (error), ...", is a transient failure that says the action may be tried again: not a denial, no card. So
 #: is "This is not a judgement against <tool>. Repeat the identical <tool> call once now; ..." (an Artifact call whose
-#: owner lookup failed, 10-30 with 2.1.312): not a denial, no card.
+#: owner lookup failed, 10-30 with 2.1.312): not a denial, no card. So is "The call did not run. People from outside
+#: the user's organization, such as invited guests, can open this artifact, and Auto mode had not taken that into
+#: account. Send the same call again with the same slug. ..." (an Artifact call, 12-07 with 2.1.336): not a denial, no
+#: card.
 DENIED_PREFIX = "Permission for this action was denied by the Claude Code auto mode classifier."
 _RULE = re.compile(r"Reason: (\[[^\]\n]{1,120}\])")
 _SENTENCE = re.compile(r"Reason: (.{1,200}?)(?:\. If you have other tasks|\.?\n|\.?$)", re.S)

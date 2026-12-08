@@ -518,11 +518,22 @@ NO_VERDICT = "The server-side auto mode classifier gave no verdict"
 #: Artifact. Repeat the identical Artifact call once now; it will be reviewed afresh. (The server-side auto mode
 #: classifier reviewed this call, but Claude Code could not look up whose artifact this is …)").
 TRANSIENT = (NO_VERDICT, "This is not a judgement against ")
+#: Another transient form, seen 12-07 with 2.1.336 (an Artifact call that people outside the user's organization can
+#: open, not yet weighed by auto mode): "The call did not run. People from outside the user's organization, such as
+#: invited guests, can open this artifact, and Auto mode had not taken that into account. Send the same call again
+#: with the same slug. If it is refused again, tell the user …". Known by its fixed parts only, the start and the ask
+#: to send the call again (both within the 300 characters kept), never the artifact or the organization it names.
+CALL_DID_NOT_RUN = ("The call did not run. ", "Send the same call again")
+
+
+def is_transient(text: str) -> bool:
+    """One of the transient forms (not a denial; the call may be made again)."""
+    return text.startswith(TRANSIENT) or (text.startswith(CALL_DID_NOT_RUN[0]) and CALL_DID_NOT_RUN[1] in text)
 
 
 def auto_mode_denial(ctx: Context):
     """The is_error tool_results that start by naming the auto mode classifier, as viz/denials.py reads them: a denial
-    starts with DENIED_PREFIX and then "Reason: "; the transient forms (TRANSIENT, not a denial) are the only other
+    starts with DENIED_PREFIX and then "Reason: "; the transient forms (is_transient, not a denial) are the only other
     forms known. A record of another form makes "known" some / none: the wording changed. What it cannot see: a
     wording without "auto mode" in its first 150 characters (then no card either, and nothing here turns red)."""
     if (s := _talk_skipped(ctx)) is not None:
@@ -531,7 +542,7 @@ def auto_mode_denial(ctx: Context):
     prefix = re.search(r'DENIED_PREFIX = "([^"]+)"', from_viz.read_text(encoding="utf-8")).group(1)
     got = ctx._talk["denied"]
     denied = [t for t in got if t.startswith(prefix)]
-    return {"known": _all_any(got, lambda t: t.startswith(prefix) or t.startswith(TRANSIENT)),
+    return {"known": _all_any(got, lambda t: t.startswith(prefix) or is_transient(t)),
             "reason": _all_any(denied, lambda t: t[len(prefix):].lstrip().startswith("Reason: ")),
             "no_verdict": "seen" if any(t.startswith(NO_VERDICT) for t in got) else "unseen"}
 

@@ -62,6 +62,8 @@ def test_the_denial_entry_names_every_transient_form_the_probe_knows():
     for form in ("The server-side auto mode classifier gave no verdict", "This is not a judgement against "):
         assert form in entry["relies_on"]
         assert form in P.TRANSIENT
+    for part in P.CALL_DID_NOT_RUN:                      # 12-08: the call-did-not-run form, by its fixed parts
+        assert part in entry["relies_on"]
 
 
 def test_a_probe_name_that_does_not_exist_is_red():
