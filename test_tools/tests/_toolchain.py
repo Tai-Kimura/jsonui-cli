@@ -123,6 +123,20 @@ def kotlin_jars() -> tuple[str, str] | None:
     return None
 
 
+def kotlin_runner() -> str | None:
+    """The command that runs compiled Kotlin: `kotlinr`, else `kotlin`.
+
+    THE LAUNCHER IS CHOSEN, its words are not filtered. Homebrew's `kotlin`
+    took to printing a deprecation line on stderr ("use 'kotlinr' instead"),
+    and the arms read the probe's stderr line by line; dropping that line
+    from what they read would be the test rewriting its own subject, and the
+    next line a launcher adds would pass through unread. `kotlinr` is the
+    same runner without the notice; a machine whose toolchain predates it
+    still runs through `kotlin`.
+    """
+    return shutil.which("kotlinr") or shutil.which("kotlin")
+
+
 def compile_and_run_kotlin(tmp_path: Path, source: str,
                            main: str = "ProbeKt") -> subprocess.CompletedProcess:
     """Compile `source` and run `main`, by whichever route this machine has.
@@ -133,7 +147,7 @@ def compile_and_run_kotlin(tmp_path: Path, source: str,
     probe = tmp_path / "probe.kt"
     probe.write_text(source, encoding="utf-8")
     out = tmp_path / "out"
-    kotlinc, kotlin = shutil.which("kotlinc"), shutil.which("kotlin")
+    kotlinc, kotlin = shutil.which("kotlinc"), kotlin_runner()
     jars = kotlin_jars()
 
     if kotlinc and kotlin:
@@ -155,7 +169,7 @@ def compile_and_run_kotlin(tmp_path: Path, source: str,
     # NAME WHAT IS ACTUALLY MISSING. `tool("kotlinc")` RETURNS on a machine
     # that has the compiler but not the runner, and the caller would then
     # raise a message about this function instead of about the toolchain.
-    tool("kotlinc" if not kotlinc else "kotlin")
+    tool("kotlinc" if not kotlinc else "kotlinr")
     raise AssertionError("unreachable")  # pragma: no cover
 
 
