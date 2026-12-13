@@ -3126,14 +3126,14 @@
         "string",
         "binding"
       ],
-      "description": "Minimum date (binding supported). Read as selectedDate is: the mode's fixed pattern first — date \"yyyy-MM-dd\", time \"HH:mm\", dateAndTime \"yyyy-MM-dd HH:mm\", POSIX locale, 24-hour clock — then dateStringFormat."
+      "description": "Minimum date (binding supported). Read as selectedDate is: the mode's fixed pattern first — date \"yyyy-MM-dd\", time \"HH:mm\", dateAndTime \"yyyy-MM-dd HH:mm\", POSIX locale, 24-hour clock — then dateStringFormat. With datePickerMode time the \"HH:mm\" bound applies as that time on the day being picked (re-applied when the day changes); a pick outside the range becomes the nearer end, and onValueChange receives that end; a minimumDate later than maximumDate (a range over midnight) applies no bound, and a lone minimumDate or maximumDate bounds that side only. Cases: shared/core/select_box_date_value_vectors.json (bounds, timeBounds)."
     },
     "maximumDate": {
       "type": [
         "string",
         "binding"
       ],
-      "description": "Maximum date (binding supported). Read as selectedDate is: the mode's fixed pattern first — date \"yyyy-MM-dd\", time \"HH:mm\", dateAndTime \"yyyy-MM-dd HH:mm\", POSIX locale, 24-hour clock — then dateStringFormat."
+      "description": "Maximum date (binding supported). Read as selectedDate is: the mode's fixed pattern first — date \"yyyy-MM-dd\", time \"HH:mm\", dateAndTime \"yyyy-MM-dd HH:mm\", POSIX locale, 24-hour clock — then dateStringFormat. With datePickerMode time the \"HH:mm\" bound applies as that time on the day being picked (re-applied when the day changes); a pick outside the range becomes the nearer end, and onValueChange receives that end; a minimumDate later than maximumDate (a range over midnight) applies no bound, and a lone minimumDate or maximumDate bounds that side only. Cases: shared/core/select_box_date_value_vectors.json (bounds, timeBounds)."
     },
     "minuteInterval": {
       "type": "number",

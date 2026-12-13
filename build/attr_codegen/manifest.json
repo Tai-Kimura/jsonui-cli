@@ -3,7 +3,7 @@
   "generatedBy": "jui generate attr-bindings --lang all",
   "source": {
     "file": "shared/core/attribute_definitions.json",
-    "sha256": "33e4c8b39e80bc21153318c87c6b0f5eed7015e8581e3c2aae00a294f46904da"
+    "sha256": "a2d10472284dadee20eb6bebbad52cdbc998a5ac48380ede1a2b69323422b80e"
   },
   "files": {
     "kotlin/AttrCodegenSupport.kt": "3f56c8021ab16a32d0ed4a38e7839c27a08237bd095c4469255c800d1600b165",
@@ -30,7 +30,7 @@
     "kotlin/SafeAreaViewAttributes.kt": "693491ed70ae08c35b172670f5e8f082a9b9dad4b89f81eac4c065a096b4de23",
     "kotlin/ScrollViewAttributes.kt": "33c736518c5e9dbdf95115e2762f05df2d652b61a5f4ef5d62121463148e7691",
     "kotlin/SegmentAttributes.kt": "97daef2f09881952afd052cc59f24c6bd072e01b981b4dd01d4fb767e9d8299b",
-    "kotlin/SelectBoxAttributes.kt": "c2dcfcb5159664c6b05ad77b9c83bffcc0c5fef4de2a21d13620a156951de2d8",
+    "kotlin/SelectBoxAttributes.kt": "f7c9586999c27fa84bf8045d459e2404515e65097ab9933ca2506802f3dd5361",
     "kotlin/SliderAttributes.kt": "9110b426e5786e3746d2031344d8ee08d03187b63f4751c573b20f56467d5ad7",
     "kotlin/SwitchAttributes.kt": "0371e02658bf2bc0ac9d91b42f0fd0b46c939711cba21c117ab50f2da913b168",
     "kotlin/TabViewAttributes.kt": "aa3e11b917e07895beaf84eb4c9dbedb954695d0fc0bf7115ff9310df470ce98",
@@ -62,7 +62,7 @@
     "ruby/safe_area_view_attributes.rb": "9c0da39e9b1248f7c4091dcdf3f55388df88bc76919968e0cc49b21d9fec935a",
     "ruby/scroll_view_attributes.rb": "bcbc4e3026ba9d181894c4e02edcbb8e701f000053ec70f647f4433c87d3ed37",
     "ruby/segment_attributes.rb": "2fc10d5f28d1e193923df7c19145f79d12cbda3ca4455bcc75a3986a2075ab4e",
-    "ruby/select_box_attributes.rb": "fbd05a75f430fb3fc6ff38daed1c5b0b86fd4834e4bac4af5a730cbff3d5d495",
+    "ruby/select_box_attributes.rb": "3a9be7322d0453e3ffa40f2de389e1f8a160c8e806e51f825b78e92e01048887",
     "ruby/skipped_attributes.json": "91523bae8f1d575dcfc795171b6b7f46dc7b8c7a4068b3ad628742526e1527d0",
     "ruby/slider_attributes.rb": "212606235401f882dd40d22f94c8cb2acc1af66fadc77f8393785e0b8c31feb4",
     "ruby/switch_attributes.rb": "c7706c85105803255569a768eb80ff2875ce806ad7808fc5bb97415a9327e6a1",
@@ -96,7 +96,7 @@
     "swift/SafeAreaViewAttributes.swift": "ab04f23a4c550b6364aa9d6761a98c3b62cb1cce82b2b7e13361a4c662d4af93",
     "swift/ScrollViewAttributes.swift": "56f82780d8929b4cfe8282f5f657fe2d9271a78ef566ddab9f5ccd9e4107d714",
     "swift/SegmentAttributes.swift": "4cec523bcf72213dcdea8179dddf735c1682be67437cc7194a74a340fdee8e22",
-    "swift/SelectBoxAttributes.swift": "95aa7172a714caf5ab156204ce99611f22ff0dcdbabb4e4bb0b6437836ff0118",
+    "swift/SelectBoxAttributes.swift": "c3705f93d0fdbd9723e273837701e8b18d349a08d0ad8a824dc0afa217ab5dae",
     "swift/SliderAttributes.swift": "fc707363cc41caa4b74657210e2e8dbe81f4b46af06d9e036b5a7d52d9d7715a",
     "swift/SwitchAttributes.swift": "6b068bba2404e6fe84cb71a588fafd1d4a9433833d1b5b654b85488e23e8c48b",
     "swift/TabViewAttributes.swift": "5aab93be5ef05437fd1e706c9032dcdf095d0024341fb83034129f17969b8801",
