@@ -7,6 +7,7 @@ require_relative '../../spec_helper'
 require_relative '../../support/configuration_runtime'
 require_relative '../../support/typescript_compiler'
 require 'react/react_generator'
+require 'cli/commands/build_command'
 
 # A control's declared onClick is called ONCE, from the control's own
 # operation, after the control's own update — one rule for the five paths
@@ -37,8 +38,26 @@ RSpec.describe 'a control calls its declared onClick from its own operation' do
     ['Segment', { 'items' => %w[a b] }, 'tab'], # a static index: the segment's own seeded state
     ['Slider', { 'value' => '@{v}' }, 'range'],
     ['SelectBox', { 'items' => %w[a b], 'selectedIndex' => '@{idx}' }, 'select'],
-    ['SelectBox', { 'selectItemType' => 'Date', 'selectedDate' => '@{d}' }, 'date']
+    ['SelectBox', { 'selectItemType' => 'Date', 'selectedDate' => '@{d}' }, 'date'],
+    ['SelectBox', { 'selectItemType' => 'Date', 'datePickerMode' => 'time', 'selectedDate' => '@{d}' }, 'time'],
+    ['SelectBox', { 'selectItemType' => 'Date', 'datePickerMode' => 'dateAndTime', 'selectedDate' => '@{d}' }, 'datetime']
   ]
+
+  # The date SelectBox's JSX calls the helpers `rjui build` writes
+  # (generated/dateFormat: toIsoDateValue, formatDateValue, ...). The harness
+  # runs that very file, as rjui build emits it, so the value the control
+  # writes back is the real one.
+  date_helper_js = Dir.mktmpdir('rjui_control_date_helper') do |dir|
+    command = RjuiTools::CLI::Commands::BuildCommand.allocate
+    command.instance_variable_set(:@config, { 'generated_directory' => dir, 'typescript' => false })
+    $stdout, saved = StringIO.new, $stdout
+    begin
+      command.send(:emit_date_format_helper)
+    ensure
+      $stdout = saved
+    end
+    File.read(File.join(dir, 'dateFormat.js'))
+  end
 
   # Through a View's child dispatch, as a layout draws it: that resolves a
   # declared alias section (Toggle is `_alias_of` Switch) before it looks the
@@ -54,13 +73,19 @@ RSpec.describe 'a control calls its declared onClick from its own operation' do
     const fs = require('fs');
     const esbuild = require(process.argv[2]);
     const jobs = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));
+    // generated/dateFormat as rjui build writes it, made a CommonJS module.
+    const dateModule = { exports: {} };
+    new Function('module', 'exports', esbuild.transformSync(fs.readFileSync(process.argv[4], 'utf8'),
+      { loader: 'js', format: 'cjs' }).code)(dateModule, dateModule.exports);
+    const dateHelpers = dateModule.exports;
     // A function component (the file's JsonUISeeded) is rendered in place.
     const h = (type, props, ...children) => (typeof type === 'function'
       ? type({ ...(props || {}), children: children.length === 1 ? children[0] : children })
       : { type, props: props || {}, children: children.flat() });
     const out = jobs.map(({ jsx, operate }) => {
       const calls = [];
-      const record = (name) => (...args) => { calls.push(name); };
+      const values = [];
+      const record = (name) => (...args) => { calls.push(name); values.push([name, args[0] ?? null]); };
       const data = new Proxy({ gateOpen: true, gateShut: false, on: false, sel: '', idx: 0, v: 0, d: '' }, {
         get: (target, key) => (key in target ? target[key] : record(String(key))),
       });
@@ -72,7 +97,8 @@ RSpec.describe 'a control calls its declared onClick from its own operation' do
       try {
         const code = esbuild.transformSync(`<>${jsx}</>`, { loader: 'jsx', jsx: 'transform', jsxFactory: 'h', jsxFragment: '"frag"' })
           .code.trim().replace(/;$/, '');
-        const tree = new Function('h', 'data', 'JsonUISeeded', 'Circle', `return (${code});`)(h, data, JsonUISeeded, Circle);
+        const tree = new Function('h', 'data', 'JsonUISeeded', 'Circle', ...Object.keys(dateHelpers), `return (${code});`)(
+          h, data, JsonUISeeded, Circle, ...Object.values(dateHelpers));
         const all = [];
         const walk = (n) => { if (n && typeof n === 'object' && n.props) { all.push(n); n.children.forEach(walk); } };
         walk(tree);
@@ -84,6 +110,8 @@ RSpec.describe 'a control calls its declared onClick from its own operation' do
           range: (n) => n.type === 'input' && n.props.type === 'range',
           select: (n) => n.type === 'select',
           date: (n) => n.type === 'input' && n.props.type === 'date',
+          time: (n) => n.type === 'input' && n.props.type === 'time',
+          datetime: (n) => n.type === 'input' && n.props.type === 'datetime-local',
         }[operate];
         // `tab2`: a tab bar's second tab, so a switch is a change of tab.
         const target = operate === 'tab2' ? all.filter(pick)[1] : all.find(pick);
@@ -95,7 +123,9 @@ RSpec.describe 'a control calls its declared onClick from its own operation' do
           if (k in target.props) initial[k] = target.props[k];
         });
         if (!target.props.disabled) {
-          const event = { target: { checked: true, value: operate === 'date' ? '2026-09-26' : '1', selectedIndex: 1 },
+          // What the input reports: its ISO (the T of datetime-local included).
+          const value = { date: '2026-09-26', time: '09:30', datetime: '2026-09-26T09:30' }[operate] || '1';
+          const event = { target: { checked: true, value, selectedIndex: 1 },
                           currentTarget: {} };
           if (operate === 'range') {
             const el = {};
@@ -108,7 +138,7 @@ RSpec.describe 'a control calls its declared onClick from its own operation' do
             target.props.onChange?.(event);
           }
         }
-        return { calls, disabled: !!target.props.disabled, outerClicks, initial, seeds };
+        return { calls, values, disabled: !!target.props.disabled, outerClicks, initial, seeds };
       } catch (e) {
         return { error: String(e.message).split('\\n')[0] };
       }
@@ -120,7 +150,9 @@ RSpec.describe 'a control calls its declared onClick from its own operation' do
     Dir.mktmpdir('rjui_control_onclick') do |dir|
       File.write(File.join(dir, 'main.js'), node_program)
       File.write(File.join(dir, 'jobs.json'), JSON.generate(jobs))
-      out, err, status = Open3.capture3('node', File.join(dir, 'main.js'), CONTROL_ESBUILD, File.join(dir, 'jobs.json'))
+      File.write(File.join(dir, 'dateFormat.js'), date_helper_js)
+      out, err, status = Open3.capture3('node', File.join(dir, 'main.js'), CONTROL_ESBUILD, File.join(dir, 'jobs.json'),
+                                        File.join(dir, 'dateFormat.js'))
       raise "node failed: #{err}" unless status.success?
 
       JSON.parse(out)
@@ -189,6 +221,21 @@ RSpec.describe 'a control calls its declared onClick from its own operation' do
     end
   end
 
+  # The date SelectBox writes back the value fixed by its mode
+  # (shared/core/select_box_date_value_vectors.json), from what the input
+  # reports: date "yyyy-MM-dd", time "HH:mm", dateAndTime "yyyy-MM-dd HH:mm".
+  {
+    'date' => [{ 'selectItemType' => 'Date', 'selectedDate' => '@{d}' }, '2026-09-26'],
+    'time' => [{ 'selectItemType' => 'Date', 'datePickerMode' => 'time', 'selectedDate' => '@{d}' }, '09:30'],
+    'dateAndTime' => [{ 'selectItemType' => 'Date', 'datePickerMode' => 'dateAndTime', 'selectedDate' => '@{d}' }, '2026-09-26 09:30']
+  }.each do |mode, (attrs, value)|
+    it "a #{mode} SelectBox writes back #{value.inspect}" do
+      got = control_result('SelectBox', attrs, 'operated')
+      expect(got['error']).to be_nil
+      expect(got['values']).to include(['onDChange', value]), got.inspect
+    end
+  end
+
   # A control starts where it is declared, whatever handlers it also has.
   # From bae96913 a single Radio declared `checked` started unchecked once
   # it had an onClick (the handler took the place of its `defaultChecked`),
@@ -210,7 +257,11 @@ RSpec.describe 'a control calls its declared onClick from its own operation' do
     ['Slider', { 'value' => 0.5 }, 'range'], ['Slider', { 'value' => '@{v}' }, 'range'],
     ['SelectBox', { 'items' => %w[a b], 'selectedIndex' => 1 }, 'select'],
     ['SelectBox', { 'selectItemType' => 'Date', 'selectedDate' => '2026-09-26' }, 'date'],
-    ['SelectBox', { 'selectItemType' => 'Date', 'selectedDate' => '@{d}' }, 'date']
+    ['SelectBox', { 'selectItemType' => 'Date', 'selectedDate' => '@{d}' }, 'date'],
+    ['SelectBox', { 'selectItemType' => 'Date', 'datePickerMode' => 'time', 'selectedDate' => '09:30' }, 'time'],
+    ['SelectBox', { 'selectItemType' => 'Date', 'datePickerMode' => 'time', 'selectedDate' => '@{d}' }, 'time'],
+    ['SelectBox', { 'selectItemType' => 'Date', 'datePickerMode' => 'dateAndTime', 'selectedDate' => '2026-09-26 09:30' }, 'datetime'],
+    ['SelectBox', { 'selectItemType' => 'Date', 'datePickerMode' => 'dateAndTime', 'selectedDate' => '@{d}' }, 'datetime']
   ]
   handlers = { 'no handler' => {}, 'an onClick' => { 'onClick' => '@{onTap}' }, 'an onValueChange' => { 'onValueChange' => '@{onPick}' } }
 
@@ -321,6 +372,9 @@ RSpec.describe 'a control calls its declared onClick from its own operation' do
         }
       }
       declare const React: any;
+      // generated/dateFormat's exports, as rjui build declares them.
+      declare function toIsoDateValue(value: string | null | undefined, inputType: string, displayFormat?: string | null): string;
+      declare function formatDateValue(iso: string | null | undefined, inputType: string): string;
       declare function JsonUISeeded<T>(props: { seed: T; children: (value: T, set: (value: T) => void) => JSX.Element }): JSX.Element;
       declare const data: {
         on: boolean; sel: string; idx: number; v: number; d: string; gate: boolean;
