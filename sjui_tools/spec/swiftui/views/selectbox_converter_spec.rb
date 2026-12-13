@@ -1,3 +1,4 @@
+require 'json'
 # frozen_string_literal: true
 
 require 'swiftui/views/selectbox_converter'
@@ -229,7 +230,7 @@ RSpec.describe SjuiTools::SwiftUI::Views::SelectBoxConverter do
     end
 
     context 'with selectedDate (Date mode)' do
-      it 'forwards the optional from String.toDate without falling back to today' do
+      it 'forwards the optional from the parse without falling back to today' do
         component = {
           'type' => 'SelectBox',
           'selectItemType' => 'Date',
@@ -239,7 +240,7 @@ RSpec.describe SjuiTools::SwiftUI::Views::SelectBoxConverter do
         converter = described_class.new(component)
         code = converter.convert
 
-        expect(code).to include('selectedDate: data.fromDate.toDate(format: "yyyy-MM-dd")')
+        expect(code).to include('selectedDate: SelectBoxDateValue.date(from: data.fromDate, mode: .date, displayFormat: "yyyy-MM-dd")')
         expect(code).not_to include('?? Date()')
       end
 
@@ -253,8 +254,68 @@ RSpec.describe SjuiTools::SwiftUI::Views::SelectBoxConverter do
         converter = described_class.new(component)
         code = converter.convert
 
-        expect(code).to include('selectedDate: "2026-01-01".toDate(format: "yyyy-MM-dd")')
+        expect(code).to include('selectedDate: SelectBoxDateValue.date(from: "2026-01-01", mode: .date, displayFormat: "yyyy-MM-dd")')
         expect(code).not_to include('?? Date()')
+      end
+    end
+
+    # The value is the mode's fixed pattern, apart from dateStringFormat, which
+    # shapes the label only (ticket 2026-12-13-sjui-selectbox-time-value-is-
+    # display-text). Generated code reads selectedDate / minimumDate /
+    # maximumDate through SelectBoxDateValue: the fixed pattern first, the
+    # label's pattern second; the formatting is SwiftJsonUI's, checked there
+    # against shared/core/select_box_date_value_vectors.json.
+    context 'the date value (fixed by datePickerMode, apart from dateStringFormat)' do
+      def code_for(extra)
+        described_class.new({ 'type' => 'SelectBox', 'selectItemType' => 'Date' }.merge(extra)).convert
+      end
+
+      let(:vectors) do
+        JSON.parse(File.read(File.expand_path('../../../../shared/core/select_box_date_value_vectors.json', __dir__)))
+      end
+
+      it 'reads a time field with no dateStringFormat as a time, so the time is not dropped' do
+        code = code_for('datePickerMode' => 'time', 'selectedDate' => '@{startTime}')
+        expect(code).to include('selectedDate: SelectBoxDateValue.date(from: data.startTime, mode: .time),')
+        expect(code).not_to include('yyyy-MM-dd')
+        expect(code).not_to include('toDate(format:')
+      end
+
+      it 'passes dateStringFormat only as the second pattern to read' do
+        code = code_for('datePickerMode' => 'time', 'dateStringFormat' => 'h:mm a', 'selectedDate' => '@{startTime}')
+        expect(code).to include('selectedDate: SelectBoxDateValue.date(from: data.startTime, mode: .time, displayFormat: "h:mm a"),')
+        # the label still gets its pattern
+        expect(code).to include('dateStringFormat: "h:mm a",')
+      end
+
+      it 'folds dateFormat as the label pattern' do
+        code = code_for('datePickerMode' => 'dateAndTime', 'dateFormat' => 'yyyy/MM/dd H:mm', 'selectedDate' => '2026-12-13 02:00')
+        expect(code).to include('selectedDate: SelectBoxDateValue.date(from: "2026-12-13 02:00", mode: .dateTime, displayFormat: "yyyy/MM/dd H:mm")')
+      end
+
+      it 'reads minimumDate and maximumDate the same way, keeping today as the fallback' do
+        code = code_for('datePickerMode' => 'time', 'dateStringFormat' => 'H:mm',
+                        'minimumDate' => '@{opens}', 'maximumDate' => '22:00')
+        expect(code).to include('minimumDate: SelectBoxDateValue.date(from: (data.opens ?? ""), mode: .time, displayFormat: "H:mm") ?? Date(),')
+        expect(code).to include('maximumDate: SelectBoxDateValue.date(from: "22:00", mode: .time, displayFormat: "H:mm") ?? Date()')
+      end
+
+      it 'reads with the mode the picker is given, for every mode the vectors name' do
+        swift = { 'date' => '.date', 'time' => '.time', 'dateAndTime' => '.dateTime' }
+        expect(vectors['patterns'].keys).to match_array(swift.keys)
+        swift.each do |mode, cas|
+          code = code_for('datePickerMode' => mode, 'selectedDate' => '@{d}')
+          expect(code).to include("datePickerMode: #{cas},")
+          expect(code).to include("selectedDate: SelectBoxDateValue.date(from: data.d, mode: #{cas}),")
+        end
+        # the declared synonym, and a mode with no date value
+        expect(code_for('datePickerMode' => 'datetime', 'selectedDate' => '@{d}')).to include('mode: .dateTime)')
+        expect(code_for('datePickerMode' => 'countDown', 'selectedDate' => '@{d}')).to include('mode: .date)')
+      end
+
+      it 'writes the value back unchanged: SelectBoxView hands over the fixed pattern' do
+        code = code_for('datePickerMode' => 'time', 'dateStringFormat' => 'H:mm', 'selectedDate' => '@{startTime}')
+        expect(code).to include('data.startTime = newValue')
       end
     end
 

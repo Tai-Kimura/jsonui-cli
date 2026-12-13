@@ -38,8 +38,6 @@ KEPT = {
         "a debug trace, printed only with DEBUG set",
     ("sjui_tools/lib/swiftui/converter_factory.rb", 'STDERR.puts "  Backtrace:'):
         "a debug trace, printed only with DEBUG set",
-    ("rjui_tools/lib/cli/commands/build_command.rb", "// which React would warn about on every render."):
-        "not a call: text inside a TypeScript comment the build writes",
 }
 
 

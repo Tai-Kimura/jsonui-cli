@@ -655,8 +655,8 @@ RSpec.describe RjuiTools::React::Converters::SelectBoxConverter do
         }
         declare const data: { day: string; at: string;
                               onDayChange?: (v: string) => void; onAtChange?: (v: string) => void };
-        declare function toIsoDateValue(v: string, format: string, kind: string): string;
-        declare function formatDateValue(v: string, format: string, kind: string): string;
+        declare function toIsoDateValue(v: string | null | undefined, kind: string, format?: string | null): string;
+        declare function formatDateValue(v: string | null | undefined, kind: string): string;
       TS
 
       def as_component(code)
@@ -680,24 +680,46 @@ RSpec.describe RjuiTools::React::Converters::SelectBoxConverter do
         expect(as_component(broken)).not_to compile_as_typescript.with_ambient(DATE_INPUT_TS)
       end
 
-      # The input only ever speaks ISO, so a declared format is converted on
-      # both edges rather than handing the ViewModel a shape it did not ask for.
-      it 'round-trips the value through dateStringFormat' do
+      # The value is the mode's fixed pattern, apart from dateStringFormat; the
+      # input speaks ISO, so every value goes in through toIsoDateValue (the
+      # fixed pattern, then dateStringFormat) and comes out through
+      # formatDateValue, which is given no format at all (ticket
+      # 2026-12-13-sjui-selectbox-time-value-is-display-text). The helper
+      # itself is checked against the shared vectors in
+      # spec/react/select_box_date_value_spec.rb.
+      it 'reports the fixed value whatever dateStringFormat says, and reads it as the second pattern' do
         result = picker('dateStringFormat' => 'yyyy/MM/dd', 'selectedDate' => '@{day}')
-        expect(result).to include("value={toIsoDateValue(data.day, 'yyyy/MM/dd', 'date')}")
-        expect(result).to include("data.onDayChange?.(formatDateValue(e.target.value, 'yyyy/MM/dd', 'date'))")
+        expect(result).to include("value={toIsoDateValue(data.day, 'date', 'yyyy/MM/dd')}")
+        expect(result).to include("data.onDayChange?.(formatDateValue(e.target.value, 'date'))")
+        expect(result).not_to include("formatDateValue(e.target.value, 'yyyy/MM/dd'")
       end
 
-      it 'passes the input type to the formatter' do
-        result = picker('datePickerMode' => 'time', 'dateStringFormat' => 'HH:mm',
-                        'selectedDate' => '@{at}')
-        expect(result).to include("'HH:mm', 'time')")
+      it 'passes the input type to both helpers' do
+        result = picker('datePickerMode' => 'time', 'dateStringFormat' => 'h:mm a', 'selectedDate' => '@{at}')
+        expect(result).to include("value={toIsoDateValue(data.at, 'time', 'h:mm a')}")
+        expect(result).to include("formatDateValue(e.target.value, 'time')")
+        dt = picker('datePickerMode' => 'dateAndTime', 'selectedDate' => '@{at}')
+        expect(dt).to include('type="datetime-local"')
+        expect(dt).to include("value={toIsoDateValue(data.at, 'datetime-local')}")
+        expect(dt).to include("formatDateValue(e.target.value, 'datetime-local')")
       end
 
-      it 'uses the raw value without a declared format' do
+      # dateAndTime's value has a space where the input's ISO has a T, so even
+      # with no format the value is converted rather than passed through.
+      it 'converts without a declared format too' do
         result = picker('selectedDate' => '@{day}')
-        expect(result).to include("value={data.day || ''}")
-        expect(result).to include('data.onDayChange?.(e.target.value)')
+        expect(result).to include("value={toIsoDateValue(data.day, 'date')}")
+        expect(result).to include("data.onDayChange?.(formatDateValue(e.target.value, 'date'))")
+        expect(result).not_to include('(e.target.value)')
+      end
+
+      it 'reads a static value and the bounds as the value is' do
+        result = picker('datePickerMode' => 'dateAndTime', 'dateStringFormat' => 'yyyy/MM/dd H:mm',
+                        'selectedDate' => '2026-12-13 02:00', 'minimumDate' => '@{from}',
+                        'maximumDate' => '2026-12-31 23:59')
+        expect(result).to include("defaultValue={toIsoDateValue('2026-12-13 02:00', 'datetime-local', 'yyyy/MM/dd H:mm')}")
+        expect(result).to include("min={toIsoDateValue(data.from, 'datetime-local', 'yyyy/MM/dd H:mm')}")
+        expect(result).to include("max={toIsoDateValue('2026-12-31 23:59', 'datetime-local', 'yyyy/MM/dd H:mm')}")
       end
 
       # A Date SelectBox's value is its selectedDate alone (the orchestrator's ruling,
@@ -721,7 +743,7 @@ RSpec.describe RjuiTools::React::Converters::SelectBoxConverter do
           expect(picker(other => '2026-01-01')).not_to include('2026-01-01'), other
         end
         both = picker('selectedDate' => '@{day}', 'selectedValue' => '@{other}')
-        expect(both).to include("value={data.day || ''}")
+        expect(both).to include("value={toIsoDateValue(data.day, 'date')}")
         expect(both).not_to include('data.other')
       end
     end

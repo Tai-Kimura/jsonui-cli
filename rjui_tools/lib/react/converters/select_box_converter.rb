@@ -928,25 +928,23 @@ module RjuiTools
           # read after it here and not by sjui; the shared validator names a
           # Date box's selectedValue / selectedItem / selectedIndex.
           date_value = attributes['selectedDate']
-          # dateStringFormat is the shape the ViewModel holds; the input only
-          # ever speaks ISO (yyyy-MM-dd / HH:mm / yyyy-MM-ddTHH:mm), so the value
-          # is converted in both directions rather than silently handing the VM a
-          # string in a format it did not ask for.
-          format = date_string_format
+          # The value is the mode's fixed pattern (date yyyy-MM-dd, time HH:mm,
+          # dateAndTime "yyyy-MM-dd HH:mm"), apart from dateStringFormat; the
+          # input speaks ISO (yyyy-MM-dd / HH:mm / yyyy-MM-ddTHH:mm). Every
+          # value the input takes goes through toIsoDateValue (the fixed
+          # pattern first, then dateStringFormat) and every value it reports
+          # through formatDateValue (emit_date_format_helper). dateStringFormat
+          # used to shape the value as well (ticket
+          # 2026-12-13-sjui-selectbox-time-value-is-display-text).
           value_attr = if date_value && has_binding?(date_value)
                          prop = extract_binding_property(date_value)
-                         if format
-                           @uses_date_format = true
-                           " value={toIsoDateValue(#{prop}, #{JsonUIShared::StringLiterals.ts_single(format)}, '#{input_type}')}"
-                         else
-                           " value={#{prop} || ''}"
-                         end
+                         " value={#{date_to_input(prop, input_type)}}"
                        elsif date_value
                          # A static date is where the input starts, and the
                          # user changes it (ticket static-valued-controls-do-not-
                          # change-on-a-users-tap): `value` with no onChange held
                          # it still.
-                         jsx_attr_text('defaultValue', date_value)
+                         " defaultValue={#{date_to_input(JsonUIShared::StringLiterals.ts_single(date_value.to_s), input_type)}}"
                        else
                          ''
                        end
@@ -954,9 +952,9 @@ module RjuiTools
           # Min/max date. Both are declared binding-capable, and the quoted
           # interpolation handed the <input> the literal characters `@{v}` —
           # not a date, so the browser drops the bound and the field accepts
-          # anything. A binding becomes a JSX expression.
-          min_attr = date_bound_attr('min', attributes['minimumDate'])
-          max_attr = date_bound_attr('max', attributes['maximumDate'])
+          # anything. A binding becomes a JSX expression. Read as the value is.
+          min_attr = date_bound_attr('min', attributes['minimumDate'], input_type)
+          max_attr = date_bound_attr('max', attributes['maximumDate'], input_type)
 
           # minuteInterval / datePickerStyle / click-to-open
           step_attr = build_minute_interval_attr(input_type)
@@ -991,12 +989,8 @@ module RjuiTools
         end
 
         def build_date_on_change(date_value, input_type = 'date')
-          value_expr = if (format = date_string_format)
-                         @uses_date_format = true
-                         "formatDateValue(e.target.value, #{JsonUIShared::StringLiterals.ts_single(format)}, '#{input_type}')"
-                       else
-                         'e.target.value'
-                       end
+          @uses_date_format = true
+          value_expr = "formatDateValue(e.target.value, '#{input_type}')"
 
           # Custom handler takes priority
           handler = attributes['onValueChange']
@@ -1020,13 +1014,24 @@ module RjuiTools
           format.is_a?(String) && !format.empty? ? format : nil
         end
 
-        # `min` / `max` on the date input: a static value stays a quoted
-        # literal, a bound one becomes the expression it stands for.
-        def date_bound_attr(name, value)
+        # `min` / `max` on the date input, in the input's ISO: a static value is
+        # its literal, a bound one the expression it stands for, either read as
+        # the value is.
+        def date_bound_attr(name, value, input_type)
           return '' unless value
 
-          expr = bound_value_expr(value)
-          expr ? " #{name}={#{expr}}" : jsx_attr_text(name, value)
+          expr = bound_value_expr(value) || JsonUIShared::StringLiterals.ts_single(value.to_s)
+          " #{name}={#{date_to_input(expr, input_type)}}"
+        end
+
+        # A value (a JS expression) as the ISO the input takes: the fixed
+        # pattern first, then dateStringFormat when the layout names one.
+        def date_to_input(expr, input_type)
+          @uses_date_format = true
+          args = [expr, "'#{input_type}'"]
+          format = date_string_format
+          args << JsonUIShared::StringLiterals.ts_single(format) if format
+          "toIsoDateValue(#{args.join(', ')})"
         end
 
         # minuteInterval — `step` is in seconds, so the interval is minutes * 60.

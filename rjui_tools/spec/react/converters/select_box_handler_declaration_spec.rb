@@ -81,7 +81,7 @@ RSpec.describe 'a SelectBox calls its onValueChange as its data declares it' do
     expect(call_of(screen, 'loneIndexByItem')).to eq('data.loneIndexByItem?.(e.target.selectedIndex)')
     expect(call_of(screen, 'viewIdIndexByItem')).to eq('data.viewIdIndexByItem?.("selectBox_0_8", e.target.selectedIndex)')
     expect(call_of(screen, 'viewIdItemByIndex')).to eq('data.viewIdItemByIndex?.("selectBox_0_9", e.target.value)')
-    expect(call_of(screen, 'viewIdDate')).to eq('data.viewIdDate?.("when", e.target.value)')
+    expect(call_of(screen, 'viewIdDate')).to eq(%q{data.viewIdDate?.("when", formatDateValue(e.target.value, 'date'))})
   end
 
   # The viewId is the shared rule's, on the tree the screen was generated
@@ -116,6 +116,8 @@ RSpec.describe 'a SelectBox calls its onValueChange as its data declares it' do
     expect(source).to compile_as_typescript.with_ambient(<<~TS)
       declare function useStringManager(): Record<string, string>;
       declare function screenMarker(screenId: string): Record<string, string>;
+      declare function toIsoDateValue(value: string | null | undefined, inputType: string, displayFormat?: string | null): string;
+      declare function formatDateValue(iso: string | null | undefined, inputType: string): string;
       declare namespace JSX {
         interface IntrinsicElements {
           select: { [attr: string]: unknown; onChange?: (e: { target: HTMLSelectElement }) => void };

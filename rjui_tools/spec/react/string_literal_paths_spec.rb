@@ -118,7 +118,7 @@ module StringLiteralPathsSpec
       emit: ->(t) { convert(C::SelectBoxConverter, 'type' => 'SelectBox', 'items' => [t]) } },
     { path: 'SelectBox defaultValue', at: [:attr, '<select', 'defaultValue'], form: :ts_expr, plain: "\"#{PLAIN}\"",
       emit: ->(t) { convert(C::SelectBoxConverter, 'type' => 'SelectBox', 'items' => ['a'], 'selectedValue' => t) } },
-    { path: 'SelectBox dateStringFormat', at: [:js, 'toIsoDateValue(data.d, '], form: :single, plain: "'#{PLAIN}'",
+    { path: 'SelectBox dateStringFormat', at: [:js, "toIsoDateValue(data.d, 'date', "], form: :single, plain: "'#{PLAIN}'",
       emit: ->(t) { convert(C::SelectBoxConverter, 'type' => 'SelectBox', 'selectItemType' => 'Date', 'selectedDate' => '@{d}', 'dateStringFormat' => t) } },
     { path: 'Radio item value', at: [:attr, '<input', 'value'], form: :ts_expr, plain: "\"#{PLAIN}\"",
       emit: ->(t) { convert(C::RadioConverter, 'type' => 'Radio', 'id' => 'r', 'items' => [t, 'other'], 'onValueChange' => '@{pick}') } },
@@ -335,8 +335,8 @@ RSpec.describe 'Author text in generated TS/TSX, path by path' do
         range: [number, number] | string; style?: React.CSSProperties; className?: string; onClick?: () => void;
       };
       declare function partialText(text: string, partials: PartialSpec[]): React.ReactNode;
-      declare function toIsoDateValue(value: string | null | undefined, pattern: string, inputType: string): string;
-      declare function formatDateValue(iso: string | null | undefined, pattern: string, inputType: string): string;
+      declare function toIsoDateValue(value: string | null | undefined, inputType: string, displayFormat?: string | null): string;
+      declare function formatDateValue(iso: string | null | undefined, inputType: string): string;
       declare namespace JSX {
         interface IntrinsicElements {
           input: { [attr: string]: unknown; onChange?: (e: { target: HTMLInputElement }) => void;

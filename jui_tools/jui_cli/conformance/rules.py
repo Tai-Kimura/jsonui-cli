@@ -2242,11 +2242,12 @@ BASE_ATTRS_BY_ATTRIBUTE: dict[str, dict[str, Any]] = {
     "SelectBox.datePickerStyle": {"selectItemType": "Date"},
     # A list's sheet on Android has no button that takes a word: only a date's confirm does.
     "SelectBox.doneButtonText": {"selectItemType": "Date"},
-    # `dateStringFormat` is the shape the VIEWMODEL holds, so it is only
-    # consulted while converting a BOUND value in and out of the input's ISO
-    # spelling (rjui select_box_converter.rb:391 `if format` — inside the
-    # `has_binding?(date_value)` arm). A date picker with no bound date has no
-    # value to reformat, so the declared format was never read.
+    # `dateStringFormat` shapes the label only; the value keeps the mode's
+    # fixed pattern (attribute_definitions SelectBox.selectedDate). The label
+    # shows a date only once there is one, and web — whose native input draws
+    # its own label — reads the format only as the second pattern for a
+    # selected date (rjui select_box_converter.rb date_to_input). With no
+    # selected date the declared format was never read.
     "SelectBox.dateStringFormat": {
         "selectItemType": "Date",
         "selectedDate": "@{pickedDate}",

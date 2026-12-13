@@ -158,17 +158,23 @@ module SjuiTools
 
               # selectedDate for DatePicker initial date.
               # SelectBoxView.selectedDate is `Date?` so we forward the optional
-              # produced by `String.toDate(format:)` directly. Falling back to
-              # `Date()` would force "today" whenever the binding is empty,
-              # which prevents callers from representing "未指定" / "no date set".
+              # the parse produces directly. Falling back to `Date()` would force
+              # "today" whenever the binding is empty, which prevents callers
+              # from representing "未指定" / "no date set".
+              # The value is the mode's fixed pattern (date "yyyy-MM-dd", time
+              # "HH:mm", dateAndTime "yyyy-MM-dd HH:mm", POSIX, 24-hour), apart
+              # from dateStringFormat, which shapes the label only; it is read
+              # second, for values written in the label's pattern
+              # (SelectBoxDateValue; shared/core/select_box_date_value_vectors.json).
+              # It used to be read with dateStringFormat, or yyyy-MM-dd when
+              # there was none, so a time field without one lost its time.
               if @component['selectedDate']
-                date_format = @component['dateFormat'] || @component['dateStringFormat'] || 'yyyy-MM-dd'
-                if is_binding?(@component['selectedDate'])
-                  prop = extract_binding_property(@component['selectedDate'])
-                  add_line "selectedDate: data.#{prop}.toDate(format: \"#{date_format}\"),"
-                else
-                  add_line "selectedDate: #{swift_string_literal(@component['selectedDate'])}.toDate(format: \"#{date_format}\"),"
-                end
+                text = if is_binding?(@component['selectedDate'])
+                         "data.#{extract_binding_property(@component['selectedDate'])}"
+                       else
+                         swift_string_literal(@component['selectedDate'])
+                       end
+                add_line "selectedDate: #{date_value_parse(text)},"
               end
 
               # onValueChange for Date picker - write back to binding + call handler
@@ -471,12 +477,32 @@ module SjuiTools
           end
         end
 
-        # One date bound, parsed with the format the picker uses. A binding
+        # One date bound, read as selectedDate is (date_value_parse). A binding
         # supplies the string at run time; the parse and the fallback are
         # identical either way.
         def date_operand(value)
           text = bound_string(value) || swift_string_literal(value)
-          "#{text}.toDate(format: \"yyyy-MM-dd\") ?? Date()"
+          "#{date_value_parse(text)} ?? Date()"
+        end
+
+        # The picker's mode as SelectBoxView.DatePickerMode; the same arms as
+        # the datePickerMode argument (no mode, or countDown, is .date).
+        def date_value_mode
+          case @component['datePickerMode']
+          when 'time' then '.time'
+          when 'datetime', 'dateAndTime' then '.dateTime'
+          else '.date'
+          end
+        end
+
+        # A date string read the way the value is written: the mode's fixed
+        # pattern first, then the label's pattern (dateFormat folds into
+        # dateStringFormat), left out when the layout names none.
+        def date_value_parse(text)
+          label = @component['dateFormat'] || @component['dateStringFormat']
+          args = ["from: #{text}", "mode: #{date_value_mode}"]
+          args << "displayFormat: #{swift_string_literal(label)}" if label
+          "SelectBoxDateValue.date(#{args.join(', ')})"
         end
       end
     end

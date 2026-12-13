@@ -702,8 +702,8 @@ RSpec.describe 'bound-value emission (swiftui codegen)' do
                      'type' => 'SelectBox', 'selectItemType' => 'Date',
                      'minimumDate' => '@{from}', 'maximumDate' => '2030-01-01')
       expect_no_leak(code)
-      expect(code).to include('minimumDate: (data.from ?? "").toDate(format: "yyyy-MM-dd") ?? Date(),')
-      expect(code).to include('maximumDate: "2030-01-01".toDate(format: "yyyy-MM-dd") ?? Date()')
+      expect(code).to include('minimumDate: SelectBoxDateValue.date(from: (data.from ?? ""), mode: .date) ?? Date(),')
+      expect(code).to include('maximumDate: SelectBoxDateValue.date(from: "2030-01-01", mode: .date) ?? Date()')
     end
 
     it 'a bound enum table carries the alias spellings the normalizer never sees' do

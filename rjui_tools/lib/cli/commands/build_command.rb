@@ -102,7 +102,7 @@ module RjuiTools
           # Emit the autoShrink helper (autoShrink / minimumScaleFactor)
           emit_auto_shrink_helper
 
-          # Emit the date-format helper (SelectBox dateStringFormat)
+          # Emit the date value helper (SelectBox selectItemType Date)
           emit_date_format_helper
 
           # Design U8: do the ids inside an include with an id carry the
@@ -2233,13 +2233,22 @@ module RjuiTools
           Core::Logger.info("Generated: #{path}")
         end
 
-        # dateStringFormat — the shape the ViewModel holds its date string in.
+        # The value of a date SelectBox, and the ISO a native input speaks.
         #
-        # A native date/time input only ever speaks ISO: `yyyy-MM-dd`, `HH:mm`,
-        # or `yyyy-MM-ddTHH:mm`. iOS formats `selectedDate` with the declared
-        # pattern, so without a conversion the web would silently hand the
-        # ViewModel a string in a format it did not ask for — and reject the one
-        # it stored. Hence a round trip on both edges of the input.
+        # The value — what the ViewModel holds, receives from onValueChange and
+        # has written back — is fixed by datePickerMode on every platform:
+        # date "yyyy-MM-dd", time "HH:mm", dateAndTime "yyyy-MM-dd HH:mm" (one
+        # space, no "T"), digits only, so no locale or 12-hour clock reaches it
+        # (shared/core/select_box_date_value_vectors.json). dateStringFormat
+        # shapes a label only, and a native input draws its own; here it is only
+        # the second pattern tried when reading a value, for one a ViewModel
+        # still holds in the label's pattern. It used to shape the value too, so
+        # the web and iOS handed the ViewModel the label's text (ticket
+        # 2026-12-13-sjui-selectbox-time-value-is-display-text).
+        #
+        # A native input reports and takes yyyy-MM-dd, HH:mm or
+        # yyyy-MM-ddTHH:mm; formatDateValue turns that into the value and
+        # toIsoDateValue the value back into it.
         def emit_date_format_helper
           generated_dir = @config['generated_directory'] || 'src/generated'
           FileUtils.mkdir_p(generated_dir)
@@ -2248,108 +2257,138 @@ module RjuiTools
           path = File.join(generated_dir, "dateFormat.#{extension}")
 
           str = is_ts ? ': string' : ''
+          num = is_ts ? ': number' : ''
           str_or_null = is_ts ? ': string | null | undefined' : ''
-          ret_str = is_ts ? ': string' : ''
-          parts_type = is_ts ? ': Record<string, string>' : ''
-          scan_ret = is_ts ? ': { order: string[]; regex: RegExp }' : ''
+          opt_str = is_ts ? '?: string | null' : ''
+          parts_type = is_ts ? 'type Parts = { [field: string]: number };' : ''
+          parts = is_ts ? ': Parts' : ''
+          parts_or_null = is_ts ? ': Parts | null' : ''
+          table = is_ts ? ': { [inputType: string]: string }' : ''
 
           marker_header = Core::GeneratedMarker.comment_header(
-            source: "dateFormat (SelectBox dateStringFormat helper)",
+            source: "dateFormat (SelectBox date value helper)",
             generator: "rjui build"
           )
           marker_footer = Core::GeneratedMarker.comment_footer
 
           content = <<~JS
             #{marker_header}
-            // Converts between a declared `dateStringFormat` and the ISO value a
-            // native date/time input requires. Supported tokens: yyyy MM dd HH mm
-            // ss — the DateFormatter patterns JsonUI layouts actually use.
+            // The value of a date SelectBox is fixed by its mode on every platform,
+            // apart from dateStringFormat (which shapes a label only): date
+            // "yyyy-MM-dd", time "HH:mm", dateAndTime "yyyy-MM-dd HH:mm". A native
+            // input speaks ISO (yyyy-MM-dd / HH:mm / yyyy-MM-ddTHH:mm); these two
+            // functions convert between the two. Reading tries the fixed pattern,
+            // then dateStringFormat, then the input's own ISO.
+            #{parts_type}
 
-            const TOKENS = ['yyyy', 'MM', 'dd', 'HH', 'mm', 'ss'];
+            // The value's pattern, and the input's, by input type.
+            const VALUE#{table} = { date: 'yyyy-MM-dd', time: 'HH:mm', 'datetime-local': 'yyyy-MM-dd HH:mm' };
+            const INPUT#{table} = { date: 'yyyy-MM-dd', time: 'HH:mm', 'datetime-local': "yyyy-MM-dd'T'HH:mm" };
 
-            function scanPattern(pattern#{str})#{scan_ret} {
-              const order#{is_ts ? ': string[]' : ''} = [];
-              let source = '';
+            // Pattern letters read (Unicode date patterns, as DateFormatter and
+            // SimpleDateFormat spell them); longest first. 'quoted' text is literal.
+            const TOKENS = ['yyyy', 'MM', 'dd', 'HH', 'hh', 'mm', 'ss', 'M', 'd', 'H', 'h', 'a'];
+
+            function isDigit(c#{str}) {
+              return c >= '0' && c <= '9';
+            }
+
+            // The fields `text` holds when read with `pattern`, or null when it
+            // does not match the whole text or names an impossible date or time.
+            function readParts(text#{str}, pattern#{str})#{parts_or_null} {
+              const got#{parts} = {};
+              let pm = -1;
               let i = 0;
-              while (i < pattern.length) {
-                const token = TOKENS.find((t) => pattern.startsWith(t, i));
-                if (token) {
-                  order.push(token);
-                  source += token === 'yyyy' ? '(\\\\d{4})' : '(\\\\d{1,2})';
-                  i += token.length;
-                } else {
-                  source += pattern[i].replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\$&');
-                  i += 1;
+              let p = 0;
+              while (p < pattern.length) {
+                if (pattern[p] === "'") {
+                  const close = pattern.indexOf("'", p + 1);
+                  const literal = close < 0 ? pattern.slice(p + 1) : pattern.slice(p + 1, close);
+                  if (!text.startsWith(literal, i)) return null;
+                  i += literal.length;
+                  p = close < 0 ? pattern.length : close + 1;
+                  continue;
                 }
+                const token = TOKENS.find((t) => pattern.startsWith(t, p));
+                if (token === 'a') {
+                  const mark = text.slice(i, i + 2).toUpperCase();
+                  if (mark !== 'AM' && mark !== 'PM') return null;
+                  pm = mark === 'PM' ? 1 : 0;
+                  i += 2;
+                  p += 1;
+                  continue;
+                }
+                if (token) {
+                  const width = token === 'yyyy' ? 4 : 2;
+                  let j = i;
+                  while (j < text.length && j - i < width && isDigit(text[j])) j += 1;
+                  if (j === i || (token === 'yyyy' && j - i !== 4)) return null;
+                  got[token[0]] = Number(text.slice(i, j));
+                  i = j;
+                  p += token.length;
+                  continue;
+                }
+                if (text[i] !== pattern[p]) return null;
+                i += 1;
+                p += 1;
               }
-              return { order, regex: new RegExp('^' + source + '$') };
+              if (i !== text.length) return null;
+              if (got.h !== undefined) {
+                if (got.h < 1 || got.h > 12 || pm < 0) return null;
+                got.H = (got.h % 12) + pm * 12;
+              }
+              if (got.M !== undefined && (got.M < 1 || got.M > 12)) return null;
+              if (got.d !== undefined) {
+                const last = got.y !== undefined && got.M !== undefined
+                  ? new Date(Date.UTC(got.y, got.M, 0)).getUTCDate() : 31;
+                if (got.d < 1 || got.d > last) return null;
+              }
+              if (got.H !== undefined && got.H > 23) return null;
+              if (got.m !== undefined && got.m > 59) return null;
+              if (got.s !== undefined && got.s > 59) return null;
+              return got;
             }
 
-            function pad(value#{str}, width#{is_ts ? ': number' : ''}) {
-              return value.length >= width ? value : '0'.repeat(width - value.length) + value;
+            function two(n#{num})#{str} {
+              return n < 10 ? '0' + n : String(n);
             }
 
-            // The three ISO shapes an <input type="date|time|datetime-local">
-            // reports, in one pass.
-            function isoParts(iso#{str})#{is_ts ? ': Record<string, string> | null' : ''} {
-              const [datePart, timePart] = iso.split('T');
-              const parts#{parts_type} = {};
-              const date = (datePart ?? '').split('-');
-              const time = (timePart ?? (iso.includes(':') && !iso.includes('-') ? iso : '')).split(':');
-              if (date.length === 3) {
-                parts.yyyy = date[0];
-                parts.MM = date[1];
-                parts.dd = date[2];
-              }
-              if (time.length >= 2) {
-                parts.HH = time[0];
-                parts.mm = time[1];
-                parts.ss = time[2] ?? '00';
-              }
-              return Object.keys(parts).length > 0 ? parts : null;
+            // The date and the time of `parts`, joined as `inputType` wants them
+            // ('T' for the input, ' ' for the value); '' for a field it lacks.
+            function joined(parts#{parts}, inputType#{str}, glue#{str})#{str} {
+              const date = parts.y !== undefined && parts.M !== undefined && parts.d !== undefined
+                ? String(parts.y) + '-' + two(parts.M) + '-' + two(parts.d) : '';
+              const time = parts.H !== undefined && parts.m !== undefined ? two(parts.H) + ':' + two(parts.m) : '';
+              if (inputType === 'time') return time;
+              if (inputType === 'datetime-local') return date && time ? date + glue + time : '';
+              return date;
             }
 
-            /** ISO (what the input reports) -> the declared format. */
+            /** What the input reports (ISO) -> the value, in the mode's fixed pattern. */
             export function formatDateValue(
               iso#{str_or_null},
-              pattern#{str},
-              _inputType#{str}
-            )#{ret_str} {
+              inputType#{str}
+            )#{str} {
               if (!iso) return '';
-              const parts = isoParts(iso);
-              if (!parts) return iso;
-              return pattern.replace(/yyyy|MM|dd|HH|mm|ss/g, (token) => parts[token] ?? '');
+              const input = INPUT[inputType] ?? INPUT.date;
+              // A time input whose step is under a minute reports seconds too.
+              const parts = readParts(iso, input) ?? readParts(iso, input + ':ss');
+              return parts ? joined(parts, inputType, ' ') : '';
             }
 
-            /** The declared format (what the ViewModel holds) -> ISO. */
+            /** The value (or, in transition, dateStringFormat's text) -> the input's ISO. */
             export function toIsoDateValue(
               value#{str_or_null},
-              pattern#{str},
-              inputType#{str}
-            )#{ret_str} {
+              inputType#{str},
+              displayFormat#{opt_str}
+            )#{str} {
               if (!value) return '';
-              const { order, regex } = scanPattern(pattern);
-              const match = regex.exec(value);
-              if (!match) {
-                // A ViewModel still holding ISO keeps working; anything else is
-                // dropped rather than fed to the input as an invalid value,
-                // which React would warn about on every render.
-                return isoParts(value) ? value : '';
-              }
-              const parts#{parts_type} = {};
-              order.forEach((token, index) => {
-                parts[token] = match[index + 1];
-              });
-              const date = parts.yyyy && parts.MM && parts.dd
-                ? pad(parts.yyyy, 4) + '-' + pad(parts.MM, 2) + '-' + pad(parts.dd, 2)
-                : '';
-              const time = parts.HH && parts.mm
-                ? pad(parts.HH, 2) + ':' + pad(parts.mm, 2) +
-                  (order.includes('ss') && parts.ss ? ':' + pad(parts.ss, 2) : '')
-                : '';
-              if (inputType === 'time') return time;
-              if (inputType === 'datetime-local') return date && time ? date + 'T' + time : '';
-              return date;
+              const parts = readParts(value, VALUE[inputType] ?? VALUE.date)
+                ?? (displayFormat ? readParts(value, displayFormat) : null)
+                ?? readParts(value, INPUT[inputType] ?? INPUT.date);
+              // Anything else is dropped rather than fed to the input as an
+              // invalid value, which React would complain about on every render.
+              return parts ? joined(parts, inputType, 'T') : '';
             }
 
             #{marker_footer}
