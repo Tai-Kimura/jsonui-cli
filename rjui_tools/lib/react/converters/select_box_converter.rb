@@ -953,8 +953,16 @@ module RjuiTools
           # interpolation handed the <input> the literal characters `@{v}` —
           # not a date, so the browser drops the bound and the field accepts
           # anything. A binding becomes a JSX expression. Read as the value is.
-          min_attr = date_bound_attr('min', attributes['minimumDate'], input_type)
-          max_attr = date_bound_attr('max', attributes['maximumDate'], input_type)
+          # A time field's bounds are that time on the day being picked, and a
+          # min later than its max applies none (timeBoundValue leaves both
+          # attributes out: the browser would take it as a range over midnight).
+          if time_bounded?(input_type)
+            min_attr = time_bound_attr('min')
+            max_attr = time_bound_attr('max')
+          else
+            min_attr = date_bound_attr('min', attributes['minimumDate'], input_type)
+            max_attr = date_bound_attr('max', attributes['maximumDate'], input_type)
+          end
 
           # minuteInterval / datePickerStyle / click-to-open
           step_attr = build_minute_interval_attr(input_type)
@@ -991,6 +999,9 @@ module RjuiTools
         def build_date_on_change(date_value, input_type = 'date')
           @uses_date_format = true
           value_expr = "formatDateValue(e.target.value, '#{input_type}')"
+          # The browser only marks a typed time outside min / max :invalid; the
+          # value reported is moved to the nearer end, as on iOS and Android.
+          value_expr = "clampTimeValue(#{value_expr}, #{time_bound_args})" if time_bounded?(input_type)
 
           # Custom handler takes priority
           handler = attributes['onValueChange']
@@ -1022,6 +1033,30 @@ module RjuiTools
 
           expr = bound_value_expr(value) || JsonUIShared::StringLiterals.ts_single(value.to_s)
           " #{name}={#{date_to_input(expr, input_type)}}"
+        end
+
+        # A time input with a minimumDate or maximumDate.
+        def time_bounded?(input_type)
+          input_type == 'time' && (attributes['minimumDate'] || attributes['maximumDate'])
+        end
+
+        # The bounds as JS expressions (undefined for a side not given), then
+        # dateStringFormat when the layout names one.
+        def time_bound_args
+          args = %w[minimumDate maximumDate].map do |key|
+            value = attributes[key]
+            next 'undefined' unless value
+
+            bound_value_expr(value) || JsonUIShared::StringLiterals.ts_single(value.to_s)
+          end
+          format = date_string_format
+          args << JsonUIShared::StringLiterals.ts_single(format) if format
+          args.join(', ')
+        end
+
+        def time_bound_attr(name)
+          @uses_date_format = true
+          " #{name}={timeBoundValue('#{name}', #{time_bound_args})}"
         end
 
         # A value (a JS expression) as the ISO the input takes: the fixed

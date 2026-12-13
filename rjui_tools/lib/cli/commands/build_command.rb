@@ -2264,6 +2264,10 @@ module RjuiTools
           parts = is_ts ? ': Parts' : ''
           parts_or_null = is_ts ? ': Parts | null' : ''
           table = is_ts ? ': { [inputType: string]: string }' : ''
+          num_or_null = is_ts ? ': number | null' : ''
+          range_type = is_ts ? ': [number | null, number | null]' : ''
+          side_type = is_ts ? ": 'min' | 'max'" : ''
+          str_or_undef = is_ts ? ': string | undefined' : ''
 
           marker_header = Core::GeneratedMarker.comment_header(
             source: "dateFormat (SelectBox date value helper)",
@@ -2389,6 +2393,63 @@ module RjuiTools
               // Anything else is dropped rather than fed to the input as an
               // invalid value, which React would complain about on every render.
               return parts ? joined(parts, inputType, 'T') : '';
+            }
+
+            // A time field's minimumDate / maximumDate in effect, as minutes of
+            // the day: a side not given, or that does not read, is null; a
+            // minimum later than its maximum (a range over midnight) applies none.
+            function timeRange(
+              min#{str_or_null},
+              max#{str_or_null},
+              displayFormat#{opt_str}
+            )#{range_type} {
+              const minutes = (text#{str_or_null})#{num_or_null} => {
+                const iso = toIsoDateValue(text, 'time', displayFormat);
+                return iso ? Number(iso.slice(0, 2)) * 60 + Number(iso.slice(3, 5)) : null;
+              };
+              const low = minutes(min);
+              const high = minutes(max);
+              return low !== null && high !== null && low > high ? [null, null] : [low, high];
+            }
+
+            function hhmm(minutes#{num})#{str} {
+              return two(Math.floor(minutes / 60)) + ':' + two(minutes % 60);
+            }
+
+            /**
+             * A time input's min or max attribute: the bound as HH:mm, or
+             * undefined (no attribute) when that side is not in effect — an
+             * <input type="time"> takes a min later than its max as a range
+             * over midnight, which no other platform applies.
+             */
+            export function timeBoundValue(
+              side#{side_type},
+              min#{str_or_null},
+              max#{str_or_null},
+              displayFormat#{opt_str}
+            )#{str_or_undef} {
+              const [low, high] = timeRange(min, max, displayFormat);
+              const bound = side === 'min' ? low : high;
+              return bound === null ? undefined : hhmm(bound);
+            }
+
+            /**
+             * A time value inside the field's bounds: one outside becomes the
+             * nearer end, as on iOS and Android. The browser's min / max only
+             * mark a typed time :invalid; the change still arrives here.
+             */
+            export function clampTimeValue(
+              value#{str},
+              min#{str_or_null},
+              max#{str_or_null},
+              displayFormat#{opt_str}
+            )#{str} {
+              if (!value) return value;
+              const [low, high] = timeRange(min, max, displayFormat);
+              let picked = Number(value.slice(0, 2)) * 60 + Number(value.slice(3, 5));
+              if (low !== null && picked < low) picked = low;
+              if (high !== null && picked > high) picked = high;
+              return hhmm(picked);
             }
 
             #{marker_footer}

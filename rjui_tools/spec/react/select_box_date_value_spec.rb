@@ -54,17 +54,24 @@ RSpec.describe 'rjui: the date SelectBox value (shared vectors)' do
       calls = {
         'format' => vectors['format'].map { |row| [iso_of(row['mode'], row['parts']), INPUT_TYPE.fetch(row['mode'])] },
         'parse' => vectors['parse'].map { |row| [row['text'], INPUT_TYPE.fetch(row['mode']), row['dateStringFormat']] },
-        'bounds' => vectors['bounds'].map { |row| [row['text'], INPUT_TYPE.fetch(row['mode']), row['dateStringFormat']] }
+        'bounds' => vectors['bounds'].map { |row| [row['text'], INPUT_TYPE.fetch(row['mode']), row['dateStringFormat']] },
+        'timeBounds' => vectors['timeBounds'].map { |row| [row['pick'], row['minimumDate'], row['maximumDate']] }
       }
       File.write(File.join(dir, 'calls.json'), JSON.generate(calls))
       File.write(File.join(dir, 'run.mjs'), <<~JS)
-        import { formatDateValue, toIsoDateValue } from './dateFormat.mjs';
+        import { clampTimeValue, formatDateValue, timeBoundValue, toIsoDateValue } from './dateFormat.mjs';
         import { readFileSync } from 'node:fs';
         const calls = JSON.parse(readFileSync(new URL('./calls.json', import.meta.url), 'utf8'));
         console.log(JSON.stringify({
           format: calls.format.map(([iso, type]) => formatDateValue(iso, type)),
           parse: calls.parse.map(([text, type, fmt]) => toIsoDateValue(text, type, fmt)),
           bounds: calls.bounds.map(([text, type, fmt]) => toIsoDateValue(text, type, fmt)),
+          // What the input reports for the pick, then where the value lands.
+          timeBounds: calls.timeBounds.map(([pick, min, max]) => ({
+            value: clampTimeValue(formatDateValue(pick, 'time'), min, max),
+            min: timeBoundValue('min', min, max) ?? null,
+            max: timeBoundValue('max', min, max) ?? null,
+          })),
         }));
       JS
       out, status = Open3.capture2e(env, 'node', File.join(dir, 'run.mjs'))
@@ -115,10 +122,63 @@ RSpec.describe 'rjui: the date SelectBox value (shared vectors)' do
       jsx = RjuiTools::React::Converters::SelectBoxConverter.new(
         { 'type' => 'SelectBox', 'id' => 'when', 'selectItemType' => 'Date' }.merge(extra), {}
       ).convert
-      tail = ["'#{INPUT_TYPE.fetch(row['mode'])}'", row['dateStringFormat'] && "'#{row['dateStringFormat']}'"].compact.join(', ')
-      expect(jsx).to include("min={toIsoDateValue('#{row['text']}', #{tail})}"), row.inspect
-      expect(jsx).to include("max={toIsoDateValue(data.until, #{tail})}"), row.inspect
+      format = row['dateStringFormat'] && "'#{row['dateStringFormat']}'"
+      if row['mode'] == 'time'
+        # a time field's bounds go through timeBoundValue (timeBounds below),
+        # read the same way: toIsoDateValue with dateStringFormat second.
+        args = ["'#{row['text']}'", 'data.until', format].compact.join(', ')
+        expect(jsx).to include("min={timeBoundValue('min', #{args})}"), row.inspect
+        expect(jsx).to include("max={timeBoundValue('max', #{args})}"), row.inspect
+      else
+        tail = ["'#{INPUT_TYPE.fetch(row['mode'])}'", format].compact.join(', ')
+        expect(jsx).to include("min={toIsoDateValue('#{row['text']}', #{tail})}"), row.inspect
+        expect(jsx).to include("max={toIsoDateValue(data.until, #{tail})}"), row.inspect
+      end
     end
+  end
+
+  # timeBounds: a time field's bounds in effect. The value onValueChange
+  # receives lands on the nearer end (the browser's min / max only mark a
+  # typed time :invalid); the min / max attributes are the bounds as written,
+  # and none for a range over midnight, which <input type="time"> would
+  # otherwise apply as one.
+  it 'lands every timeBounds pick where the row says, and sets min / max only when a range applies' do
+    got = run_helper({})['timeBounds']
+    vectors['timeBounds'].each_with_index do |row, i|
+      low = row['minimumDate']
+      high = row['maximumDate']
+      over_midnight = low && high && low > high
+      expect(got[i]['value']).to eq(row['value']), "timeBounds row #{i}: #{row.inspect}"
+      expect(got[i]['min']).to eq(over_midnight ? nil : low), "timeBounds row #{i} min: #{row.inspect}"
+      expect(got[i]['max']).to eq(over_midnight ? nil : high), "timeBounds row #{i} max: #{row.inspect}"
+    end
+  end
+
+  it 'emits a bounded time input through timeBoundValue and clampTimeValue, with each row\'s bounds' do
+    vectors['timeBounds'].each do |row|
+      extra = { 'datePickerMode' => 'time', 'selectedDate' => '@{at}' }
+      extra['minimumDate'] = row['minimumDate'] if row['minimumDate']
+      extra['maximumDate'] = row['maximumDate'] if row['maximumDate']
+      jsx = RjuiTools::React::Converters::SelectBoxConverter.new(
+        { 'type' => 'SelectBox', 'id' => 'when', 'selectItemType' => 'Date' }.merge(extra), {}
+      ).convert
+      args = [row['minimumDate'], row['maximumDate']].map { |v| v ? "'#{v}'" : 'undefined' }.join(', ')
+      expect(jsx).to include("min={timeBoundValue('min', #{args})}"), row.inspect
+      expect(jsx).to include("max={timeBoundValue('max', #{args})}"), row.inspect
+      expect(jsx).to include("data.onAtChange?.(clampTimeValue(formatDateValue(e.target.value, 'time'), #{args}))"), row.inspect
+    end
+    # date and dateAndTime keep their bounds as they were; a time field with
+    # none is not clamped.
+    date = RjuiTools::React::Converters::SelectBoxConverter.new(
+      { 'type' => 'SelectBox', 'id' => 'when', 'selectItemType' => 'Date', 'minimumDate' => '2026-01-31' }, {}
+    ).convert
+    expect(date).to include("min={toIsoDateValue('2026-01-31', 'date')}")
+    expect(date).not_to include('timeBoundValue')
+    free = RjuiTools::React::Converters::SelectBoxConverter.new(
+      { 'type' => 'SelectBox', 'id' => 'when', 'selectItemType' => 'Date', 'datePickerMode' => 'time', 'selectedDate' => '@{at}' }, {}
+    ).convert
+    expect(free).not_to include('clampTimeValue')
+    expect(free).not_to include(' min=')
   end
 
   # The value is digits in fixed places, so no locale, time zone or 12-hour
@@ -159,6 +219,35 @@ RSpec.describe 'rjui: the date SelectBox value (shared vectors)' do
       expect(status).to be_success, out
       expect(JSON.parse(out)).to eq(['2026-12-13T02:00', '', '', '14:00', '00:05', '2026-12-13', '2026-12-13',
                                      '14:05', '', '', ''])
+    end
+  end
+
+  # The bounded time input itself, as the converter emits it, under tsc
+  # --strict against the helper's declared signatures: an over-midnight row,
+  # a one-sided one and a bound one with a dateStringFormat.
+  it 'the emitted time input type-checks against the helpers' do
+    ambient = <<~TS
+      declare namespace JSX {
+        interface IntrinsicElements {
+          input: { [attr: string]: unknown; onChange?: (e: { target: HTMLInputElement }) => void;
+                   onClick?: (e: { currentTarget: HTMLInputElement }) => void;
+                   onFocus?: (e: { currentTarget: HTMLInputElement }) => void };
+        }
+      }
+      declare const data: { at: string; until: string; onAtChange?: (v: string) => void };
+      declare function toIsoDateValue(value: string | null | undefined, inputType: string, displayFormat?: string | null): string;
+      declare function formatDateValue(iso: string | null | undefined, inputType: string): string;
+      declare function timeBoundValue(side: 'min' | 'max', min: string | null | undefined, max: string | null | undefined, displayFormat?: string | null): string | undefined;
+      declare function clampTimeValue(value: string, min: string | null | undefined, max: string | null | undefined, displayFormat?: string | null): string;
+    TS
+    [{ 'minimumDate' => '23:00', 'maximumDate' => '01:00' },
+     { 'maximumDate' => '@{until}' },
+     { 'minimumDate' => '22:00', 'maximumDate' => '@{until}', 'dateStringFormat' => 'H:mm' }].each do |bounds|
+      jsx = RjuiTools::React::Converters::SelectBoxConverter.new(
+        { 'type' => 'SelectBox', 'id' => 'when', 'selectItemType' => 'Date', 'datePickerMode' => 'time',
+          'selectedDate' => '@{at}' }.merge(bounds), {}
+      ).convert
+      expect("export const Emitted = (): JSX.Element => (\n#{jsx}\n);\n").to compile_as_typescript.with_ambient(ambient)
     end
   end
 

@@ -437,6 +437,8 @@ module RjuiTools
         date_format_names = []
         date_format_names << 'formatDateValue' if jsx_content.include?('formatDateValue(')
         date_format_names << 'toIsoDateValue' if jsx_content.include?('toIsoDateValue(')
+        date_format_names << 'timeBoundValue' if jsx_content.include?('timeBoundValue(')
+        date_format_names << 'clampTimeValue' if jsx_content.include?('clampTimeValue(')
         date_format_import = date_format_names.empty? ? '' :
           "\nimport { #{date_format_names.sort.join(', ')} } from '@/generated/dateFormat';"
 
