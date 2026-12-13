@@ -6,6 +6,7 @@ require 'open3'
 require 'tmpdir'
 require_relative '../support/typescript_compiler'
 require 'cli/commands/build_command'
+require 'react/converters/select_box_converter'
 
 # The value of a date SelectBox (selectItemType Date) is fixed by
 # datePickerMode on every platform — date "yyyy-MM-dd", time "HH:mm",
@@ -52,7 +53,8 @@ RSpec.describe 'rjui: the date SelectBox value (shared vectors)' do
       File.write(File.join(dir, 'dateFormat.mjs'), helper)
       calls = {
         'format' => vectors['format'].map { |row| [iso_of(row['mode'], row['parts']), INPUT_TYPE.fetch(row['mode'])] },
-        'parse' => vectors['parse'].map { |row| [row['text'], INPUT_TYPE.fetch(row['mode']), row['dateStringFormat']] }
+        'parse' => vectors['parse'].map { |row| [row['text'], INPUT_TYPE.fetch(row['mode']), row['dateStringFormat']] },
+        'bounds' => vectors['bounds'].map { |row| [row['text'], INPUT_TYPE.fetch(row['mode']), row['dateStringFormat']] }
       }
       File.write(File.join(dir, 'calls.json'), JSON.generate(calls))
       File.write(File.join(dir, 'run.mjs'), <<~JS)
@@ -62,6 +64,7 @@ RSpec.describe 'rjui: the date SelectBox value (shared vectors)' do
         console.log(JSON.stringify({
           format: calls.format.map(([iso, type]) => formatDateValue(iso, type)),
           parse: calls.parse.map(([text, type, fmt]) => toIsoDateValue(text, type, fmt)),
+          bounds: calls.bounds.map(([text, type, fmt]) => toIsoDateValue(text, type, fmt)),
         }));
       JS
       out, status = Open3.capture2e(env, 'node', File.join(dir, 'run.mjs'))
@@ -74,6 +77,7 @@ RSpec.describe 'rjui: the date SelectBox value (shared vectors)' do
     expect(vectors['patterns']).to eq('date' => 'yyyy-MM-dd', 'time' => 'HH:mm', 'dateAndTime' => 'yyyy-MM-dd HH:mm')
     expect(vectors['format'].map { |r| r['mode'] }.uniq).to match_array(INPUT_TYPE.keys)
     expect(vectors['parse'].map { |r| r['mode'] }.uniq).to match_array(INPUT_TYPE.keys)
+    expect(vectors['bounds'].map { |r| r['mode'] }.uniq).to match_array(INPUT_TYPE.keys)
   end
 
   it 'reports every format row as its value, dateStringFormat or not' do
@@ -90,6 +94,30 @@ RSpec.describe 'rjui: the date SelectBox value (shared vectors)' do
     vectors['parse'].each_with_index do |row, i|
       expected = row['parts'] ? iso_of(row['mode'], row['parts']) : ''
       expect(got[i]).to eq(expected), "parse row #{i}: #{row.inspect}"
+    end
+  end
+
+  # bounds: minimumDate / maximumDate, which the input takes as min / max
+  # through the same toIsoDateValue (select_box_converter.rb date_bound_attr);
+  # a row with no parts reads as '' — no bound.
+  it 'reads every bounds row as min / max: the fixed pattern first, then dateStringFormat' do
+    got = run_helper({})['bounds']
+    vectors['bounds'].each_with_index do |row, i|
+      expected = row['parts'] ? iso_of(row['mode'], row['parts']) : ''
+      expect(got[i]).to eq(expected), "bounds row #{i}: #{row.inspect}"
+    end
+  end
+
+  it 'hands min and max to toIsoDateValue with the mode and dateStringFormat a bounds row names' do
+    vectors['bounds'].each do |row|
+      extra = { 'datePickerMode' => row['mode'], 'minimumDate' => row['text'], 'maximumDate' => '@{until}' }
+      extra['dateStringFormat'] = row['dateStringFormat'] if row['dateStringFormat']
+      jsx = RjuiTools::React::Converters::SelectBoxConverter.new(
+        { 'type' => 'SelectBox', 'id' => 'when', 'selectItemType' => 'Date' }.merge(extra), {}
+      ).convert
+      tail = ["'#{INPUT_TYPE.fetch(row['mode'])}'", row['dateStringFormat'] && "'#{row['dateStringFormat']}'"].compact.join(', ')
+      expect(jsx).to include("min={toIsoDateValue('#{row['text']}', #{tail})}"), row.inspect
+      expect(jsx).to include("max={toIsoDateValue(data.until, #{tail})}"), row.inspect
     end
   end
 

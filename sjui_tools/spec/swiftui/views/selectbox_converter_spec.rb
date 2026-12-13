@@ -313,6 +313,25 @@ RSpec.describe SjuiTools::SwiftUI::Views::SelectBoxConverter do
         expect(code_for('datePickerMode' => 'countDown', 'selectedDate' => '@{d}')).to include('mode: .date)')
       end
 
+      # minimumDate / maximumDate are read as selectedDate is
+      # (SelectBoxDateValue.date, checked in SwiftJsonUI against the bounds
+      # rows): here, that each time and dateAndTime bounds row reaches it with
+      # the row's mode and dateStringFormat, and today stays the fallback.
+      it 'reads each time and dateAndTime bounds row with its mode and dateStringFormat' do
+        swift = { 'time' => '.time', 'dateAndTime' => '.dateTime' }
+        rows = vectors['bounds'].select { |row| swift.key?(row['mode']) }
+        expect(rows.map { |row| row['mode'] }.uniq).to match_array(swift.keys)
+        rows.each do |row|
+          extra = { 'datePickerMode' => row['mode'], 'minimumDate' => row['text'], 'maximumDate' => '@{until}' }
+          extra['dateStringFormat'] = row['dateStringFormat'] if row['dateStringFormat']
+          code = code_for(extra)
+          tail = ["mode: #{swift[row['mode']]}", row['dateStringFormat'] && "displayFormat: \"#{row['dateStringFormat']}\""].compact.join(', ')
+          expect(code).to include("minimumDate: SelectBoxDateValue.date(from: \"#{row['text']}\", #{tail}) ?? Date(),"), row.inspect
+          expect(code).to include("maximumDate: SelectBoxDateValue.date(from: (data.until ?? \"\"), #{tail}) ?? Date()"), row.inspect
+          expect(code).not_to include('toDate(format:'), row.inspect
+        end
+      end
+
       it 'writes the value back unchanged: SelectBoxView hands over the fixed pattern' do
         code = code_for('datePickerMode' => 'time', 'dateStringFormat' => 'H:mm', 'selectedDate' => '@{startTime}')
         expect(code).to include('data.startTime = newValue')
