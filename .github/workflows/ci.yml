@@ -487,7 +487,10 @@ jobs:
       # test_branch_harness_teardown_android.py with the Android leg.
       # test_branch_earlier_row_calls_android.py with the Android leg. test_branch_harness_release_ios.py runs the
       # iOS runtime under XCTest on two simulator runtimes (from 26 and below)
-      # that no job here provisions; run-suites.sh's iOS leg owns it.
+      # that no job here provisions; run-suites.sh's iOS leg owns it. Its control,
+      # which crashes xctest on purpose, runs only with JSONUI_RUN_IOS_CRASH_CONTROL=1
+      # (run-suites.sh's crash-control leg): Xcode marks every other xcodebuild
+      # test on the same Mac with "Critical process xctest crashed" while it runs.
       - name: Run document_tools tests
         working-directory: document_tools
         run: python -m pytest

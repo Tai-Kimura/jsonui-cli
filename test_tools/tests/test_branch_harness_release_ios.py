@@ -38,6 +38,18 @@ reused, and two runs at once drove the same device (ticket test-tools-ios-
 simulator-arms-collide-across-concurrent-runs). Shared devices and
 `xcode-select` are never touched — Xcode is whatever DEVELOPER_DIR, else the
 selected one, resolves.
+
+🔴 THE CONTROL RUNS ONLY WHEN ASKED FOR: JSONUI_RUN_IOS_CRASH_CONTROL=1.
+The control (the probe with the retain taken out, below 26) crashes xctest on
+purpose, nine times over about three minutes, and Xcode puts "Critical process
+xctest crashed in (null)" on whichever xcodebuild test is running on the same
+Mac at that moment, on any simulator: measured 2026-12-15, a UI test of four
+methods run beside it took exactly nine such failures, and none without it
+(ticket jsonui-test-runner-ios-xctest-crashed-mid-method-but-case-passed).
+Without the variable the control's xcodebuild run is not even built and its
+test skips naming the variable; the runs that keep or release a harness
+without crashing run as before. run-suites.sh runs the control in its own
+leg, only when the variable is set in its environment.
 """
 from __future__ import annotations
 
@@ -59,6 +71,12 @@ PROBE = Path(__file__).parent / "fixtures" / "branch-harness-release"
 LATE_PROBE = Path(__file__).parent / "fixtures" / "branch-late-calls"
 #: The one retain call, inside `if #unavailable(iOS 26)` — the control takes it out.
 NO_RETAIN = "      BranchHarnessRetainer.retain(harness)\n"
+#: The control crashes xctest on purpose; it runs only with this set to 1.
+CRASH_CONTROL_ENV = "JSONUI_RUN_IOS_CRASH_CONTROL"
+CRASH_CONTROL_SKIP = (
+    f"{CRASH_CONTROL_ENV}=1 is not set: the control crashes xctest on purpose (below iOS 26), and Xcode "
+    "puts 'Critical process xctest crashed' on every other xcodebuild test running on this Mac at that "
+    f"time; run it alone with {CRASH_CONTROL_ENV}=1 (run-suites.sh's crash-control leg)")
 
 
 def _missing(why: str) -> None:
@@ -144,11 +162,24 @@ def runs(tmp_path_factory, sims) -> dict:
     fixed = bt.SWIFT_RUNTIME
     assert fixed.count(NO_RETAIN) == 1
     out = {}
-    for key, runtime, source in (("from26", from26, fixed), ("below", below, fixed),
-                                 ("below-unretained", below, fixed.replace(NO_RETAIN, "      _ = harness\n"))):
+    for key, runtime, source in (("from26", from26, fixed), ("below", below, fixed)):
         rc, log = _run(tmp_path_factory.mktemp(key) / "pkg", source, sims.device(runtime, _missing))
         out[key] = (runtime["version"], rc, log)
     return out
+
+
+@pytest.fixture(scope="module")
+def control_run(tmp_path_factory, sims) -> tuple:
+    """The control's one run (below 26, the retain taken out) — only when
+    CRASH_CONTROL_ENV is 1, since its crashes land on other tests on this Mac."""
+    if os.environ.get(CRASH_CONTROL_ENV) != "1":
+        pytest.skip(CRASH_CONTROL_SKIP)
+    _from26, below = _runtimes()
+    fixed = bt.SWIFT_RUNTIME
+    assert fixed.count(NO_RETAIN) == 1
+    rc, log = _run(tmp_path_factory.mktemp("below-unretained") / "pkg",
+                   fixed.replace(NO_RETAIN, "      _ = harness\n"), sims.device(below, _missing))
+    return below["version"], rc, log
 
 
 # ------------------------------------------------------------ from iOS 26 --
@@ -198,9 +229,10 @@ def test_below_26_both_directions_are_real_and_named(runs):
         assert words in notices[0], notices[0]
 
 
-def test_control_below_26_a_released_harness_crashes_the_process(runs):
-    """Why below 26 keeps them: the same probe with the retain taken out."""
-    version, rc, log = runs["below-unretained"]
+def test_control_below_26_a_released_harness_crashes_the_process(control_run):
+    """Why below 26 keeps them: the same probe with the retain taken out.
+    Runs only with JSONUI_RUN_IOS_CRASH_CONTROL=1 (see the module's note)."""
+    version, rc, log = control_run
     assert log.count(CRASH) >= 1 and "Restarting after unexpected exit" in log, (version, log[-3000:])
 
 

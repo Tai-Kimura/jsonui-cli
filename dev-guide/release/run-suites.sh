@@ -605,14 +605,42 @@ rm -f "$_x"
 # Xcode is DEVELOPER_DIR's, else the selected one (xcode-select is only read).
 say "== branch runtime, iOS EXECUTED (harness release by iOS version, outliving view models; two simulator runtimes)"
 _x="$(mktemp -t release-ios).xml"
+# The crash control is deselected here and runs in the leg below, only when asked for.
+_ctl="tests/test_branch_harness_release_ios.py::test_control_below_26_a_released_harness_crashes_the_process"
 out=$( cd "$C/test_tools" && JSONUI_REQUIRE_IOS_SIMULATORS=1 python3 -m pytest -q -p no:cacheprovider \
-         tests/test_branch_harness_release_ios.py --junitxml="$_x" 2>&1 )
+         tests/test_branch_harness_release_ios.py --deselect "$_ctl" --junitxml="$_x" 2>&1 )
 rc=$?
 say "   $(xcodebuild -version 2>&1 | head -1) — $(xcrun --sdk iphonesimulator --show-sdk-version 2>&1 | sed 's/^/SDK /')"
 say "   $(python3 "$C/dev-guide/ci/executed-or-skipped.py" "$_x" 2>&1 | tail -1)"
 say "   exit=$rc"
 [ "$rc" = 0 ] || bad "branch runtime (iOS): exit $rc — $(printf '%s' "$out" | grep -E '^(FAILED|ERROR)' | head -3 | tr '\n' ' ')(full log: $(keep_out branch-ios "$out"))"
 rm -f "$_x"
+
+# The control of the leg above: the probe with the retain taken out, below 26,
+# CRASHES xctest on purpose (nine times in about three minutes). Xcode puts
+# "Critical process xctest crashed in (null)" on whichever xcodebuild test is
+# running on the same Mac then, on any simulator — measured 2026-12-15, a UI
+# test beside it took exactly nine (ticket jsonui-test-runner-ios-xctest-
+# crashed-mid-method-but-case-passed). So it runs only when asked for:
+#     JSONUI_RUN_IOS_CRASH_CONTROL=1 dev-guide/release/run-suites.sh ...
+# at a time when nothing else on this Mac runs xcodebuild tests. Without the
+# variable this leg says NOT RUN and adds no failure; the test_tools leg skips
+# the control with the same variable's name.
+say "== branch runtime, iOS crash control (opt-in: JSONUI_RUN_IOS_CRASH_CONTROL=1; crashes xctest on purpose)"
+if [ "${JSONUI_RUN_IOS_CRASH_CONTROL:-}" = "1" ]; then
+  _x="$(mktemp -t release-ios-control).xml"
+  out=$( cd "$C/test_tools" && JSONUI_REQUIRE_IOS_SIMULATORS=1 JSONUI_RUN_IOS_CRASH_CONTROL=1 python3 -m pytest -q -p no:cacheprovider \
+           "$_ctl" --junitxml="$_x" 2>&1 )
+  rc=$?
+  say "   $(python3 "$C/dev-guide/ci/executed-or-skipped.py" "$_x" 2>&1 | tail -1)"
+  say "   exit=$rc"
+  [ "$rc" = 0 ] || bad "branch runtime (iOS crash control): exit $rc — $(printf '%s' "$out" | grep -E '^(FAILED|ERROR)' | head -3 | tr '\n' ' ')(full log: $(keep_out branch-ios-control "$out"))"
+  rm -f "$_x"
+else
+  say "   NOT RUN — JSONUI_RUN_IOS_CRASH_CONTROL is not 1. The control crashes xctest on purpose, and Xcode"
+  say "            marks every other xcodebuild test on this Mac with 'Critical process xctest crashed';"
+  say "            run it with JSONUI_RUN_IOS_CRASH_CONTROL=1 when no other iOS test runs here."
+fi
 
 say "== misfiled tickets (a ticket under reports/ is invisible to the inbox scan)"
 if [ ! -d "$C/docs/bugs/reports" ]; then

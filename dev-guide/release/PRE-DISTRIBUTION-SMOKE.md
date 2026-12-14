@@ -551,4 +551,5 @@ document_tools の suite は、`jsonui_test_cli` が `~/.jsonui-cli` の配布�
 `pipefail` で集計する。パスが checkout の外なら失敗として数える。
 ⚠️ jui_tools 側は `jsonui_test_cli` をパス指定 / PYTHONPATH つき subprocess で checkout に固定済み（triage 担当の実測）。
 ruby 3 面は `require_relative` 前提で、配布コピーに逃げる経路は**測っていない**（安全とも言っていない）。
+⚠️ jsonui-cli 2.6.12 から、iOS の分岐ランタイムの対照（`test_branch_harness_release_ios.py` の、iOS 26 未満で retain を外して xctest がわざと落ちる回）は、`JSONUI_RUN_IOS_CRASH_CONTROL=1` を立てた時だけ「branch runtime, iOS crash control」の区間で流れる。立てなければその区間は NOT RUN と出て失敗に数えず、test_tools の区間では同じ変数の名前を添えて skip する。落ちるたびに Xcode が、同じ Mac で走っているほかの xcodebuild の試験に `Critical process xctest crashed in (null)` を付けるため（票 jsonui-test-runner-ios-xctest-crashed-mid-method-but-case-passed）。流す時は、ほかに iOS の試験が走っていない時に `JSONUI_RUN_IOS_CRASH_CONTROL=1 dev-guide/release/run-suites.sh ...` で。
 ⚠️ jsonui-cli 1.9.0 から、Ruby スイートは下限の 3.2 系（既定 `RBENV_VERSION=3.2.11`。2.3.36 までは 3.2.2）で走らせる。3.2.x 以外の ruby で回すと「ruby floor」の行が赤になる（3.3 で回すと、3.3 にしか無い API を見逃すため）。
