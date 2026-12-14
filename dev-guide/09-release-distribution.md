@@ -46,6 +46,16 @@ push せず、rsync/sync_tool による同期のみ。
     直 git URL で入れているため、**rev を書かないとタグ指定でインストールしても
     兄弟だけ既定ブランチ**に解決される（= 消費側 CI のツール固定が宣言側で崩れる）。
     同じ `test_version_lockstep.py` が root との一致を強制する。
+  - **iOS の対照（2.6.12 から、タグの前）**: タグの前に、ほかの iOS の xcodebuild が流れていない時に、
+    triage担当が `JSONUI_RUN_IOS_CRASH_CONTROL=1` で対照を 1 回流す（run-suites の
+    「branch runtime, iOS crash control」の区間、4 分ほど。区間だけを流すなら
+    `cd test_tools && JSONUI_REQUIRE_IOS_SIMULATORS=1 JSONUI_RUN_IOS_CRASH_CONTROL=1 python3 -m pytest -q tests/test_branch_harness_release_ios.py::test_control_below_26_a_released_harness_crashes_the_process`）。
+    流す前に、ほかの xcodebuild が動いていないことを確かめる:
+    `pgrep -lx xcodebuild`（名前がちょうど xcodebuild のプロセスを並べる。何も出なければ流してよい。`ps | grep` は、その文字列を引数に持つシェルにも当たる）。
+    **緑でなければタグを打たない**。理由: 対照は iOS 26 未満で xctest をわざと落とし、そのたびに Xcode が
+    同じ Mac のほかの XCTest に `Critical process xctest crashed in (null)` を付けるため
+    （票 jsonui-test-runner-ios-xctest-crashed-mid-method-but-case-passed）。CI には載せない（どの job も
+    この試験の 2 つの sim の runtime を持たない）。
   - **タグ門**: `dev-guide/release/check-tag.sh <repo> <prev-tag> <tag> <branch> <version> <words,comma> <remote>`
     を **`git tag -a` の後・`git push` の前**に撃つ（5 検査がタグ object を要求するので
     「緑をもらってから打つ」は実行不能）。
