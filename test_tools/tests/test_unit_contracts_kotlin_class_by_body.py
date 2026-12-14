@@ -157,3 +157,52 @@ private class Tail { func test_tail() {} }
         ("SampleContractTests", "test_c"),
         ("Nested", "test_n"),
     ]
+
+
+STUB_BEFORE = """\
+package com.example.unittests
+
+import org.junit.Test
+
+class ItemDetailContractTest {
+    private class StubItemRepository : ItemRepository {
+        var calls = 0
+        override suspend fun load(id: String): Item {
+            calls += 1
+            return Item(id, "{name}")
+        }
+        override suspend fun delete(id: String) { }
+    }
+
+    private class GatedRepository(private val gate: Gate) : ItemRepository by Fake() {
+        override suspend fun delete(id: String) { gate.await() }
+    }
+
+    @Test
+    fun loadsTheItem() { }
+
+    @Test
+    fun deletesTheItem() { }
+
+    private val made = Fixture()
+
+    @Test fun keepsTheName() { }
+}
+"""
+
+
+def test_a_test_after_a_helper_class_with_a_body_belongs_to_the_outer_class(tmp_path):
+    # The helpers' bodies close before the first test, so they enclose none
+    # of them: no `--tests pkg.*$StubItemRepository` (which runs nothing and
+    # leaves the tests silently missing).
+    assert _scan(STUB_BEFORE) == [
+        ("ItemDetailContractTest", "loadsTheItem"),
+        ("ItemDetailContractTest", "deletesTheItem"),
+        ("ItemDetailContractTest", "keepsTheName"),
+    ]
+    f = tmp_path / "ItemDetailContractTest.kt"
+    f.write_text(STUB_BEFORE, encoding="utf-8")
+    job = SimpleNamespace(expected=[], units=[
+        SimpleNamespace(target="T", case=name, implemented=True, sites=((str(f), cls),))
+        for cls, name in _scan(STUB_BEFORE)])
+    assert runners.android_classes(job) == (["com.example.unittests.ItemDetailContractTest"], {})
