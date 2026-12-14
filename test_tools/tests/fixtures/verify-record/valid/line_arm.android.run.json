@@ -1,0 +1,118 @@
+{
+  "format": "jsonui-verify-record",
+  "version": 1,
+  "kind": "run",
+  "screen": "line_arm",
+  "platform": "android",
+  "tool": {
+    "name": "jsonui-test",
+    "version": "0.0.0"
+  },
+  "run": {
+    "at": "2026-12-15T01:00:00Z",
+    "durationMs": 4000,
+    "command": [
+      "./gradlew",
+      "--continue",
+      ":app:testDevDebugUnitTest",
+      "--tests",
+      "com.example.app.branchtests.LineArmBranchesTest"
+    ],
+    "exit": 0
+  },
+  "inputs": {
+    "hash": "0f61715406ba56e0c34d03f753e5da9bffdfb7c3b6c01b9f3b1829a80a58796a",
+    "files": [
+      {
+        "path": "android/app/src/main/java/com/example/app/viewmodels/LineArmViewModel.kt",
+        "role": "implementation",
+        "sha256": "ced2128f3bc92a5720f7abd73b8babcc1515866551349b15db52736553e30f8f"
+      },
+      {
+        "path": "android/app/src/test/java/com/example/app/branchtests/LineArmBranchHarness.kt",
+        "role": "harness",
+        "sha256": "49f756463ad9dcfb9b6ade54d7d6f15476e7214f46a65b4b0c55d46845b12f70"
+      },
+      {
+        "path": "android/app/src/test/java/com/example/app/branchtests/LineArmBranchesTest.kt",
+        "role": "generated-test",
+        "sha256": "3b6a765ede676559e0f261b5b9e339c9f36819c74a67568eb417ff4b379dbfbd"
+      }
+    ]
+  },
+  "tests": [
+    {
+      "method": "removeValue",
+      "branch": 1,
+      "also": null,
+      "name": "removeValue branch 1",
+      "status": "passed",
+      "durationMs": 40,
+      "failure": null
+    }
+  ],
+  "expected": [
+    {
+      "method": "removeValue",
+      "branch": 1,
+      "also": null
+    }
+  ],
+  "unit": [],
+  "scope": {
+    "measured": true,
+    "real": [
+      {
+        "path": "android/app/src/main/java/com/example/app/viewmodels/LineArmViewModel.kt",
+        "executedLines": 6
+      }
+    ],
+    "mocked": []
+  },
+  "extents": [
+    {
+      "path": "android/app/src/main/java/com/example/app/viewmodels/LineArmViewModel.kt",
+      "owner": {
+        "kind": "method",
+        "name": "removeValue"
+      },
+      "startLine": 12,
+      "endLine": 18,
+      "contracted": true,
+      "armsTotal": 1,
+      "armsUnexecuted": 1
+    }
+  ],
+  "unexecuted": {
+    "measured": true,
+    "reason": null,
+    "branches": [
+      {
+        "id": "4d018251e96d98e9120a124e37d010023c76db90",
+        "path": "android/app/src/main/java/com/example/app/viewmodels/LineArmViewModel.kt",
+        "start": {
+          "line": 14,
+          "column": null
+        },
+        "end": {
+          "line": 14,
+          "column": null
+        },
+        "kind": "if-implicit-else",
+        "precision": "line",
+        "excerpt": "if (index in values.indices) {",
+        "owner": {
+          "kind": "method",
+          "name": "removeValue"
+        },
+        "tags": [],
+        "suppressed": null
+      }
+    ]
+  },
+  "responses": {
+    "measured": false,
+    "openapi": [],
+    "ops": []
+  }
+}

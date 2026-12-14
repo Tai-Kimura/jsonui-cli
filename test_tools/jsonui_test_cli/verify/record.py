@@ -168,6 +168,13 @@ LIMITS = {
     "mutationUnit.mutantsTried": {"minimum": 0},
 }
 
+#: The schema's description of the kinds a line-precision arm takes (06 §12.3 3):
+#: kept word for word, since the drift guard compares the whole condition.
+LINE_KIND_DESCRIPTION = (
+    "Line precision: line-partial, or if-implicit-else for the line of an if without else "
+    "whose then side ran once and nothing else on the line branches (06 §12.3 3)."
+)
+
 #: The schema's if / then / else: ($defs name, if key, if value, then, else).
 CONDITIONS = (
     ("test", "status", "failed",
@@ -183,7 +190,8 @@ CONDITIONS = (
      {"properties": {"real": {"items": {"properties": {"executedLines": {"type": "null"}}}}}},
      {"properties": {"real": {"items": {"properties": {"executedLines": {"type": "integer"}}}}}}),
     ("unexecutedBranch", "precision", "line",
-     {"properties": {"kind": {"const": "line-partial"},
+     {"properties": {"kind": {"enum": ["line-partial", "if-implicit-else"],
+                              "description": LINE_KIND_DESCRIPTION},
                      "start": {"properties": {"column": {"type": "null"}}},
                      "end": {"properties": {"column": {"type": "null"}}}}},
      {"properties": {"start": {"properties": {"column": {"type": "integer"}}},
@@ -887,6 +895,11 @@ def _sub_holds(schema: dict, value) -> bool:
         elif k == "const":
             if not _same(value, v):
                 return False
+        elif k == "enum":
+            if not any(_same(value, x) for x in v):
+                return False
+        elif k == "description":
+            pass
         elif k == "maxItems":
             if isinstance(value, list) and len(value) > v:
                 return False

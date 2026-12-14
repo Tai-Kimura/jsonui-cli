@@ -628,7 +628,7 @@ def _no_tmp(folder: Path) -> bool:
 def test_t10_write_round_trip(tmp_path):
     store = tmp_path / "state" / "s"
     valid = sorted((SAMPLES / "valid").rglob("*.json"))
-    assert len(valid) == 7
+    assert len(valid) == 8
     for path in valid:
         written = vr.write_record(store, json.loads(path.read_text("utf-8")))
         assert written.name == path.name

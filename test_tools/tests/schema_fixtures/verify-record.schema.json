@@ -343,7 +343,7 @@
       "if": { "required": ["precision"], "properties": { "precision": { "const": "line" } } },
       "then": {
         "properties": {
-          "kind": { "const": "line-partial" },
+          "kind": { "enum": ["line-partial", "if-implicit-else"], "description": "Line precision: line-partial, or if-implicit-else for the line of an if without else whose then side ran once and nothing else on the line branches (06 §12.3 3)." },
           "start": { "properties": { "column": { "type": "null" } } },
           "end": { "properties": { "column": { "type": "null" } } }
         }
