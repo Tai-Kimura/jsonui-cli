@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -431,15 +432,32 @@ def test_s5_a_run_killed_hard_is_cleaned_by_the_next(tmp_path, monkeypatch, no_r
     work.close()
 
 
+def _sleeping_java(tmp_path: Path) -> Path:
+    """`tmp_path/bin/java`: a tiny executable built with cc that ignores its arguments and sleeps 120 s.
+
+    It was a symlink to sys.executable. A framework build of Python (Homebrew's on macOS) re-executes itself as
+    `…/Python.app/Contents/MacOS/Python`, so the child's comm stopped being `java`, `_marker_pids` rightly did not
+    pick it, and the test timed out waiting for a kill that was never sent. Real JVMs keep `java` as comm (checked
+    on /usr/bin/java and four JDKs), so the selection is unchanged; only the stand-in had to stop moving."""
+    cc = shutil.which("cc")
+    if cc is None:
+        if os.environ.get("CI"):
+            pytest.fail("no C compiler (cc) on PATH: under CI this test needs one to build its stand-in java")
+        pytest.skip("no C compiler (cc) on PATH: cannot build the stand-in java this test signals")
+    src = tmp_path / "sleep.c"
+    src.write_text("#include <unistd.h>\nint main(void) { sleep(120); return 0; }\n", encoding="utf-8")
+    java = tmp_path / "bin" / "java"
+    java.parent.mkdir()
+    subprocess.run([cc, "-o", str(java), str(src)], check=True, capture_output=True, timeout=120)
+    return java
+
+
 def test_the_real_kill_of_an_own_child(tmp_path, monkeypatch, no_real_kills):
     """The one test that sends real signals: only to a child this test started, checked to be its own."""
     rec = no_real_kills
     tok = token()
-    java = tmp_path / "bin" / "java"                         # a process whose executable is named java
-    java.parent.mkdir()
-    java.symlink_to(sys.executable)
-    child = subprocess.Popen([str(java), "-c", "import time; time.sleep(120)", f"-Djui.verify.mutate.run={tok}"],
-                             start_new_session=True)
+    java = _sleeping_java(tmp_path)                          # a process whose executable is named java
+    child = subprocess.Popen([str(java), f"-Djui.verify.mutate.run={tok}"], start_new_session=True)
     mine = {child.pid}
     try:
         out = subprocess.run(["ps", "-o", "ppid=", "-p", str(child.pid)], capture_output=True, text=True).stdout
