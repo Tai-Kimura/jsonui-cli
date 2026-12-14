@@ -731,3 +731,89 @@ def test_a_better_day_is_logged_and_files_nothing_a_worse_one_is_filed(world, mo
     shape["v"] = {"known": "some"}                                     # a wording the reader does not know: worse
     r = go(world, fake_cli(), fake_fetch("2.1.303"))
     assert r["changed"] == ["auto_mode_denial"] and len(tickets(repo)) == 1 and len(notified) == 1
+
+
+# ------------------------------------------------------------------ lists in a shape, and a run that crashes
+# (ticket 2026-12-14-cc-watch-list-shape-crash-is-silent: a list leaf reached the rank lookup and the run of 12-11
+# ended in TypeError, filing nothing)
+@pytest.mark.parametrize("old,new,is_worse", [
+    # a list of things seen: an element gone is worse, one only added is not (transcript_shape's depth)
+    ({"files": True, "blocks_seen": ["text", "tool_use"]}, {"files": True, "blocks_seen": ["text"]}, True),
+    ({"files": True, "blocks_seen": ["text"]}, {"files": True, "blocks_seen": ["text", "tool_use"]}, False),
+    # a list of problems (_PROBLEM_LISTS): one more is worse, one fewer is not (price_table_models' depth)
+    ({"responses": True, "unpriced": []}, {"responses": True, "unpriced": ["model-new"]}, True),
+    ({"responses": True, "unpriced": ["model-a", "model-b"]}, {"responses": True, "unpriced": ["model-a"]}, False),
+    # a list under a name not in the table follows the general rule
+    ({"other": ["a", "b"]}, {"other": ["a"]}, True),
+    ({"other": ["a"]}, {"other": ["a", "b"]}, False),
+    # the ticket's two calls, at the top (no key)
+    (["a", "b"], ["a"], True),
+    (["a"], ["a", "b"], False),
+    # unhashable elements compare by ==
+    ([{"k": 1}, {"k": 2}], [{"k": 1}], True),
+])
+def test_a_list_is_worse_by_the_side_it_loses(old, new, is_worse):
+    assert W.worse(old, new) is is_worse
+
+
+def test_a_list_in_a_sampled_probe_follows_the_list_rule():
+    assert W.worse({"seen": ["a", "b"]}, {"seen": ["a"]}, sampled=True) is True
+    assert W.worse({"seen": ["a"]}, {"seen": ["a", "b"]}, sampled=True) is False
+    assert W.worse({"unpriced": []}, {"unpriced": ["m"]}, sampled=True) is True
+
+
+def test_the_problem_lists_are_the_list_probes_of_problems():
+    assert W._PROBLEM_LISTS == {"unpriced"}
+
+
+def _crash_in_compare(monkeypatch):
+    def boom(*a, **k):
+        raise TypeError("unhashable type: 'list'\nsecond line")
+    monkeypatch.setattr(W, "worse", boom)
+
+
+def test_a_run_that_crashes_files_a_ticket_and_keeps_the_saved_shapes(world, monkeypatch):
+    repo, state, temp, notified = world
+    go(world, fake_cli(), fake_fetch("2.1.303"))                       # the baseline
+    before = (state / "shapes.json").read_bytes()
+    renamed = HELP.replace("-n, --name <name>", "--title <name>")     # a moved shape, so the comparison runs
+    _crash_in_compare(monkeypatch)
+    with pytest.raises(TypeError):
+        go(world, fake_cli(help_text=renamed), fake_fetch("2.1.303"))
+    [ticket] = tickets(repo)
+    assert "-cc-dependency-watch-red" in ticket.name and "crashed" in ticket.name   # the hook's glob names it
+    assert notified == [ticket]
+    text = ticket.read_text()
+    assert "compare" in text and "TypeError" in text and "unhashable type: 'list'" in text
+    assert "second line" not in text and "status: open" in text
+    assert (state / "shapes.json").read_bytes() == before
+    last = json.loads((state / "watch.log").read_text().splitlines()[-1])
+    assert last["crashed"] == {"stage": "compare", "type": "TypeError", "line": "unhashable type: 'list'"}
+    assert last["ticket"] == str(ticket)
+    assert list(temp.iterdir()) == []
+
+
+def test_a_crash_whose_notice_fails_still_raises_the_first_exception(world, monkeypatch):
+    repo, state, _temp, _notified = world
+    go(world, fake_cli(), fake_fetch("2.1.303"))
+    renamed = HELP.replace("-n, --name <name>", "--title <name>")
+    _crash_in_compare(monkeypatch)
+    def failing_notify(ticket):
+        raise OSError("no notifier")
+    with pytest.raises(TypeError):
+        W.run(repo, state, live=False, runner=fake_cli(help_text=renamed), fetch=fake_fetch("2.1.303"),
+              notify=failing_notify)
+    last = json.loads((state / "watch.log").read_text().splitlines()[-1])
+    assert last["crashed"]["stage"] == "compare" and "OSError" in last["ticket_failed"]
+
+
+def test_a_crash_in_the_session_names_the_probes_stage(world):
+    repo, state, _temp, notified = world
+    def failing(cli, work):
+        raise RuntimeError("no login")
+    with pytest.raises(RuntimeError):
+        W.run(repo, state, live=True, runner=fake_cli(), fetch=fake_fetch("2.1.303"),
+              notify=lambda t: notified.append(t) or [], session_maker=failing)
+    [ticket] = tickets(repo)
+    assert "probes" in ticket.read_text() and notified == [ticket]
+    assert not (state / "shapes.json").exists()

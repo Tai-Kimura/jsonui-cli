@@ -353,20 +353,33 @@ def write_ticket(repo: Path, today: str, installed: str | None, latest: str | No
 _RANK = {"none": 0, "some": 1, "all": 2}
 #: "unseen": no record of the kind in the window — no evidence either way.
 _NO_EVIDENCE = "unseen"
+#: Lists whose elements are problems, by their key: one more element is worse, one fewer is not (the opposite of
+#: every other list). price_table_models.unpriced: a model the price table has no row for — red until it is priced
+#: (probes.price_table_models). A list probe whose elements are things gone wrong (unpriced, missing, refused …)
+#: belongs here; one whose elements are things seen or supported (blocks_seen) does not.
+_PROBLEM_LISTS = frozenset({"unpriced"})
 
 
-def worse(old, new, sampled: bool = False) -> bool:
+def worse(old, new, sampled: bool = False, key: str | None = None) -> bool:
     """Whether a probe's shape moved toward broken: all -> some -> none, true -> false, a key or a value gone, any
     other value changed. Not worse: from / to "unseen" (no record of the kind in the window), toward all or true, a
     probe or key seen for the first time (old None). An error shape is filed whatever it was before.
+    A list (transcript_shape.blocks_seen): an element that was there and is gone is worse, elements only added are
+    not; a list of problems (``_PROBLEM_LISTS``, by ``key``, the name it has in its dict) the other way round. Lists
+    were compared as ranks until 2.6.8, and a list is unhashable: the run of 12-11 ended in TypeError (ticket
+    2026-12-14-cc-watch-list-shape-crash-is-silent).
     ``sampled`` (probes.SAMPLED, a probe of several runs): only a move to "none" or false is worse — all <-> some, and
-    a former true read as all or some, are not."""
+    a former true read as all or some, are not. A list in a sampled probe follows the list rule above: it is taken
+    before that branch, which reads only the words of a leaf (no sampled probe returns a list today)."""
     if old == new or old is None:
         return False
     if new is None:
         return True
     if isinstance(old, dict) and isinstance(new, dict):
-        return any(worse(old.get(k), new.get(k), sampled) for k in old.keys() | new.keys())
+        return any(worse(old.get(k), new.get(k), sampled, key=k) for k in old.keys() | new.keys())
+    if isinstance(old, list) and isinstance(new, list):
+        before, after = (new, old) if key in _PROBLEM_LISTS else (old, new)
+        return any(x not in after for x in before)     # ==, not a set: elements may be unhashable
     if sampled and not isinstance(old, dict) and not isinstance(new, dict):
         return new in ("none", False) and old not in ("none", False, _NO_EVIDENCE)
     if _NO_EVIDENCE in (old, new):
@@ -389,12 +402,64 @@ def _last_installed(state: Path) -> str | None:
         return None
 
 
+def write_crash_ticket(repo: Path, today: str, stage: str, error: BaseException) -> Path:
+    """The ticket of a run that ended in an exception: which stage, the exception's type and its one line. Named
+    like a red ticket, so red_ticket_hook.sh names it too."""
+    folder = repo / "docs" / "bugs"
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"{today}-cc-dependency-watch-red-crashed.md"
+    n = 2
+    while path.exists():
+        path = folder / f"{today}-cc-dependency-watch-red-crashed-{n}.md"
+        n += 1
+    line = (str(error).strip().splitlines() or [""])[0][:300]
+    body = [
+        "---", "library: jsonui-cli", "component: 依存の見張り（jui_tools/tools/cc_watch/watch.py）",
+        "reported_by: cc-dependency-watch（毎日の見張り、自動）", f"reported_at: {dt.datetime.now().strftime('%Y-%m-%d %H:%M')}",
+        "kind: bug（見張りそのものが落ちた）", "status: open — 自動起票。cd が手の空いた JsonUI のセッションに振る",
+        "severity: major", "---", "",
+        f"# 依存の見張りが落ちた（{stage} の段、{type(error).__name__}）", "",
+        f"- 段: {stage}", f"- 例外: {type(error).__name__}", f"- 一行: {line or '（文なし）'}",
+        "- shapes.json は書き換えていない。次の回は、前と同じ形と比べ直す。",
+        "- traceback は launchd.err.log に出る（LaunchAgent の回）。", "",
+    ]
+    path.write_text("\n".join(body) + "\n", encoding="utf-8")
+    return path
+
+
 def run(repo: Path, state: Path, live: bool, cli: str = "claude", runner=None, fetch=default_fetch, notify=notify_route,
         session_maker=live_session, now: dt.datetime | None = None, transcripts=None) -> dict:
-    """One day's watch. Returns what it found (also written to the log)."""
+    """One day's watch. Returns what it found (also written to the log).
+
+    A run that ends in an exception is not silent (the run of 12-11 ended in TypeError and filed nothing): a ticket
+    names the stage, the exception's type and its line, the orchestrator is told, watch.log gets a "crashed" line,
+    shapes.json is left as it was (the next run compares against the same shapes), and the exception goes on."""
     now = now or dt.datetime.now()
     today = now.strftime("%Y-%m-%d")
     state.mkdir(parents=True, exist_ok=True)
+    stage = ["versions"]
+    try:
+        return _run(repo, state, live, cli, runner, fetch, notify, session_maker, now, today, transcripts, stage)
+    except Exception as e:
+        crashed = {"stage": stage[0], "type": type(e).__name__, "line": (str(e).strip().splitlines() or [""])[0][:300]}
+        record = {"at": now.isoformat(timespec="seconds"), "crashed": crashed}
+        try:                     # whatever fails here, the first exception is the one that goes on
+            ticket = write_crash_ticket(repo, today, stage[0], e)
+            record["ticket"] = str(ticket)
+            record["notified"] = notify(ticket)
+        except Exception as e2:
+            record["ticket_failed"] = f"{type(e2).__name__}: {e2}"[:300]
+        try:
+            with open(state / "watch.log", "a", encoding="utf-8") as log:
+                log.write(json.dumps(record, ensure_ascii=False) + "\n")
+        except OSError:
+            pass
+        raise
+
+
+def _run(repo: Path, state: Path, live: bool, cli: str, runner, fetch, notify, session_maker, now: dt.datetime,
+         today: str, transcripts, stage: list[str]) -> dict:
+    """run's body. ``stage[0]`` names the stage it is in, for the ticket of a crash."""
     run_cli = runner or default_runner(cli)
     installed = _version(run_cli(["--version"])[1])
     try:
@@ -410,12 +475,14 @@ def run(repo: Path, state: Path, live: bool, cli: str = "claude", runner=None, f
             lines = changelog_lines(fetch(CHANGELOG), min(versions, key=_vkey), max(versions, key=_vkey))
         except Exception as e:
             lines = [f"（CHANGELOG を取れなかった: {type(e).__name__}）"]
+    stage[0] = "probes"
     work = Path(tempfile.mkdtemp(prefix="cc-watch-"))
     try:
         session = session_maker(cli, work) if live else None
         shapes = run_probes(P.Context(run=run_cli, session=session, transcripts=(transcripts or own_transcripts)() if live else None))
     finally:
         shutil.rmtree(work, ignore_errors=True)
+    stage[0] = "compare"
     saved_path = state / "shapes.json"
     saved = json.loads(saved_path.read_text()) if saved_path.exists() else None
     moved = {} if saved is None else {k: (saved.get(k), v) for k, v in shapes.items() if saved.get(k) != v}
@@ -431,11 +498,13 @@ def run(repo: Path, state: Path, live: bool, cli: str = "claude", runner=None, f
               "improved": sorted(set(moved) - set(changed)),   # moved toward better (or to / from no evidence): logged
               "session": session.result if session is not None else None}   # cost and tokens of the live run
     if changed:
+        stage[0] = "ticket"
         ticket = write_ticket(repo, today, installed, latest, changed, lines)
         result["ticket"] = str(ticket)
         result["notified"] = notify(ticket)
         if saved is not None:
             (state / f"shapes-{today}-before.json").write_text(json.dumps(saved, ensure_ascii=False, sort_keys=True, indent=1))
+    stage[0] = "save"
     saved_path.write_text(json.dumps(shapes, ensure_ascii=False, sort_keys=True, indent=1))
     with open(state / "watch.log", "a", encoding="utf-8") as log:
         log.write(json.dumps(result, ensure_ascii=False) + "\n")
