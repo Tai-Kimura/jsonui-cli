@@ -1684,15 +1684,68 @@ def _discoverable(platform: str, found: str) -> str | None:
 _KOTLIN_CLASS = re.compile(r"\bclass\s+(?P<cls>\w+)")
 
 
+def _kotlin_strings_blanked(text: str) -> str:
+    """*text* (comment-blanked) with the inside of every string and char
+    literal replaced by spaces, newlines kept, same length — so a `{` or `}`
+    in a literal does not open or close a body for `source_scan.blocks`.
+    A template's `${…}` sits inside its literal and goes with it."""
+    out = list(text)
+    i, n = 0, len(text)
+    while i < n:
+        if text.startswith('"""', i):
+            end = text.find('"""', i + 3)
+            end = n if end < 0 else end
+            for k in range(i + 3, end):
+                if out[k] != "\n":
+                    out[k] = " "
+            i = end + 3
+            continue
+        ch = text[i]
+        if ch in "\"'":
+            k = i + 1
+            while k < n and text[k] != ch and text[k] != "\n":
+                k += 2 if text[k] == "\\" else 1
+            for j in range(i + 1, min(k, n)):
+                if out[j] != "\n":
+                    out[j] = " "
+            i = k + 1
+            continue
+        i += 1
+    return "".join(out)
+
+
 def _kotlin_tests(text: str) -> list[tuple[str | None, str]]:
-    """``(class, test name)``: the class is the nearest one declared above the
-    test. A test in a nested class takes the nested class's name, which is no
-    target's stub class, so it is placed by its file (`_owner`)."""
-    classes = [(m.start(), m.group("cls")) for m in _KOTLIN_CLASS.finditer(text)]
+    """``(class, test name)``: the class is the innermost class whose BODY
+    encloses the test (None when no class body does). A test in a nested
+    class takes the nested class's name, which is no target's stub class, so
+    it is placed by its file (`_owner`).
+
+    It used to be "the nearest `class` declared above the test". A helper
+    without a body declared between two tests (`private class Holder(val a:
+    Int)`) is a class declaration, so every test below it took its name;
+    `android_classes` then handed Gradle `--tests pkg.Holder`, Gradle
+    stopped at "No tests found", and the whole screen's run failed. The body
+    is what a test is inside, and the block scanner already knows the
+    bodies: a body-less class has none, so it can enclose nothing."""
+    from .verify.source_scan import blocks as scan_blocks
+    bl = scan_blocks(_kotlin_strings_blanked(text), "kotlin")
     out: list[tuple[str | None, str]] = []
     for m in _kotlin_test_funs(text):
-        above = [name for start, name in classes if start < m.start()]
-        out.append((above[-1] if above else None, m.group("name")))
+        at = m.start()
+        inner = None
+        for i, b in enumerate(bl):
+            if b.open < at < b.close and (inner is None or b.open > bl[inner].open):
+                inner = i
+        cls = None
+        while inner is not None:
+            b = bl[inner]
+            head = _KOTLIN_CLASS.search(text[b.head_start:b.open])
+            # a class body, not an object's or an interface's
+            if b.kind == "type" and head is not None and head.group("cls") == b.name:
+                cls = b.name
+                break
+            inner = b.parent
+        out.append((cls, m.group("name")))
     return out
 
 
