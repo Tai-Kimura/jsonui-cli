@@ -36,7 +36,7 @@ from .source_scan import (
 )
 
 #: Raised by one whenever a rule of chapter 07 §5 changes (12.2 keys the carried results on it).
-OPERATOR_SET_VERSION = 1
+OPERATOR_SET_VERSION = 2
 
 OPERATORS = ("guard_off", "cond_negate", "rel_swap", "logic_swap", "literal", "field_drop", "call_drop")
 OPERATOR_RANK = {op: i for i, op in enumerate(OPERATORS)}
@@ -736,6 +736,256 @@ _CLOSURE_LAST_OK = {"kotlin": {"launch", "forEach", "apply", "also", "onEach", "
 _CANCEL_CALLS = {"cancel", "checkCancellation", "ensureActive", "abort"}
 
 
+# --- blocks whose value is an expression's value (07 §5.2, call_drop; §7.6 step 1) ---
+#
+# Kotlin's try / catch / if / else / when, and Swift's (5.9+) if / switch, are expressions: a branch block's last
+# statement is the branch's value when the whole is used as a value (`return try {…}`, `val x = if (…) {…} else
+# {…}`, `fun f() = when {…}`). Dropping that statement changes the expression's type, which does not build.
+# Swift has no do / catch expression, so a Swift `do` block is never a value.
+
+_VALUE_KEYWORD = {"kotlin": re.compile(r"\b(try|if|when)\b"), "swift": re.compile(r"\b(if|switch)\b")}
+_VALUE_PREFIX = re.compile(r"(?:(?<![=!<>])=|\breturn|\(|,|\?:|\?\?)$")
+_SWIFT_VALUE_PREFIX = re.compile(r"(?:(?<![=!<>])=|\breturn)$")    # Swift takes if / switch only there
+_CHAIN_NEXT = re.compile(r"(?:else|catch|finally)\b")
+#: A block the scan reads as a closure whose head ends in one of these is a statement's (a head that ran on from
+#: the line before), not a lambda: its last statement is no result.
+_NOT_A_LAMBDA = {"if", "else", "when", "switch", "for", "while", "try", "catch", "finally", "guard", "do"}
+
+
+def _innermost_block(sf: SourceFile, i: int) -> int | None:
+    inner = None
+    for n, b in enumerate(sf.blocks):
+        if b.open < i < b.close and (inner is None or b.open > sf.blocks[inner].open):
+            inner = n
+    return inner
+
+
+def _chain_previous(sf: SourceFile, n: int) -> int | None:
+    """The block whose "}" comes right before block n's `else` / `catch` / `finally` head."""
+    b = sf.blocks[n]
+    if b.kind in ("switch-case", "switch-default") or not _CHAIN_NEXT.match(sf.code, b.head_start, b.open):
+        return None     # `else -> {` is a when branch, not the else of the block before it
+    j = _last_solid(sf, 0, b.head_start)
+    if j < 0 or sf.code[j] != "}":
+        return None
+    return next((m for m, c in enumerate(sf.blocks) if c.close == j), None)
+
+
+def _chain_head(sf: SourceFile, n: int) -> int:
+    seen = set()
+    while n not in seen:
+        seen.add(n)
+        p = _chain_previous(sf, n)
+        if p is None:
+            return n
+        n = p
+    return n
+
+
+def _chain_members(sf: SourceFile, head: int) -> list[int]:
+    """The head block and the `else` / `catch` blocks that follow it (a `finally` gives no value)."""
+    out = [head]
+    n = head
+    while True:
+        b = sf.blocks[n]
+        k = _first_solid(sf, b.close + 1, len(sf.code))
+        if k < 0 or not _CHAIN_NEXT.match(sf.code, k):
+            return out
+        nxt = next((m for m, c in enumerate(sf.blocks) if c.head_start == k and m != n), None)
+        if nxt is None or _chain_previous(sf, nxt) != n:
+            return out
+        if not sf.code.startswith("finally", k):
+            out.append(nxt)
+        n = nxt
+
+
+def _expression_head(sf: SourceFile, n: int) -> str | None:
+    """The text before the expression keyword in the head of chain head n (`return try` -> "return"), or None when
+    the block is not an expression's (a lambda, a function, a loop, a Swift `do`)."""
+    b = sf.blocks[n]
+    kw = _VALUE_KEYWORD.get(sf.language)
+    if kw is None or b.kind in ("func", "type", "member", "loop", "finally", "guard-else"):
+        return None
+    head = sf.code[b.head_start:b.open]
+    m = kw.search(head)
+    if m is None:
+        return None
+    if b.kind == "closure" and not re.fullmatch(r"try\s*", head[m.start():]) and m.group(1) != "switch":
+        return None   # a lambda whose head merely mentions a keyword
+    if b.kind == "try-body" and sf.language != "kotlin":
+        return None
+    return head[:m.start()].strip()
+
+
+def _chain_can_be_value(sf: SourceFile, head: int) -> bool:
+    """An `if` is a value only with a final `else` (without one it is a statement in Kotlin and in Swift). In Swift
+    every branch of an if / switch expression is one expression: a branch of more statements makes it a statement."""
+    b = sf.blocks[head]
+    m = _VALUE_KEYWORD[sf.language].search(sf.code, b.head_start, b.open)
+    if m is None:
+        return True
+    members = _chain_members(sf, head)
+    if m.group(1) == "if":
+        last = sf.blocks[members[-1]]
+        if re.match(r"else\s*$", sf.code[last.head_start:last.open]) is None:
+            return False
+    if sf.language != "swift":
+        return True
+    if m.group(1) == "if":
+        return all(body_statement_count(sf, sf.blocks[k].open, sf.blocks[k].close) == 1 for k in members)
+    inside = sf.statement_starts(b.open + 1, b.close)
+    labels = [st for st in inside if re.match(r"(?:case\b|default\s*:)", sf.code[st.start:st.end])]
+    return len(labels) > 0 and len(inside) == 2 * len(labels)
+
+
+def _closure_callee(sf: SourceFile, n: int) -> str:
+    inner = sf.blocks[n]
+    head = sf.code[inner.head_start:inner.open].rstrip()
+    if head.endswith(")"):
+        close = len(head) - 1
+        depth = 0
+        i = close
+        while i >= 0:
+            if head[i] == ")":
+                depth += 1
+            elif head[i] == "(":
+                depth -= 1
+                if depth == 0:
+                    break
+            i -= 1
+        head = head[:max(0, i)].rstrip()
+    m = re.search(r"(\w+)$", head)
+    return m.group(1) if m else ""
+
+
+def _is_tail(sf: SourceFile, start: int, semi_end: int, n: int) -> bool:
+    """The statement at start is the last one directly inside block n."""
+    b = sf.blocks[n]
+    return _innermost_block(sf, start) == n and _first_solid(sf, semi_end, b.close) < 0
+
+
+def _statement_at(sf: SourceFile, start: int) -> Statement | None:
+    return next((st for st in sf.statements if st.start == start), None)
+
+
+def _block_is_value(sf: SourceFile, n: int, depth: int = 0) -> bool:
+    """Is block n's last statement the value of something that is used (07 §5.2)?"""
+    if depth > 64:
+        return False
+    b = sf.blocks[n]
+    if b.kind == "finally":
+        return False
+    if b.kind in ("switch-case", "switch-default"):
+        return b.parent is not None and _block_is_value(sf, b.parent, depth + 1)
+    if b.kind == "func":
+        if sf.language != "swift":
+            return False
+        f = next((f for f in sf.functions if f.body_open == b.open), None)
+        return f is not None and _returns_value(f, sf) and body_statement_count(sf, b.open, b.close) == 1
+    head_n = _chain_head(sf, n)
+    prefix = _expression_head(sf, head_n)
+    if prefix is None:
+        if b.kind == "closure" and head_n == n:
+            if sf.language == "swift":     # a Swift closure returns its body only when that is one expression
+                return body_statement_count(sf, b.open, b.close) == 1
+            return _closure_result_counts(sf, n) and _closure_callee(sf, n) not in _NOT_A_LAMBDA
+        return False
+    if not _chain_can_be_value(sf, head_n):
+        return False
+    if (_SWIFT_VALUE_PREFIX if sf.language == "swift" else _VALUE_PREFIX).search(prefix):
+        return True
+    h = sf.blocks[head_n]
+    parent = h.parent
+    if parent is None:
+        return False
+    if prefix.endswith("->"):
+        if sf.blocks[parent].kind == "switch-body":
+            return _block_is_value(sf, parent, depth + 1)
+        prefix = ""
+    if prefix:
+        return False
+    # A statement of its own: a value when it is the last statement of a block that is a value.
+    last = sf.blocks[_chain_members(sf, head_n)[-1]].close
+    st = _statement_at(sf, h.head_start)
+    semi = st.semi_end if st is not None and st.semi_end > last else last + 1
+    return _is_tail(sf, h.head_start, semi, parent) and _block_is_value(sf, parent, depth + 1)
+
+
+def _closure_result_counts(sf: SourceFile, n: int) -> bool:
+    """A lambda / closure whose last statement is its result (not one of _CLOSURE_LAST_OK's callees)."""
+    return _closure_callee(sf, n) not in _CLOSURE_LAST_OK.get(sf.language, set())
+
+
+def _is_switch(sf: SourceFile, n: int) -> bool:
+    """A when / switch body (Swift's `let x = switch v {` reads as a closure to the block scan)."""
+    b = sf.blocks[n]
+    if b.kind == "switch-body":
+        return True
+    if b.kind != "closure" or _expression_head(sf, n) is None:
+        return False
+    return re.search(r"\b(?:when|switch)\b", sf.code[b.head_start:b.open]) is not None
+
+
+def value_statement(sf: SourceFile, st: Statement) -> bool:
+    """The statement is the value of a branch used as a value (07 §5.2): the last statement of a Kotlin try / catch
+    / if / else / when-branch block, or of a Swift if / else block, whose expression is used; or a statement
+    directly in a used when / switch body (a Swift case is one expression)."""
+    if sf.language not in _VALUE_KEYWORD:
+        return False
+    n = _innermost_block(sf, st.start)
+    if n is None:
+        return False
+    b = sf.blocks[n]
+    if _is_switch(sf, n):
+        return _block_is_value(sf, n)
+    if b.kind == "func" or (b.kind == "closure" and _expression_head(sf, n) is None):
+        return False     # a function body is not a value; a lambda's last statement is _last_in_closure's
+    if _first_solid(sf, st.semi_end, b.close) >= 0:
+        return False
+    return _block_is_value(sf, n)
+
+
+def value_tails(sf: SourceFile, line: int) -> list[int]:
+    """The starts of the statements that give the value of an expression whose head is on `line` (a try / if /
+    when / switch): the last statement of each branch block, every statement directly in a when / switch body,
+    and, where such a statement is itself an expression, its branches' (07 §7.6 step 1)."""
+    out: set[int] = set()
+    seen: set[int] = set()
+
+    def nested(start: int, outer) -> None:
+        for c, cb in enumerate(sf.blocks):
+            if cb.head_start == start and outer.open < cb.open < outer.close and _expression_head(sf, c) is not None:
+                walk(_chain_head(sf, c))
+
+    def tail_of(m: int) -> None:
+        b = sf.blocks[m]
+        inside = sf.statement_starts(b.open + 1, b.close)
+        if inside:
+            out.add(inside[-1].start)
+            nested(inside[-1].start, b)
+
+    def walk(head: int) -> None:
+        if head in seen:
+            return
+        seen.add(head)
+        for m in _chain_members(sf, head):
+            b = sf.blocks[m]
+            if not _is_switch(sf, m):
+                tail_of(m)
+                continue
+            for st in sf.statement_starts(b.open + 1, b.close):
+                out.add(st.start)
+                nested(st.start, b)
+            for c, cb in enumerate(sf.blocks):
+                if cb.parent == m and cb.kind in ("switch-case", "switch-default"):
+                    tail_of(c)
+
+    for n, b in enumerate(sf.blocks):
+        if sf.line_of(b.head_start) <= line <= sf.line_of(b.open) and _expression_head(sf, n) is not None:
+            walk(_chain_head(sf, n))
+    return sorted(out)
+
+
 class _Finder:
     def __init__(self, sf: SourceFile, areas: list[tuple[int, int]]):
         self.sf = sf
@@ -1417,7 +1667,7 @@ class _Finder:
         if lang == "kotlin" and re.search(r"(?<![\w.])(?:it|[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\.copy\(", text):
             return
         if lang in ("kotlin", "swift"):
-            if self._last_in_closure(st):
+            if self._last_in_closure(st) or value_statement(sf, st):
                 return
             f = sf.function_at(st.start)
             if lang == "swift" and f is not None and _returns_value(f, sf) and \
@@ -1430,30 +1680,12 @@ class _Finder:
 
     def _last_in_closure(self, st: Statement) -> bool:
         sf = self.sf
-        inner = None
-        for b in sf.blocks:
-            if b.open < st.start < b.close and (inner is None or b.open > inner.open):
-                inner = b
-        if inner is None or inner.kind != "closure":
+        n = _innermost_block(sf, st.start)
+        if n is None or sf.blocks[n].kind != "closure":
             return False
-        if _first_solid(sf, st.semi_end, inner.close) >= 0:
+        if _first_solid(sf, st.semi_end, sf.blocks[n].close) >= 0:
             return False
-        head = sf.code[inner.head_start:inner.open].rstrip()
-        if head.endswith(")"):
-            depth = 0
-            i = len(head) - 1
-            while i >= 0:
-                if head[i] == ")":
-                    depth += 1
-                elif head[i] == "(":
-                    depth -= 1
-                    if depth == 0:
-                        break
-                i -= 1
-            head = head[:max(0, i)].rstrip()
-        m = re.search(r"(\w+)$", head)
-        callee = m.group(1) if m else ""
-        return callee not in _CLOSURE_LAST_OK.get(sf.language, set())
+        return _closure_result_counts(sf, n)
 
     def _kotlin_copies(self) -> None:
         sf = self.sf
@@ -1970,6 +2202,14 @@ class Board:
                 out.add(-n)
         if out:
             return out
+        # Nothing on the line, and an expression (try / if / when / switch) starts there: the compiler points at an
+        # expression whose type changed, so the sites that give its value — a dropped last statement of a branch —
+        # and those alone (not every site inside it: step 2 is there when this guess is wrong).
+        tails = set(value_tails(sf, e.line))
+        if tails:
+            out = {k for s, k in self._live_sites(e.path, dropped) if s.shape == "stmt" and s.start in tails}
+            if out:
+                return out
         # Nothing on the line: the identifier at the error, in the conditions before it in the same function
         # (a smart cast lost behind a wrapped condition).
         text = self.rendered.get(e.path, sf.source).split("\n")
