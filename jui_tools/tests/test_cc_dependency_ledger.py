@@ -817,3 +817,33 @@ def test_a_crash_in_the_session_names_the_probes_stage(world):
     [ticket] = tickets(repo)
     assert "probes" in ticket.read_text() and notified == [ticket]
     assert not (state / "shapes.json").exists()
+
+
+@pytest.mark.parametrize("old,new,is_worse", [
+    (["a"], "seen", True),              # a list became a word
+    ("all", ["a"], True),               # a word became a list
+    (["a"], {"error": "x"}, True),      # a list became an error shape
+    (["a"], "unseen", False),           # no evidence either way
+])
+def test_a_list_on_one_side_only_is_a_changed_value(old, new, is_worse):
+    assert W.worse(old, new) is is_worse
+    assert W.worse({"k": old}, {"k": new}) is is_worse          # at a dict's depth too
+
+
+def test_a_list_on_one_side_only_in_a_sampled_probe():
+    assert W.worse({"k": ["a"]}, {"k": "none"}, sampled=True) is True
+    assert W.worse({"k": "unseen"}, {"k": ["a"]}, sampled=True) is False
+
+
+def test_the_crash_ticket_reads_the_runs_clock(world, monkeypatch):
+    import datetime as dt
+    repo, state, _temp, _notified = world
+    go(world, fake_cli(), fake_fetch("2.1.303"))
+    _crash_in_compare(monkeypatch)
+    renamed = HELP.replace("-n, --name <name>", "--title <name>")
+    when = dt.datetime(2031, 5, 6, 7, 8)
+    with pytest.raises(TypeError):
+        W.run(repo, state, live=False, runner=fake_cli(help_text=renamed), fetch=fake_fetch("2.1.303"),
+              notify=lambda t: [], now=when)
+    [ticket] = tickets(repo)
+    assert ticket.name.startswith("2031-05-06-") and "reported_at: 2031-05-06 07:08" in ticket.read_text()

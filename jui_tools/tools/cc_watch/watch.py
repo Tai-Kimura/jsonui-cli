@@ -370,7 +370,9 @@ def worse(old, new, sampled: bool = False, key: str | None = None) -> bool:
     2026-12-14-cc-watch-list-shape-crash-is-silent).
     ``sampled`` (probes.SAMPLED, a probe of several runs): only a move to "none" or false is worse — all <-> some, and
     a former true read as all or some, are not. A list in a sampled probe follows the list rule above: it is taken
-    before that branch, which reads only the words of a leaf (no sampled probe returns a list today)."""
+    before that branch, which reads only the words of a leaf (no sampled probe returns a list today). A list on one
+    side only (a word or a dict on the other) is a changed value, worse, unless the other side is "unseen"; it is
+    taken there too, since a list reaching the rank lookup is the TypeError of 12-11."""
     if old == new or old is None:
         return False
     if new is None:
@@ -380,6 +382,9 @@ def worse(old, new, sampled: bool = False, key: str | None = None) -> bool:
     if isinstance(old, list) and isinstance(new, list):
         before, after = (new, old) if key in _PROBLEM_LISTS else (old, new)
         return any(x not in after for x in before)     # ==, not a set: elements may be unhashable
+    if isinstance(old, list) or isinstance(new, list):
+        # one side a list, the other a word or a dict: a changed value (worse), unless one side is no evidence
+        return _NO_EVIDENCE not in (old, new)
     if sampled and not isinstance(old, dict) and not isinstance(new, dict):
         return new in ("none", False) and old not in ("none", False, _NO_EVIDENCE)
     if _NO_EVIDENCE in (old, new):
@@ -402,9 +407,10 @@ def _last_installed(state: Path) -> str | None:
         return None
 
 
-def write_crash_ticket(repo: Path, today: str, stage: str, error: BaseException) -> Path:
+def write_crash_ticket(repo: Path, now: dt.datetime, stage: str, error: BaseException) -> Path:
     """The ticket of a run that ended in an exception: which stage, the exception's type and its one line. Named
     like a red ticket, so red_ticket_hook.sh names it too."""
+    today = now.strftime("%Y-%m-%d")
     folder = repo / "docs" / "bugs"
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / f"{today}-cc-dependency-watch-red-crashed.md"
@@ -415,7 +421,7 @@ def write_crash_ticket(repo: Path, today: str, stage: str, error: BaseException)
     line = (str(error).strip().splitlines() or [""])[0][:300]
     body = [
         "---", "library: jsonui-cli", "component: 依存の見張り（jui_tools/tools/cc_watch/watch.py）",
-        "reported_by: cc-dependency-watch（毎日の見張り、自動）", f"reported_at: {dt.datetime.now().strftime('%Y-%m-%d %H:%M')}",
+        "reported_by: cc-dependency-watch（毎日の見張り、自動）", f"reported_at: {now.strftime('%Y-%m-%d %H:%M')}",
         "kind: bug（見張りそのものが落ちた）", "status: open — 自動起票。cd が手の空いた JsonUI のセッションに振る",
         "severity: major", "---", "",
         f"# 依存の見張りが落ちた（{stage} の段、{type(error).__name__}）", "",
@@ -444,7 +450,7 @@ def run(repo: Path, state: Path, live: bool, cli: str = "claude", runner=None, f
         crashed = {"stage": stage[0], "type": type(e).__name__, "line": (str(e).strip().splitlines() or [""])[0][:300]}
         record = {"at": now.isoformat(timespec="seconds"), "crashed": crashed}
         try:                     # whatever fails here, the first exception is the one that goes on
-            ticket = write_crash_ticket(repo, today, stage[0], e)
+            ticket = write_crash_ticket(repo, now, stage[0], e)
             record["ticket"] = str(ticket)
             record["notified"] = notify(ticket)
         except Exception as e2:
