@@ -190,7 +190,7 @@ class WebEngine:
 
     # -- 07 §7.3.1, §7.3.2 --
     def prepare(self, jobs: list[Job]) -> None:
-        from .runners import _find_package, _package_json, which
+        from .native_results import _find_package, _package_json, which
         self.jobs = list(jobs)
         cfg = self.jobs[0].cfg
         self.cwd = os.path.realpath(cfg.cwd)
@@ -316,7 +316,7 @@ class WebEngine:
     def _run_once(self, job: Job, tests: list[TestRef], mutant: int, reach: bool, timeout_s: float,
                   pattern: str | None) -> RunResult:
         from . import proc
-        from .runners import read_vitest
+        from .native_results import read_vitest
         i = self._next()
         out = self._web() / "out" / f"{i}.json"
         out.unlink(missing_ok=True)

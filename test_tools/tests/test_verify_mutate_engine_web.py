@@ -50,7 +50,7 @@ class World:
             return proc.NativeResult(argv, 124 if timed_out else 0, 1500, timed_out, stdout_path, stderr_path)
 
         monkeypatch.setattr(proc, "run_native", fake)
-        monkeypatch.setattr("jsonui_test_cli.verify.runners.which", lambda name: "/usr/bin/node")
+        monkeypatch.setattr("jsonui_test_cli.verify.native_results.which", lambda name: "/usr/bin/node")
         store = SimpleNamespace(repo_root=str(self.repo), dir=str(tmp_path / "store"))
         cfg = SimpleNamespace(cwd=self.web, raw={"vitestArgs": ["--pool=forks"]})
         files = [{"path": "web/src/a.ts", "role": "implementation",
@@ -147,7 +147,7 @@ def test_the_pattern_and_the_split():
 
 def test_tool_missing(tmp_path, monkeypatch):
     repo, web = _app(tmp_path)
-    monkeypatch.setattr("jsonui_test_cli.verify.runners.which", lambda name: None)
+    monkeypatch.setattr("jsonui_test_cli.verify.native_results.which", lambda name: None)
     work = SimpleNamespace(path=tmp_path / "w", token=token())
     engine = ew.WebEngine(web, SimpleNamespace(repo_root=str(repo)), work, None, lambda j, d: {})
     job = Job("s", "web", SimpleNamespace(cwd=web, raw={}), {}, {"inputs": {"files": []}})

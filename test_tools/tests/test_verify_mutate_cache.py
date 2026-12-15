@@ -134,7 +134,7 @@ def test_an_import_inside_a_function_is_followed(tmp_path, monkeypatch):
 #: one. When unsure, a module stays in (a needless re-run is cheap; a missed one carries an old verdict).
 VERDICT_MODULES = {
     "branch_runtime_prose.py": "the branch tests' runtime text the generated tests run on",
-    "branch_tests.py": "generates the branch tests the engines run (imported by runners)",
+    "branch_tests.py": "generates the branch tests the engines run (imported by plan, expected and mutate)",
     "contract_declarations.py": "read by the test generation the engines run",
     "contracts_baseline.py": "imported by contracts_coverage.py, whose exit codes the conclusions use",
     "contracts_coverage.py": "exit codes and coverage composition mutate's conclusions use",
@@ -158,9 +158,10 @@ VERDICT_MODULES = {
     "verify/mutant_switch.py": "the switch's runtime and reach (5.7, 6)",
     "verify/mutate.py": "K, the baselines, the strategy and the conclusions (8-11)",
     "verify/mutate_types.py": "the verdict and result types (9.2)",
+    "verify/native_results.py": "the native tools' result readers, failure and duration rules, error lines and the "
+                                "simulator pick the engines use (7, 7.1)",
     "verify/plan.py": "the pairs, the app rules, the tree lock and which raw result is a unit case (mutate's 2-4)",
     "verify/proc.py": "starting the test processes (7)",
-    "verify/runners.py": "the test commands and their result readers (7)",
     "verify/workdir.py": "the temporary copy the tests run in (7.2)",
 }
 
@@ -180,10 +181,12 @@ def test_the_verdict_module_list_is_fixed():
 
 
 #: 07 §12.2: verify run's own code, which mutate's verdict modules do not import (not even inside a function): the
-#: coverage reading and the unexecuted branches go through run_coverage.py, which only run.py imports, and what mutate
-#: shares with verify run is in plan.py. These are in neither list: unreached, not excluded.
+#: coverage reading and the unexecuted branches go through run_coverage.py, which only run.py imports, what mutate
+#: shares with verify run is in plan.py, and the native tools' readers mutate uses are in native_results.py, so
+#: runners.py (the argv builders, the Runner classes, the kept DerivedData, the standard-error block) is verify run's
+#: alone. These are in neither list: unreached, not excluded.
 NOT_REACHED = {"verify/run.py", "verify/coverage.py", "verify/unexecuted.py", "verify/run_coverage.py",
-               "verify/inputs.py"}
+               "verify/inputs.py", "verify/runners.py"}
 
 
 def test_verify_runs_own_code_is_not_reached():
@@ -194,10 +197,20 @@ def test_verify_runs_own_code_is_not_reached():
     assert all((root / m).is_file() for m in NOT_REACHED)   # no stale name hiding a rename
 
 
+def test_no_verdict_module_imports_runners():
+    """07 §12.2: an engine, plan.py or any module they reach takes what it shares with verify run from
+    native_results.py; runners.py imports those names back, never the other way."""
+    root = mt._package_root()
+    importers = [m for m in mt.verdict_modules() if "verify/runners.py" in mt._imports_of(root / m, root)]
+    assert not importers, f"a verdict module imports verify/runners.py: {importers}"
+    assert "verify/native_results.py" in mt._imports_of(root / "verify" / "runners.py", root)
+
+
 def test_runners_never_imports_the_coverage_code():
     root = mt._package_root()
-    assert not {"verify/coverage.py", "verify/unexecuted.py", "verify/run_coverage.py"} & \
-        mt._imports_of(root / "verify" / "runners.py", root)
+    for m in ("runners.py", "native_results.py"):
+        assert not {"verify/coverage.py", "verify/unexecuted.py", "verify/run_coverage.py", "verify/runners.py"} & \
+            mt._imports_of(root / "verify" / m, root), m
     assert not {"verify/run.py", "verify/coverage.py", "verify/unexecuted.py", "verify/run_coverage.py"} & \
         mt._imports_of(root / "verify" / "plan.py", root)
 

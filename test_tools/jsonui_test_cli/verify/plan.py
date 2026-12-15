@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import config as vconfig
-from . import proc, runners
+from . import native_results, proc
 
 ORDER = ("web", "android", "ios")
 
@@ -176,6 +176,6 @@ def _unit_matches(platform: str, raw, file: str, container: str | None, case: st
         if (inner or tail) != container:
             return False
         if file not in packages:
-            packages[file] = runners.kotlin_package(file)
+            packages[file] = native_results.kotlin_package(file)
         return head == packages[file] and _as_declared("android", raw.name) == case
     return raw.container == container and _discoverable("ios", _as_declared("ios", raw.name)) == case

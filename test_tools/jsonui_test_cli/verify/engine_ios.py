@@ -86,7 +86,7 @@ def only_testing(target: str, tests: list[TestRef], baseline: bool, unit_classes
 def read_bundle(bundle: Path, capture) -> list | None:
     """The result bundle's tests (07 §7.5.2 step 3): Passed and Expected Failure are passed, Failed is failed, any
     other result is none. None when xcresulttool cannot read it (the run is a crash; the xcodebuild log is not read)."""
-    from .runners import xcresult_results
+    from .native_results import xcresult_results
     code, out, _err = capture(["xcrun", "xcresulttool", "get", "test-results", "tests", "--path", str(bundle),
                                "--compact"])
     if code != 0:
@@ -215,7 +215,7 @@ class IosEngine:
     # -- 07 §7.5.1 --
     def prepare(self, jobs: list[Job]) -> None:
         from . import proc
-        from .runners import pick_simulator
+        from .native_results import pick_simulator
         self.jobs = list(jobs)
         cfg = self.jobs[0].cfg
         self.raw = cfg.raw
@@ -273,7 +273,7 @@ class IosEngine:
             logs = tail(o, e, limit=10 ** 9)
             errors = compile_errors(logs, self._record)
             if res.timed_out or not errors:
-                from .runners import build_failed_text
+                from .native_results import build_failed_text
                 raise JobFailed(None, "build-failed", build_failed_text("ios", res.exit, o, e))
             outside = next((x for x in errors if x.path is None), None)
             if outside is not None:
@@ -294,7 +294,7 @@ class IosEngine:
 
     def _simulator(self, pick_simulator) -> None:
         """07 §7.5.1 step 2: a simulator of its own, of the same device type and runtime as the configured one."""
-        from .runners import PlatformCannotStart
+        from .native_results import PlatformCannotStart
         code, out, err = self._capture(["xcrun", "simctl", "list", "devices", "-j"])
         try:
             listed = json.loads(out) if code == 0 else {}
@@ -448,7 +448,7 @@ class IosEngine:
         got_reach = None
         if reach_path is not None:
             got_reach = ms.read_reach(reach_path, list(tests), "ios", self.unmarked_refs(tests))
-        from .runners import native_line_of
+        from .native_results import native_line_of
         return RunResult(process, verdicts, res.duration_ms / 1000, got_reach, tail(o, e),
                          raw=list(rows or []) if baseline else None, reach_file=reach_path, exit=res.exit,
                          error_line=native_line_of("ios", o, e) if not rows else None)

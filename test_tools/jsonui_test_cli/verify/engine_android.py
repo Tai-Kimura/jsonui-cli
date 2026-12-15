@@ -357,7 +357,7 @@ class AndroidEngine:
             logs = tail(so, se, limit=10 ** 9)
             errors = compile_errors(logs, self._record)
             if res.timed_out or not errors:
-                from .runners import build_failed_text
+                from .native_results import build_failed_text
                 raise JobFailed(None, "build-failed", build_failed_text("android", res.exit, so, se))
             outside = next((e for e in errors if e.path is None), None)
             if outside is not None:
@@ -402,7 +402,7 @@ class AndroidEngine:
 
     def _mark_tests(self) -> None:
         """Row marks in the copy's test files (07 §6.5): the generated branch tests and the unit-test sites."""
-        from .runners import _kotlin_nested, kotlin_package
+        from .native_results import _kotlin_nested, kotlin_package
         repo = os.path.realpath(self.store.repo_root)
         done: set[str] = set()
         users: dict[str, list[str]] = {}   # record path -> every pair (screen) that uses the file
@@ -451,7 +451,7 @@ class AndroidEngine:
     def run(self, job: Job, tests: list[TestRef], mutant: int, reach: bool, timeout_s: float) -> RunResult:
         import glob
         from . import proc
-        from .runners import read_gradle_xml
+        from .native_results import read_gradle_xml
         baseline = reach   # the first baseline is the only run that records its reach (07 §8)
         i = self._next()
         reach_path = self._work() / "reach" / f"{i}.tsv" if reach else None
@@ -509,7 +509,7 @@ class AndroidEngine:
         got_reach = None
         if reach_path is not None:
             got_reach = ms.read_reach(reach_path, list(tests), "android", self.unmarked_refs(tests))
-        from .runners import native_line_of
+        from .native_results import native_line_of
         return RunResult(process, verdicts, wall, got_reach, tail(so, se), raw=raw if baseline else None,
                          errors=errors, reach_file=reach_path, exit=res.exit,
                          error_line=native_line_of("android", so, se) if not found else None)
