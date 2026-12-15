@@ -16,6 +16,7 @@ import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Iterator
 
 # 07 §12.2: what verify mutate shares lives in native_results.py (a verdict module); this file is verify run's own
@@ -90,11 +91,12 @@ def web_argv(cfg, node: str, vitest_entry: Path, files: list[str], out: Path, co
     return argv + list(cfg.raw.get("vitestArgs", []))
 
 
-#: The init script 06 §6.4 writes once per `verify run` (the text exactly as the chapter has it).
+#: The init script 06 §6.4 writes once per `verify run` (the text exactly as the chapter has it): one JacocoReport task
+#: per screen of a batch, read from JSONUI_VERIFY_GRADLE_REPORTS, and jsonuiVerifyJacocoReports over them all.
 ANDROID_INIT_SCRIPT = """// Written by `jsonui-test verify run` into its per-run directory. Not part of the project.
 import groovy.json.JsonSlurper
 
-def cfgPath = System.getenv("JSONUI_VERIFY_GRADLE_CONFIG")
+def cfgPath = System.getenv("JSONUI_VERIFY_GRADLE_REPORTS")
 if (cfgPath != null) {
     def cfg = new JsonSlurper().parse(new File(cfgPath))
     gradle.projectsEvaluated {
@@ -103,25 +105,32 @@ if (cfgPath != null) {
             throw new GradleException("jsonui-test verify: no project " + cfg.projectPath)
         }
         if (!p.pluginManager.hasPlugin("jacoco")) {
-            new File(cfg.unavailable).text = "the jacoco plugin is not applied to " + cfg.projectPath
-            p.tasks.register("jsonuiVerifyJacocoReport")
+            cfg.reports.each { r -> new File(r.unavailable).text = "the jacoco plugin is not applied to " + cfg.projectPath }
+            p.tasks.register("jsonuiVerifyJacocoReports")
             return
         }
-        p.tasks.register("jsonuiVerifyJacocoReport", JacocoReport) { t ->
-            t.executionData.setFrom(p.files(cfg.exec))
-            t.classDirectories.setFrom(p.files(cfg.classDirs))
-            t.sourceDirectories.setFrom(p.files(cfg.sourceDirs))
-            t.reports.xml.required.set(true)
-            t.reports.xml.outputLocation.set(new File(cfg.xml))
-            t.reports.html.required.set(false)
-            t.reports.csv.required.set(false)
-            t.onlyIf { new File(cfg.exec).exists() }
-            t.mustRunAfter(p.tasks.named(cfg.taskName))
-            t.doFirst { println("jsonui-test verify: jacoco class directories: " + t.classDirectories.files.join(", ")) }
+        def names = []
+        cfg.reports.eachWithIndex { r, i ->
+            def name = "jsonuiVerifyJacocoReport" + (i + 1)
+            names << name
+            p.tasks.register(name, JacocoReport) { t ->
+                t.executionData.setFrom(p.files(r.exec))
+                t.classDirectories.setFrom(p.files(cfg.classDirs))
+                t.sourceDirectories.setFrom(p.files(cfg.sourceDirs))
+                t.reports.xml.required.set(true)
+                t.reports.xml.outputLocation.set(new File(r.xml))
+                t.reports.html.required.set(false)
+                t.reports.csv.required.set(false)
+                t.onlyIf { new File(r.exec).exists() }
+                t.doFirst { println("jsonui-test verify: jacoco class directories: " + t.classDirectories.files.join(", ")) }
+            }
         }
+        p.tasks.register("jsonuiVerifyJacocoReports") { it.dependsOn(names) }
     }
 }
 """
+#: 06 §6.4: the screens whose tests ran before one Gradle makes their reports
+REPORT_BATCH = 8
 #: Gradle's stderr when the project's Gradle and AGP do not work together for unit-test coverage (06 §6.4).
 GRADLE_AGP_HINT = (" — the project's Gradle and Android Gradle Plugin versions do not work together for unit-test"
                    " coverage (seen with Gradle 8.14 and AGP 8.13); use the Gradle version that AGP pairs with")
@@ -132,26 +141,38 @@ def gradle_agp_mismatch(stderr: str) -> bool:
     return any("jacocoCoverageOutputFile" in line and "is not supported" in line for line in stderr.splitlines())
 
 
-def android_report_task(project_path: str) -> str:
-    return ":jsonuiVerifyJacocoReport" if project_path == ":" else project_path + ":jsonuiVerifyJacocoReport"
+def android_reports_task(project_path: str) -> str:
+    return ":jsonuiVerifyJacocoReports" if project_path == ":" else project_path + ":jsonuiVerifyJacocoReports"
 
 
-def android_argv(cfg, classes: list[str], run_dir: Path, coverage: bool, rerun: bool = True) -> list[str]:
-    """./gradlew <gradleArgs> --continue --no-build-cache [--init-script …] <task> [--rerun] --tests … [report] (06 §6.4)."""
-    from .config import android_task
-    raw = cfg.raw
-    task = android_task(raw["task"])
-    argv = ["./gradlew", *list(raw.get("gradleArgs") or []), "--continue", "--no-build-cache"]
-    if coverage:
-        argv += ["--init-script", str(Path(run_dir) / "android" / "verify.init.gradle")]
-    argv.append(raw["task"])
+def android_argv(cfg, classes: list[str], rerun: bool = True) -> list[str]:
+    """./gradlew <gradleArgs> --continue --no-build-cache <task> [--rerun] --tests … (06 §6.4): a screen's tests only,
+    with no init script and no report task (the reports are made for several screens at once, android_reports_argv)."""
+    argv = ["./gradlew", *list(cfg.raw.get("gradleArgs") or []), "--continue", "--no-build-cache", cfg.raw["task"]]
     if rerun:
         argv.append("--rerun")
     for c in classes:
         argv += ["--tests", c]
-    if coverage:
-        argv.append(android_report_task(task.project_path))
     return argv
+
+
+def android_reports_argv(cfg, run_dir: Path) -> list[str]:
+    """06 §6.4 "報告をまとめる" step 4: ./gradlew <gradleArgs> --continue --no-build-cache --init-script <run>/android/
+    verify.init.gradle <projectPath>:jsonuiVerifyJacocoReports — no test task is named."""
+    from .config import android_task
+    task = android_task(cfg.raw["task"])
+    return ["./gradlew", *list(cfg.raw.get("gradleArgs") or []), "--continue", "--no-build-cache",
+            "--init-script", str(Path(run_dir) / "android" / "verify.init.gradle"),
+            android_reports_task(task.project_path)]
+
+
+@dataclass
+class ReportRun:
+    """One Gradle that made the reports of a batch (06 §6.4 "報告をまとめる")."""
+    exit: int
+    timed_out: bool
+    duration_ms: int
+    line: str | None          # 06 §14.4's line from its stdout and stderr (None: the output was empty)
 
 
 def ios_argv(cfg, udid: str, classes: list[str], derived_data: Path, out: Path, coverage: bool,
@@ -503,37 +524,23 @@ class AndroidRunner(Runner):
             raise PairCannotStart(e.args[0]) from None
 
     def _execute(self, job):
-        import json
         import time
         from . import proc
-        task, results, exec_path, class_dirs = self._paths(job)
+        _task, results, exec_path, _dirs = self._paths(job)
         classes, reasons = android_classes(job)
         out = Path(job.out)
         out.mkdir(parents=True, exist_ok=True)
-        extra = {}
-        if job.coverage:
-            init = Path(job.run_dir) / "android" / "verify.init.gradle"
-            if not init.exists():   # once per verify run
-                init.parent.mkdir(parents=True, exist_ok=True)
-                init.write_text(ANDROID_INIT_SCRIPT, encoding="utf-8")
-            cfg_path = out / "gradle-config.json"
-            cfg_path.write_text(json.dumps({
-                "projectPath": task.project_path, "taskName": task.task_name, "exec": str(exec_path),
-                "classDirs": class_dirs, "sourceDirs": [str(r) for r in job.cfg.source_roots],
-                "xml": str(out / "jacoco.xml"), "unavailable": str(out / "jacoco-unavailable.txt")}, indent=2),
-                encoding="utf-8")
-            extra["JSONUI_VERIFY_GRADLE_CONFIG"] = str(cfg_path)
-        env = proc.child_env(extra)
+        env = proc.child_env({})
         at = proc.utc_now()
         started = time.time()
-        argv = android_argv(job.cfg, classes, job.run_dir, job.coverage)
+        argv = android_argv(job.cfg, classes)
         res = _run_native(argv, cwd=Path(job.cfg.cwd), env=env, timeout_sec=job.timeout_sec,
                           stdout_path=out / "stdout.log", stderr_path=out / "stderr.log")
         total_ms = res.duration_ms
         stderr = _read_text(out / "stderr.log")
         if not res.timed_out and "Unknown command-line option '--rerun'" in stderr:
             # an older Gradle: once more without --rerun (step 3 removed the outputs, so the task is not up to date)
-            argv = android_argv(job.cfg, classes, job.run_dir, job.coverage, rerun=False)
+            argv = android_argv(job.cfg, classes, rerun=False)
             res = _run_native(argv, cwd=Path(job.cfg.cwd), env=env, timeout_sec=job.timeout_sec,
                               stdout_path=out / "stdout.log", stderr_path=out / "stderr.log")
             total_ms += res.duration_ms
@@ -546,9 +553,38 @@ class AndroidRunner(Runner):
             job.notes.append(offline.lstrip("> ").strip())
         read = read_gradle_xml(results, classes, started, notes=job.notes)
         rows = [r for v in read.values() if v for r in v]
+        exec_found = job.coverage and exec_path.exists()
+        if exec_found:
+            # 06 §6.4: the next screen's step 3 removes <jacoco.exec>; the batched report reads this copy
+            shutil.copy2(exec_path, out / "jacoco.exec")
+        # exec_found: whether this screen's run left an exec (§8.2 1), decided now — when the report is read, the
+        # configured path may hold a later screen's
         return Execution(command=list(argv), exit=res.exit, at=at, duration_ms=total_ms, timed_out=res.timed_out,
                          results=rows or None, unit_reasons=reasons,
-                         state={"exec": exec_path, "xml": out / "jacoco.xml"})
+                         state={"exec": exec_path, "exec_found": exec_found, "xml": out / "jacoco.xml"})
+
+    def report(self, cfg, run_dir: Path, jobs: list, n: int, timeout_sec) -> ReportRun:
+        """06 §6.4 "報告をまとめる" steps 3-5: reports-<n>.json for the jobs (each with <out>/jacoco.exec), one Gradle
+        that runs jsonuiVerifyJacocoReports, its logs in <run>/android/reports-<n>.*.log."""
+        from . import proc
+        _task, _results, _exec_path, class_dirs = self._paths(SimpleNamespace(cfg=cfg))
+        android = Path(run_dir) / "android"
+        proc.make_dirs(Path(run_dir), android)
+        init = android / "verify.init.gradle"
+        if not init.exists():   # once per verify run
+            init.write_text(ANDROID_INIT_SCRIPT, encoding="utf-8")
+        cfg_path = android / f"reports-{n}.json"
+        cfg_path.write_text(json.dumps({
+            "projectPath": _task.project_path, "classDirs": class_dirs,
+            "sourceDirs": [str(r) for r in cfg.source_roots],
+            "reports": [{"exec": str(Path(j.out) / "jacoco.exec"), "xml": str(Path(j.out) / "jacoco.xml"),
+                         "unavailable": str(Path(j.out) / "jacoco-unavailable.txt")} for j in jobs]}, indent=2),
+            encoding="utf-8")
+        stdout_path, stderr_path = android / f"reports-{n}.stdout.log", android / f"reports-{n}.stderr.log"
+        res = _run_native(android_reports_argv(cfg, run_dir), cwd=Path(cfg.cwd),
+                          env=proc.child_env({"JSONUI_VERIFY_GRADLE_REPORTS": str(cfg_path)}),
+                          timeout_sec=timeout_sec, stdout_path=stdout_path, stderr_path=stderr_path)
+        return ReportRun(res.exit, res.timed_out, res.duration_ms, native_line_of("android", stdout_path, stderr_path))
 
 
 def _read_text(path: Path) -> str:

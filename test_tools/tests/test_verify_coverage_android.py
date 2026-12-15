@@ -112,14 +112,18 @@ def _cfg(**raw):
 
 
 def test_the_argv():
-    assert runners.android_argv(_cfg(), [FQ, "com.example.u.*$Inner"], Path("/run"), True) == [
-        "./gradlew", "--continue", "--no-build-cache", "--init-script", "/run/android/verify.init.gradle",
-        ":app:testDebugUnitTest", "--rerun", "--tests", FQ, "--tests", "com.example.u.*$Inner",
-        ":app:jsonuiVerifyJacocoReport"]
-    assert runners.android_argv(_cfg(gradleArgs=["--offline"], task=":testDebugUnitTest"), [FQ], Path("/run"), False,
-                                rerun=False) == [
+    """06 §6.4: a screen's Gradle names its test task only (no init script, no report task); the reports' Gradle
+    names jsonuiVerifyJacocoReports only (no test task)."""
+    assert runners.android_argv(_cfg(), [FQ, "com.example.u.*$Inner"]) == [
+        "./gradlew", "--continue", "--no-build-cache",
+        ":app:testDebugUnitTest", "--rerun", "--tests", FQ, "--tests", "com.example.u.*$Inner"]
+    assert runners.android_argv(_cfg(gradleArgs=["--offline"], task=":testDebugUnitTest"), [FQ], rerun=False) == [
         "./gradlew", "--offline", "--continue", "--no-build-cache", ":testDebugUnitTest", "--tests", FQ]
-    assert runners.android_report_task(":") == ":jsonuiVerifyJacocoReport"
+    assert runners.android_reports_argv(_cfg(gradleArgs=["--offline"]), Path("/run")) == [
+        "./gradlew", "--offline", "--continue", "--no-build-cache", "--init-script", "/run/android/verify.init.gradle",
+        ":app:jsonuiVerifyJacocoReports"]
+    assert runners.android_reports_task(":") == ":jsonuiVerifyJacocoReports"
+    assert runners.android_reports_task(":lib:core") == ":lib:core:jsonuiVerifyJacocoReports"
 
 
 def test_the_xml_of_this_run_only(tmp_path):

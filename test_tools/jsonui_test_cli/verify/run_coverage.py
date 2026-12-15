@@ -21,7 +21,8 @@ def _web_arms(runner, job, cov, file_coverage, path, source, extents):
 
 
 def _android_read(runner, job, execution, ctx):
-    result = coverage.read_android(job.out, ctx, exec_path=(execution.state or {}).get("exec"))
+    state = execution.state or {}
+    result = coverage.read_android(job.out, ctx, exec_path=state.get("exec"), exec_found=state.get("exec_found"))
     job.notes.extend(getattr(result, "notes", []))   # "jacoco: <n> source file(s) could not be resolved"
     return result
 

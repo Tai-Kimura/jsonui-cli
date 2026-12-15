@@ -259,6 +259,20 @@ def _compose_platform(p: PlatformSummary) -> None:
         p.exit, p.verdict = 0, "not_applicable"
 
 
+@dataclass
+class _Waiting:
+    """06 §6.4 "報告をまとめる": an Android pair whose tests ran and whose coverage reading (step 7 on) waits for the
+    batched report; `gen` is the pair's own steps, paused there."""
+    screen: str
+    gen: object
+    clock: run_timings.Clock
+    started: float
+    job: object = None
+    execution: object = None
+    paused: float = 0.0
+    waited_ms: int = 0
+
+
 class _Session:
     def __init__(self, app_dir, plan, store, base, run_dir, coverage, timeout, lock_wait, say, *,
                  named_platforms):
@@ -277,6 +291,7 @@ class _Session:
         self._mocks = None
         self._launch = None   # 06 §11.6: the iOS launch-only run of this verify run
         self._clock: run_timings.Clock | None = None   # the pair being run
+        self._reports = 0     # 06 §6.4: the batched reports of this verify run (reports-<n>)
         self.mocks_dir = vconfig.mocks_dir(app_dir)
 
     @property
@@ -318,6 +333,27 @@ class _Session:
             else:
                 pending_na.append(line)
 
+        def settle(pair: PairSummary, at: int | None = None) -> None:
+            """A pair's outcome into out.screens (at its place when it waited for a batched report) and its lines."""
+            if pair.verdict == "cannot_start":
+                _err(f"verify run: [{platform}] {pair.screen}: cannot start — {pair.notes[0]}")
+                flush()
+            elif pair.verdict == "not_applicable":
+                pair = PairSummary(pair.screen, 0, "not_applicable", notes=[pair.notes[0]])   # as not_applicable()
+                line = f"[{platform}] {pair.screen}: not applicable ({pair.notes[0]})"
+                if shown:
+                    self.say(line)
+                else:
+                    pending_na.append(line)
+            else:
+                flush()
+                for line in self._pair_lines(platform, pair):
+                    self.say(line)
+            if at is None:
+                out.screens.append(pair)
+            else:
+                out.screens.insert(at, pair)
+
         def the_rest(reason: str) -> None:
             # A pair that was not applicable stays so; only the pairs that would have run cannot start.
             done = {s.screen for s in out.screens}
@@ -355,23 +391,27 @@ class _Session:
             try:
                 with proc.lock(self.base, _tree_lock_name(self.app_dir, platform), self.lock_wait):
                     with runner.session(self.base, cfg, self.run_dir, self.lock_wait):
-                        for screen, kind, reason in rows:
-                            if kind == "cannot":
-                                cannot(screen, reason)
-                            elif kind == "na":
-                                not_applicable(screen, reason)
-                            else:
-                                pair = self.run_pair(platform, screen, cfg, runner)
-                                if pair.verdict == "cannot_start":
-                                    cannot(screen, pair.notes[0])
-                                    out.screens[-1] = pair
-                                elif pair.verdict == "not_applicable":
-                                    not_applicable(screen, pair.notes[0])
+                        waiting: list[tuple[int, _Waiting]] = []   # (where in out.screens, the pair)
+                        try:
+                            for screen, kind, reason in rows:
+                                if kind == "cannot":
+                                    cannot(screen, reason)
+                                elif kind == "na":
+                                    not_applicable(screen, reason)
                                 else:
-                                    out.screens.append(pair)
-                                    flush()
-                                    for line in self._pair_lines(platform, pair):
-                                        self.say(line)
+                                    got = self.run_pair(platform, screen, cfg, runner)
+                                    if isinstance(got, _Waiting):
+                                        waiting.append((len(out.screens), got))
+                                        if len(waiting) >= runners.REPORT_BATCH:
+                                            self._report_batch(platform, cfg, runner, waiting, out, settle)
+                                    else:
+                                        settle(got)
+                        except runners.PlatformCannotStart:
+                            # the pairs whose tests ran still get their reports and records
+                            self._report_batch(platform, cfg, runner, waiting, out, settle)
+                            raise
+                        # 06 §6.4: after the platform's last screen, however few are waiting
+                        self._report_batch(platform, cfg, runner, waiting, out, settle)
             except proc.LockBusy as e:
                 the_rest(str(e))
             except runners.PlatformCannotStart as e:
@@ -396,21 +436,65 @@ class _Session:
 
     # -- one pair (06 §4.3) --
 
-    def run_pair(self, platform: str, screen: str, cfg, runner) -> PairSummary:
+    def run_pair(self, platform: str, screen: str, cfg, runner) -> PairSummary | _Waiting:
+        """The pair's outcome, or, for an Android pair with coverage, _Waiting: its tests ran and the rest (step 7's
+        coverage on) goes on after the batched report (06 §6.4), through _resume."""
         started = time.monotonic()
-        self._clock = clock = run_timings.Clock(started=started)
+        w = _Waiting(screen, self._run_pair(platform, screen, cfg, runner), run_timings.Clock(started=started),
+                     started)
+        return self._step(platform, w)
+
+    def _resume(self, platform: str, w: _Waiting) -> PairSummary:
+        # 06 §6.9: the wait for the batched report and the report itself are in no pair's afterMs or durationMs
+        w.waited_ms = int((time.monotonic() - w.paused) * 1000)
+        w.clock.not_after_ms += w.waited_ms
+        return self._step(platform, w)
+
+    def _step(self, platform: str, w: _Waiting) -> PairSummary | _Waiting:
+        self._clock = w.clock
         try:
-            pair = self._run_pair(platform, screen, cfg, runner)
+            try:
+                w.job, w.execution = w.gen.send(None)
+            except StopIteration as stop:
+                pair = stop.value
+            else:
+                w.paused = time.monotonic()
+                return w
         except (_CannotStart, runners.PairCannotStart) as e:
-            pair = PairSummary(screen, EXIT_CANNOT_START, "cannot_start", notes=[str(e.args[0])])
+            pair = PairSummary(w.screen, EXIT_CANNOT_START, "cannot_start", notes=[str(e.args[0])])
         except NotImplementedError as e:
-            pair = PairSummary(screen, EXIT_CANNOT_START, "cannot_start",
+            pair = PairSummary(w.screen, EXIT_CANNOT_START, "cannot_start",
                                notes=[f"{platform} is not supported by this build yet ({e})"])
-        pair.duration_ms = int((time.monotonic() - started) * 1000)
+        finally:
+            self._clock = None
+        pair.duration_ms = int((time.monotonic() - w.started) * 1000) - w.waited_ms
         if pair.phases is None and pair.verdict != "not_applicable":
-            pair.phases = run_timings.phases(clock)
-        self._clock = None
+            pair.phases = run_timings.phases(w.clock)
         return pair
+
+    def _report_batch(self, platform: str, cfg, runner, waiting: list, out: PlatformSummary, settle) -> None:
+        """06 §6.4 "報告をまとめる": one Gradle for the waiting pairs that have an exec and did not time out (none, no
+        Gradle), its time in sharedMs.coverageReportMs (§6.9), then each pair's steps from 7 on, in screen order."""
+        if not waiting:
+            return
+        batch = list(waiting)
+        waiting.clear()
+        targets = [w for _at, w in batch if not w.execution.timed_out and (Path(w.job.out) / "jacoco.exec").exists()]
+        if targets:
+            self._reports += 1
+            timeout = self.timeout or cfg.timeout_sec
+            rep = runner.report(cfg, self.run_dir, [w.job for w in targets], self._reports, timeout)
+            _err(f"verify run: [{platform}] coverage report for {len(targets)} screen(s): "
+                 f"{rep.duration_ms / 1000:.1f}s")
+            out.shared_ms["coverageReportMs"] = (out.shared_ms.get("coverageReportMs") or 0) + rep.duration_ms
+            for w in targets:
+                if rep.timed_out:
+                    w.execution.coverage_reason = f"the coverage report run timed out after {timeout}s"
+                elif rep.exit != 0 and not (Path(w.job.out) / "jacoco.xml").exists():
+                    w.execution.coverage_reason = (f"the coverage report run failed (exit {rep.exit})"
+                                                   + (f": {rep.line}" if rep.line else ""))
+        for i, (at, w) in enumerate(batch):
+            settle(self._resume(platform, w), at + i)
 
     def _run_pair(self, platform: str, screen: str, cfg, runner) -> PairSummary:
         from ..branch_tests import (
@@ -523,6 +607,9 @@ class _Session:
             sum(1 for u in unit_rows if u["status"] == "skipped")
         skipped = skipped_count > 0
         no_result = not execution.results
+        if self.coverage and isinstance(runner, runners.AndroidRunner):
+            # 06 §6.4: the coverage reading (step 7 on) waits for the batched report of this screen's exec
+            yield job, execution
 
         cov_ctx = CoverageContext(self.store.repo_root, cfg.source_roots, vm_candidates, bool(
             [t for t in expected if not t.control]))

@@ -134,8 +134,10 @@ def _declared_package(path: Path) -> str | None:
     return kotlin_package(path)
 
 
-def read_android(out: Path, ctx: CoverageContext, exec_path: Path | None = None) -> CoverageResult:
-    """<out>/jacoco.xml (06 §8.2): {line: (mi, ci, mb, cb)} per source file, resolved through the source roots."""
+def read_android(out: Path, ctx: CoverageContext, exec_path: Path | None = None,
+                 exec_found: bool | None = None) -> CoverageResult:
+    """<out>/jacoco.xml (06 §8.2): {line: (mi, ci, mb, cb)} per source file, resolved through the source roots.
+    exec_found: whether the screen's run left exec_path (06 §6.4: known at the run; None = look at exec_path now)."""
     import xml.etree.ElementTree as ET
     out = Path(out)
     xml = out / "jacoco.xml"
@@ -143,7 +145,7 @@ def read_android(out: Path, ctx: CoverageContext, exec_path: Path | None = None)
         unavailable = out / "jacoco-unavailable.txt"
         if unavailable.exists():
             return unmeasured(unavailable.read_text(encoding="utf-8", errors="replace").strip())
-        if exec_path is not None and not Path(exec_path).exists():
+        if exec_path is not None and not (exec_found if exec_found is not None else Path(exec_path).exists()):
             return unmeasured(f"no JaCoCo execution data at {exec_path} — enable unit-test coverage for the variant "
                               "or correct test.verify.android.jacoco.exec")
         return unmeasured("the JaCoCo report was not written (see the Gradle log)")

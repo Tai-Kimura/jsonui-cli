@@ -768,7 +768,12 @@ declares `branchContracts` or `unitContracts`, and `_app`; `--platform` to the
 config's `platforms`. Before running, the generated files must be current
 (`generate branch-tests --check`); a stale tree cannot start. `verify run`
 changes nothing in the project: it reads the sources, the specs and the
-generated files, and its temporary files go under the record base.
+generated files, and its temporary files go under the record base. On Android
+the tests run once per screen, and the JaCoCo reports are made afterwards for
+up to 8 screens in one Gradle (`verify run: [android] coverage report for <k>
+screen(s): <s>s` on standard error; `--json` gives its time as
+`platforms[].sharedMs.coverageReportMs`); a screen's record is written after its
+report, so a run stopped before then writes none for the screens still waiting.
 
 `verify status` reads the records, the specs and the generated files and
 hashes the current tree; it runs nothing. One item is one test per platform
