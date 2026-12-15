@@ -253,7 +253,9 @@ def _head_start(code: str, open_pos: int, language: str | None = None) -> int:
 def _func_name(text: str, language: str, parent_kind: str | None) -> str | None:
     if language == "kotlin":
         m = _KOTLIN_FUNC.search(text)
-        return m.group(1) if m else None
+        if m is None or not _kotlin_block_body(text, m.end() - 1):
+            return None
+        return m.group(1)
     if language == "swift":
         m = _SWIFT_FUNC.search(text)
         if m:
@@ -269,6 +271,34 @@ def _func_name(text: str, language: str, parent_kind: str | None) -> str | None:
             return m.group(1)
     m = _TS_FUNCTION.search(text)
     return m.group(1) if m else None
+
+
+def _kotlin_block_body(text: str, paren: int) -> bool:
+    """The "{" after this head is the function's own body: the parameter list closes in the head, and no "=" at
+    depth 0 follows it (`fun f(): T =\n  xs.map { … }` is an expression body whose first lambda's "{" ends the head,
+    and `fun f(block: () -> Unit = {})`'s "{}" is a default argument's lambda)."""
+    depth = 0
+    close = None
+    for j in range(paren, len(text)):
+        if text[j] == "(":
+            depth += 1
+        elif text[j] == ")":
+            depth -= 1
+            if depth == 0:
+                close = j
+                break
+    if close is None:
+        return False
+    depth = 0
+    for j in range(close + 1, len(text)):
+        ch = text[j]
+        if ch in "(<[":
+            depth += 1
+        elif ch in ")>]" and depth > 0 and not (ch == ">" and text[j - 1] == "-"):
+            depth -= 1
+        elif ch == "=" and depth == 0 and text[j + 1:j + 2] != "=" and text[j - 1:j] not in ("!", "<", ">", "="):
+            return False
+    return True
 
 
 def _classify(text: str, language: str, parent_kind: str | None) -> tuple[str, str | None]:

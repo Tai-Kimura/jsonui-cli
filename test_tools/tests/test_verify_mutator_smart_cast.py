@@ -1,5 +1,6 @@
-"""Kotlin conditions whose smart cast the switch would cut (07 §5), and the recovery that still follows the identifier
-when the line has sites of its own (07 §7.6 step 1).
+"""Kotlin conditions whose smart cast the switch would cut (07 §5), the recovery that still follows the identifier
+when the line has sites of its own (07 §7.6 step 1), and Kotlin expression-body functions, whose first lambda's "{"
+is no function body (§5.7 item 5).
 
 The switch wraps a condition in an `if` expression — `if ((if (on(k)) (!(c)) else (c)))` — for every condition
 operator. Kotlin carries no smart cast through the value of an `if` expression, so code after `item != null`,
@@ -12,6 +13,7 @@ import re
 import pytest
 
 from jsonui_test_cli.verify import mutator as M
+from jsonui_test_cli.verify import source_scan
 from jsonui_test_cli.verify.mutate_types import CompileError
 
 from tests import _verify_mutator as F
@@ -141,3 +143,58 @@ def test_recover_step1_without_a_matching_condition_is_unchanged():
     on_line = {k for k, s in board.by_k.items() if sf.line_of(s.start) == 4}
     err = CompileError(KT, 4, 40, "type mismatch", "/x")
     assert board.recover([err], 1, set()) == on_line
+
+
+# --- §5.7 item 5: a Kotlin expression body has no "{" of its own ---
+
+EXPR = ("class XViewModel {\n    companion object {\n"
+        "        fun options(context: Context): List<Pair<String, String>> =\n"
+        "            labels.map { (value, resId) -> value to context.getString(resId) }\n"
+        "        fun plain(xs: List<Int>): List<Int> =\n            xs.map { it + 1 }\n"
+        "        fun pairs(xs: List<Int>) = xs.map { a -> a to a }\n"
+        "        fun withDefault(block: () -> Unit = {}) {\n            block()\n        }\n"
+        "        fun typed(x: Int = 1): Map<String, Int> {\n            return mapOf(\"a\" to x)\n        }\n"
+        "        fun lambdaType(): (Int) -> Unit {\n            return { n -> use(n) }\n        }\n"
+        "        fun compare(a: Int, b: Int): Boolean {\n            return a >= b\n        }\n"
+        "    }\n}\n")
+
+
+def test_an_expression_body_function_is_no_function_block():
+    sf = M.analyse(KT, EXPR, "kotlin")
+    assert [f.name for f in sf.functions] == ["withDefault", "typed", "lambdaType", "compare"]
+    with_default = next(f for f in sf.functions if f.name == "withDefault")
+    assert EXPR[with_default.body_open:with_default.body_open + 25].startswith("{\n            block()")
+
+
+def test_no_entry_mark_goes_into_an_expression_bodys_lambda():
+    sf = M.analyse(KT, EXPR, "kotlin")
+    entries = M.entry_functions(sf)
+    out = M.render_schema(EXPR, "kotlin", [], [(f, i + 1) for i, f in enumerate(entries)], M.Switch(KT))
+    lines = out.split("\n")
+    for needle in ("labels.map {", "xs.map { it", "xs.map { a ->"):
+        line = next(x for x in lines if needle in x)
+        assert ".on(-" not in line, line
+    assert "= {}) { JuiMutant" in next(x for x in lines if "fun withDefault" in x)    # the default stays "{}"
+    assert sum(".on(-" in x for x in lines) == len(entries) == 4
+
+
+def test_the_expression_body_extent_still_reads_the_function():
+    """The owner extent of an expression body (06 §11) is the "expression-body" one, as before; the lambda no longer
+    adds a second, "function" extent."""
+    text = EXPR.replace("    companion object {\n", "").replace("    }\n}\n", "}\n")
+    code = source_scan.mask(text, "kotlin")
+    bl = source_scan.blocks(code, "kotlin")
+    ext = source_scan.member_functions(text, code, bl, "XViewModel", "kotlin")
+    by_name = {}
+    for e in ext:
+        by_name.setdefault(e.name, []).append(e.via)
+    assert by_name["options"] == ["expression-body"] and by_name["plain"] == ["expression-body"]
+    assert by_name["withDefault"] == ["function"] and by_name["compare"] == ["function"]
+
+
+def test_a_swift_computed_property_and_closure_are_no_functions():
+    text = ("final class XViewModel {\n    var label: String {\n        items.map { $0.name }.joined()\n    }\n"
+            "    lazy var f: (Int) -> Int = { x in x + 1 }\n"
+            "    func run() -> [Int] {\n        items.map { $0.id }\n    }\n}\n")
+    sf = M.analyse(SW, text, "swift")
+    assert [f.name for f in sf.functions] == ["run"]
