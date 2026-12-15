@@ -850,13 +850,6 @@ class Pair:
     exit: int = 0
 
 
-def _load_run(store, screen, platform) -> tuple[dict | None, str | None]:
-    path = Path(store.dir) / record.record_name(screen, platform, "run")
-    if not path.exists():
-        return None, None
-    return record.read_record(path)
-
-
 def check_preconditions(pair: Pair, store, options: MutateOptions, app_dir: Path) -> None:
     """07 §4. Sets pair.report.state / reason / text and pair.run."""
     rep = pair.report
@@ -870,6 +863,10 @@ def check_preconditions(pair: Pair, store, options: MutateOptions, app_dir: Path
     if doc is None:
         rep.state, rep.reason, rep.text = "skipped", "bad-run-record", f"run record cannot be read ({why})"
         return
+    # 07 §12.2: mutate reads the run record only through run_view (inputs, expected, the tests' and unit's status,
+    # run.durationMs)
+    from . import plan as vplan
+    doc = vplan.run_view(doc)
     pair.run = doc
     rep.inputs_hash = (doc.get("inputs") or {}).get("hash")
     changed = []

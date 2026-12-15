@@ -179,3 +179,23 @@ def _unit_matches(platform: str, raw, file: str, container: str | None, case: st
             packages[file] = native_results.kotlin_package(file)
         return head == packages[file] and _as_declared("android", raw.name) == case
     return raw.container == container and _discoverable("ios", _as_declared("ios", raw.name)) == case
+
+
+def run_view(doc: dict) -> dict:
+    """07 §12.2: what verify mutate reads of a run record, and nothing else — `inputs` (hash; each file's path, role,
+    sha256), `expected`, the `status` of `tests` and `unit` with their keys, and `run.durationMs`. The other keys
+    (extents, scope, unexecuted, responses, notes, run.phases ...) are verify run's coverage and display, which mutate
+    does not read, so a change in how run makes them reaches mutate only through these values."""
+    inputs = doc.get("inputs") or {}
+    return {
+        "inputs": {"hash": inputs.get("hash"),
+                   "files": [{"path": f.get("path"), "role": f.get("role"), "sha256": f.get("sha256")}
+                             for f in inputs.get("files") or []]},
+        "expected": [{"method": e.get("method"), "branch": e.get("branch"), "also": e.get("also")}
+                     for e in doc.get("expected") or []],
+        "tests": [{"method": t.get("method"), "branch": t.get("branch"), "also": t.get("also"),
+                   "status": t.get("status")} for t in doc.get("tests") or []],
+        "unit": [{"target": u.get("target"), "case": u.get("case"), "status": u.get("status")}
+                 for u in doc.get("unit") or []],
+        "run": {"durationMs": (doc.get("run") or {}).get("durationMs")},
+    }
