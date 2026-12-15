@@ -8,7 +8,9 @@ convert from and to the units the measuring tools and the record use.
 from __future__ import annotations
 
 import re
+from bisect import bisect_right
 from dataclasses import dataclass, replace
+from functools import lru_cache
 
 LANGUAGES = ("ts", "kotlin", "swift")
 LANGUAGE_OF = {"web": "ts", "android": "kotlin", "ios": "swift"}
@@ -17,18 +19,30 @@ LANGUAGE_OF = {"web": "ts", "android": "kotlin", "ios": "swift"}
 # --- positions (06 §12.0) ---
 
 
+@lru_cache(maxsize=16)
+def _line_starts(source: str) -> tuple[int, ...]:
+    """The index where each line starts (line n at [n - 1]), built once per source.
+
+    A coverage export asks for the position of every region of a file: counting the
+    newlines from the top of the file for each one was quadratic in the file's length
+    (06 §12.0). Kept for the last few sources: a hit costs the string's cached hash and
+    an identity check, as the callers pass the same string for every region of a file."""
+    starts = [0]
+    find = source.find
+    nl = find("\n")
+    while nl >= 0:
+        starts.append(nl + 1)
+        nl = find("\n", nl + 1)
+    return tuple(starts)
+
+
 def _line_bounds(source: str, line: int) -> tuple[int, int] | None:
     """(start, end) of a 1-based line; end is the index of its newline (or len)."""
-    if line < 1:
+    starts = _line_starts(source)
+    if line < 1 or line > len(starts):
         return None
-    start = 0
-    for _ in range(line - 1):
-        nl = source.find("\n", start)
-        if nl < 0:
-            return None
-        start = nl + 1
-    end = source.find("\n", start)
-    return start, (len(source) if end < 0 else end)
+    start = starts[line - 1]
+    return start, (starts[line] - 1 if line < len(starts) else len(source))
 
 
 def to_index(source: str, line: int, column: int, unit: str) -> int:
@@ -56,8 +70,9 @@ def to_index(source: str, line: int, column: int, unit: str) -> int:
 def to_record(source: str, index: int) -> tuple[int, int]:
     """(line, 1-based UTF-16 column) of an index."""
     index = max(0, min(index, len(source)))
-    line = source.count("\n", 0, index) + 1
-    start = source.rfind("\n", 0, index) + 1
+    starts = _line_starts(source)
+    line = bisect_right(starts, index)
+    start = starts[line - 1]
     units = sum(2 if ord(ch) > 0xFFFF else 1 for ch in source[start:index])
     return line, units + 1
 

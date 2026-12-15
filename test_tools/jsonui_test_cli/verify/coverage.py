@@ -279,6 +279,16 @@ def ios_files(data: dict, ctx: CoverageContext, to_index) -> CoverageResult:
         except (OSError, UnicodeDecodeError):
             sources[str(real)] = ""
     merged: dict[str, dict[tuple[int, int], Region]] = {k: {} for k in files}
+    # A function's regions name the same few files over and over: each name is resolved
+    # once (an exists and a realpath per region was most of the read on a large export).
+    resolved: dict[str, str] = {}
+
+    def resolve(path: str) -> str:
+        real = resolved.get(path)
+        if real is None:
+            real = resolved[path] = str(Path(record.canonical_path(path))) if Path(path).exists() else path
+        return real
+
     for fn in data.get("functions") or []:
         names = fn.get("filenames") or []
         record_name = fn.get("name") or ""
@@ -286,7 +296,7 @@ def ios_files(data: dict, ctx: CoverageContext, to_index) -> CoverageResult:
             if len(r) < 8 or r[7] != 0 or not (0 <= r[5] < len(names)):
                 continue
             path = names[r[5]]
-            real = str(Path(record.canonical_path(path))) if Path(path).exists() else path
+            real = resolve(path)
             if real not in files:
                 continue
             src = sources[real]
