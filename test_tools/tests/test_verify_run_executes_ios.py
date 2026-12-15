@@ -77,6 +77,10 @@ def test_register(app, device, tmp_path):
     doc = json.loads(Path(pair.record).read_text(encoding="utf-8"))
     assert record.validate_record(doc, strict=True) is None
     assert len(doc["tests"]) == 14 and all(t["status"] == "passed" for t in doc["tests"]), doc["tests"]
+    # 06 §6.9: the split from the XCTest suite lines of stdout.log and the .xctestrun's time
+    phases = doc["run"]["phases"]
+    assert phases["testMs"] is not None and phases["buildMs"] is not None, phases
+    print("phases (ios):", phases, run.to_json(summary)["platforms"][0]["sharedMs"])
     assert VM in [r["path"] for r in doc["scope"]["real"]]
     assert doc["unexecuted"]["measured"] is True
     assert "-clonedSourcePackagesDirPath" in doc["run"]["command"]   # no remote package: an empty folder is fine

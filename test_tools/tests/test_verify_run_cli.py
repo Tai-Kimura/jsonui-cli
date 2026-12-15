@@ -278,7 +278,9 @@ def test_platform_not_configured_by_default(app, monkeypatch, capsys):
     assert "[ios] not configured — test.verify.ios is missing (unmeasured)" in out
     assert out[-2:] == ["[ios] exit 3 (unmeasured)", "verify run: exit 3"]
     assert run.to_json(summary)["platforms"][1] == {"platform": "ios", "exit": 3, "verdict": "unmeasured",
-                                                    "screens": [], "note": "test.verify.ios is missing"}
+                                                    "screens": [],
+                                                    "sharedMs": {"launchOnlyMs": None, "coverageReportMs": None},
+                                                    "note": "test.verify.ios is missing"}
 
 
 def test_platform_not_configured_named(app, monkeypatch, capsys):
@@ -323,7 +325,7 @@ def test_json_shape(app, monkeypatch, capsys):
     assert re.fullmatch("[0-9a-f]{16}", js["storeKey"])
     s = js["platforms"][0]["screens"][0]
     assert set(s) == {"screen", "exit", "verdict", "record", "hash", "tests", "unit", "unexecuted", "unitMissing",
-                      "scopeMeasured", "responsesMeasured", "durationMs", "notes"}
+                      "scopeMeasured", "responsesMeasured", "durationMs", "phases", "notes"}
     assert s["unexecuted"]["measured"] is False and s["responsesMeasured"] is True and s["scopeMeasured"] is False
 
 

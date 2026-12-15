@@ -72,6 +72,9 @@ def test_register_and_app(app, tmp_path):
     assert record.validate_record(doc, strict=True) is None
     assert len(doc["tests"]) == 14 and all(t["status"] == "passed" for t in doc["tests"])
     assert len(doc["unit"]) == 4 and all(u["status"] == "passed" for u in doc["unit"])
+    # 06 §6.9: the split from vitest.json; web has no launch
+    phases = doc["run"]["phases"]
+    assert phases["testMs"] is not None and phases["buildMs"] is not None and phases["launchMs"] is None, phases
     assert doc["scope"]["measured"] is True
     real = [r["path"] for r in doc["scope"]["real"]]
     assert "web/src/viewmodels/RegisterViewModel.ts" in real

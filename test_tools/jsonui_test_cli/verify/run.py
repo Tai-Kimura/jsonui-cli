@@ -24,7 +24,7 @@ from ..contracts_coverage import (
     compose_exit,
 )
 from . import config as vconfig
-from . import ios_launch, proc, record, run_coverage, runners
+from . import ios_launch, proc, record, run_coverage, run_timings, runners
 from .coverage import CoverageContext, CoverageResult, check_viewmodel, unmeasured
 from .expected import ExpectedUnit, branch_container, expected_keys, expected_tests, expected_units
 from .inputs import (
@@ -64,6 +64,8 @@ class PairSummary:
     scope_measured: bool = False
     responses_measured: bool = False
     duration_ms: int = 0
+    #: run_timings.KEYS -> ms or None; None = the pair did not get as far as a phase was timed
+    phases: dict | None = None
     notes: list = field(default_factory=list)
     #: The text lines under the pair's line (failed / missing); not in the JSON.
     details: list = field(default_factory=list)
@@ -76,6 +78,8 @@ class PlatformSummary:
     verdict: str
     screens: list = field(default_factory=list)
     note: str | None = None
+    #: 06 §6.9 sharedMs: the platform's times that go in no pair
+    shared_ms: dict = field(default_factory=run_timings.shared)
 
 
 @dataclass
@@ -137,7 +141,9 @@ def to_json(summary: VerifySummary) -> dict:
                 "tests": dict(s.tests), "unit": dict(s.unit), "unexecuted": dict(s.unexecuted),
                 "unitMissing": [dict(u) for u in s.unit_missing],
                 "scopeMeasured": s.scope_measured, "responsesMeasured": s.responses_measured,
-                "durationMs": s.duration_ms, "notes": list(s.notes)} for s in p.screens],
+                "durationMs": s.duration_ms, "phases": dict(s.phases) if s.phases is not None else None,
+                "notes": list(s.notes)} for s in p.screens],
+            "sharedMs": dict(p.shared_ms),
             **({"note": p.note} if p.note is not None else {})} for p in summary.platforms],
         "exit": summary.exit,
     }
@@ -270,6 +276,7 @@ class _Session:
         self.hashes = Sha256Cache()
         self._mocks = None
         self._launch = None   # 06 §11.6: the iOS launch-only run of this verify run
+        self._clock: run_timings.Clock | None = None   # the pair being run
         self.mocks_dir = vconfig.mocks_dir(app_dir)
 
     @property
@@ -373,6 +380,8 @@ class _Session:
                 # A platform whose native part this build does not have yet.
                 the_rest(f"{platform} is not supported by this build yet ({e})")
 
+        if platform == "ios" and self._launch is not None and self._launch.runs:
+            out.shared_ms["launchOnlyMs"] = self._launch.taken_ms   # 06 §6.9
         composed = [s.exit for s in out.screens if s.verdict != "not_applicable"]
         if not composed:
             if not shown and not self.plan.named:
@@ -389,6 +398,7 @@ class _Session:
 
     def run_pair(self, platform: str, screen: str, cfg, runner) -> PairSummary:
         started = time.monotonic()
+        self._clock = clock = run_timings.Clock(started=started)
         try:
             pair = self._run_pair(platform, screen, cfg, runner)
         except (_CannotStart, runners.PairCannotStart) as e:
@@ -397,6 +407,9 @@ class _Session:
             pair = PairSummary(screen, EXIT_CANNOT_START, "cannot_start",
                                notes=[f"{platform} is not supported by this build yet ({e})"])
         pair.duration_ms = int((time.monotonic() - started) * 1000)
+        if pair.phases is None and pair.verdict != "not_applicable":
+            pair.phases = run_timings.phases(clock)
+        self._clock = None
         return pair
 
     def _run_pair(self, platform: str, screen: str, cfg, runner) -> PairSummary:
@@ -492,7 +505,13 @@ class _Session:
         # 6. run
         runners.clear_common_outputs(out_dir)
         runner.clear_outputs(job)
-        execution = runner.execute(job)
+        clock = self._clock or run_timings.Clock()
+        clock.native_begins()
+        try:
+            execution = runner.execute(job)
+        finally:
+            clock.native_ends()
+        clock.split = run_timings.split_native(platform, out_dir, execution, job, since=clock.native_wall)
 
         # 7. results
         tests, missing_keys = _tests(execution.results or [], expected, screen, platform, package, report, notes)
@@ -556,7 +575,11 @@ class _Session:
                 if self._launch is None:
                     self._launch = ios_launch.LaunchCoverage(self.run_dir)
                 narrowing = ios_launch.Narrowing(cov, self._launch, runner, job, cov_ctx, notes)
+            launch_before = self._launch.taken_ms if self._launch is not None else 0
             extents_rec, branches = self._extents(job, runner, cov, spec, impl, notes, narrowing)
+            if self._launch is not None:
+                # 06 §6.9: the launch-only run is the platform's (sharedMs), in no pair's afterMs
+                clock.not_after_ms += self._launch.taken_ms - launch_before
         responses = self._responses(app, screen, platform, bound, openapi_before, notes)
         for entry in responses["openapi"]:
             now = self.hashes.get(Path(self.store.repo_root) / entry["path"])
@@ -604,12 +627,13 @@ class _Session:
             except ValueError as e:
                 raise _CannotStart(f"cannot record {os.path.abspath(p)} as an input: {e}") from None
         inputs = record.build_inputs([(os.fspath(p), role) for p, role in entries], self.store.repo_root)
+        pair.phases = run_timings.phases(clock)
         doc = {
             "format": record.FORMAT, "version": record.VERSION, "kind": "run",
             "screen": screen, "platform": platform,
             "tool": {"name": "jsonui-test", "version": __version__},
             "run": {"at": execution.at, "durationMs": execution.duration_ms,
-                    "command": list(execution.command), "exit": execution.exit},
+                    "command": list(execution.command), "exit": execution.exit, "phases": dict(pair.phases)},
             "inputs": inputs,
             "tests": tests,
             "expected": expected_keys(expected),

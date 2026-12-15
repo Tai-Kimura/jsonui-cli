@@ -158,7 +158,21 @@
           "items": { "type": "string" },
           "description": "kind run: argv of the native test command. kind mutation: the `jsonui-test verify mutate` command for this screen and platform, as argv."
         },
-        "exit": { "type": "integer", "description": "kind run: exit code of the native test command; 124 when it timed out, 128 + N when signal N ended it. kind mutation: exit code of `verify mutate` for this screen and platform." }
+        "exit": { "type": "integer", "description": "kind run: exit code of the native test command; 124 when it timed out, 128 + N when signal N ended it. kind mutation: exit code of `verify mutate` for this screen and platform." },
+        "phases": { "$ref": "#/$defs/runPhases" }
+      }
+    },
+    "runPhases": {
+      "type": "object",
+      "required": ["prepareMs", "buildMs", "launchMs", "testMs", "afterMs"],
+      "additionalProperties": false,
+      "description": "Optional, kind run only. Where the time of this screen and platform went, in milliseconds; null when it could not be told apart.",
+      "properties": {
+        "prepareMs": { "type": ["integer", "null"], "minimum": 0, "description": "From the start of this pair until the first native command was started." },
+        "buildMs": { "type": ["integer", "null"], "minimum": 0, "description": "Inside the native command: from its start until the build ended (or until the first test started, when launchMs is null)." },
+        "launchMs": { "type": ["integer", "null"], "minimum": 0, "description": "Inside the native command: from the end of the build until the first test started." },
+        "testMs": { "type": ["integer", "null"], "minimum": 0, "description": "From the first test start to the last test end." },
+        "afterMs": { "type": ["integer", "null"], "minimum": 0, "description": "Work for this pair after the native command, until just before the record was written; waiting for other pairs is not counted." }
       }
     },
     "inputs": {

@@ -83,6 +83,7 @@ KEYS = {
     "unitKey": ["target", "case"],
     "tool": ["name", "version"],
     "run": ["at", "durationMs", "command", "exit"],
+    "runPhases": ["prepareMs", "buildMs", "launchMs", "testMs", "afterMs"],
     "inputs": ["hash", "files"],
     "inputFile": ["path", "role", "sha256"],
     "failure": ["message"],
@@ -109,11 +110,12 @@ KEYS = {
 }
 
 #: Optional keys added after the first version, in the same form as KEYS.
-OPTIONAL_KEYS: dict[str, list[str]] = {}
+OPTIONAL_KEYS: dict[str, list[str]] = {"run": ["phases"]}
 
 #: Keys whose schema admits null ("type" holding "null", or a oneOf with a null side).
 NULLABLE = frozenset({
     "alsoStatus",
+    "runPhases.prepareMs", "runPhases.buildMs", "runPhases.launchMs", "runPhases.testMs", "runPhases.afterMs",
     "test.durationMs", "test.failure",
     "unitResult.name", "unitResult.durationMs", "unitResult.failure",
     "scopeReal.executedLines",
@@ -135,6 +137,11 @@ LIMITS = {
     "unitKey.case": {"minLength": 1},
     "tool.version": {"minLength": 1},
     "run.durationMs": {"minimum": 0},
+    "runPhases.prepareMs": {"minimum": 0},
+    "runPhases.buildMs": {"minimum": 0},
+    "runPhases.launchMs": {"minimum": 0},
+    "runPhases.testMs": {"minimum": 0},
+    "runPhases.afterMs": {"minimum": 0},
     "run.command": {"minItems": 1},
     "inputs.files": {"minItems": 1},
     "failure.message": {"maxLength": 2000},
@@ -248,7 +255,10 @@ TYPES = {
     "rowKey": {"method": _REF("methodName"), "branch": _REF("branchNumber"), "also": _REF("alsoStatus")},
     "unitKey": {"target": ("str",), "case": ("str",)},
     "tool": {"name": ("const", "jsonui-test"), "version": ("str",)},
-    "run": {"at": ("str",), "durationMs": ("int",), "command": ("array", ("str",)), "exit": ("int",)},
+    "run": {"at": ("str",), "durationMs": ("int",), "command": ("array", ("str",)), "exit": ("int",),
+            "phases": _REF("runPhases")},
+    "runPhases": {"prepareMs": ("int",), "buildMs": ("int",), "launchMs": ("int",), "testMs": ("int",),
+                  "afterMs": ("int",)},
     "inputs": {"hash": _REF("sha256"), "files": ("array", _REF("inputFile"))},
     "inputFile": {"path": _REF("repoPath"), "role": ("enum", ROLES, True), "sha256": _REF("sha256")},
     "failure": {"message": ("str",)},
@@ -829,6 +839,10 @@ def _check_def(name: str, value, place: str, strict: bool, loc: str = "") -> Non
                 _check_tags(v, p)
             continue
         _check_scalar(loc_key, spec[key], v, p, strict)
+    for key in OPTIONAL_KEYS.get(name, ()):
+        # an optional key is checked when it is there (01 §6.1 run.phases)
+        if key in value:
+            _check_scalar(f"{name}.{key}", spec[key], value[key], _join(place, key), strict)
     if strict:
         known = set(KEYS[name]) | set(OPTIONAL_KEYS.get(name, ()))
         for key in value:

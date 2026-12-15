@@ -48,10 +48,15 @@ class LaunchCoverage:
         self.counts: dict[str, dict[tuple[int, int], int]] | None = None   # real path -> (start, end) -> count
         self.reason: str | None = None
         self.runs = 0
+        self.taken_ms = 0   # the time of every launch-only run so far (run_timings: a pair's launchOnlyMs)
 
     def get(self, runner, job, ctx) -> tuple[dict | None, str | None]:
         if not self._taken or self._freshened != runner.freshened:
-            self.counts, self.reason = self._take(runner, job, ctx)
+            t0 = time.monotonic()
+            try:
+                self.counts, self.reason = self._take(runner, job, ctx)
+            finally:
+                self.taken_ms += int((time.monotonic() - t0) * 1000)
             self._taken, self._freshened = True, runner.freshened
         return self.counts, self.reason
 

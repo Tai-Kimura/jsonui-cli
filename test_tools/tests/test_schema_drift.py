@@ -599,7 +599,7 @@ def test_verify_record_types_match_the_schema():
 
 #: Where each object of a run record sits -> its $defs name (06 §19.2).
 _RUN_RECORD_OBJECTS = {
-    "": "runRecord", "tool": "tool", "run": "run", "inputs": "inputs", "inputs.files[]": "inputFile",
+    "": "runRecord", "tool": "tool", "run": "run", "run.phases": "runPhases", "inputs": "inputs", "inputs.files[]": "inputFile",
     "tests[]": "test", "tests[].failure": "failure", "expected[]": "rowKey", "unit[]": "unitResult",
     "unit[].failure": "failure", "scope": "scope", "scope.real[]": "scopeReal", "scope.mocked[]": "scopeMocked",
     "extents[]": "extent", "extents[].owner": "owner", "unexecuted": "unexecuted",
@@ -640,6 +640,8 @@ def test_a_written_run_record_has_the_schema_keys(tmp_path, monkeypatch):
         for place, obj in _objects(doc):
             name = _RUN_RECORD_OBJECTS.get(place)
             assert name is not None, f"an object at {place} the table does not know"
-            assert list(obj) == defs[name]["required"], (place, list(obj))
+            # an optional key (01 §6.1 run.phases) follows the required ones
+            optional = [k for k in defs[name]["properties"] if k not in defs[name]["required"] and k in obj]
+            assert list(obj) == defs[name]["required"] + optional, (place, list(obj))
             seen.add(name)
     assert seen == set(_RUN_RECORD_OBJECTS.values())

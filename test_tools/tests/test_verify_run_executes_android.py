@@ -73,6 +73,10 @@ def test_register_twice(app, tmp_path):
     doc = json.loads(Path(pair.record).read_text(encoding="utf-8"))
     assert record.validate_record(doc, strict=True) is None
     assert len(doc["tests"]) == 14 and all(t["status"] == "passed" for t in doc["tests"]), doc["tests"]
+    # 06 §6.9: the split from the classes' TEST-*.xml; the test JVM's start is in testMs, so no launch
+    phases = doc["run"]["phases"]
+    assert phases["testMs"] is not None and phases["launchMs"] is None, phases
+    print("phases (android):", phases)
     command = doc["run"]["command"]
     assert "--rerun" in command and "--tests" in command
     assert command[1:3] == GRADLE_ARGS
