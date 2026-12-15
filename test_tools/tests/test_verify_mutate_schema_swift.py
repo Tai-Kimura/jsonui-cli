@@ -70,3 +70,46 @@ def test_the_switched_swift_sources_typecheck(tmp_path, isolation, extra):
     done = subprocess.run(["xcrun", "swiftc", "-typecheck", "-swift-version", "6", "-default-isolation", isolation,
                            *files], capture_output=True, text=True, timeout=900, cwd=tmp_path)
     assert done.returncode == 0, done.stderr[-4000:]
+
+
+NIL_CHECKS = '''
+    static func nilChecks(_ name: String?, _ year: Int?) -> Int {
+        var n = 0
+        if name != nil {
+            n = name!.count
+        }
+        if year == nil { return n }
+        if year! < 1700 || year! > 2000 {
+            n += 1
+        }
+        if let y = year, y == 404 {
+            n += y
+        }
+        return n
+    }
+}
+'''
+
+
+@pytest.mark.parametrize("isolation", ["MainActor", "nonisolated"])
+def test_swift_nil_checks_behind_the_switch_typecheck(tmp_path, isolation):
+    """07 §5: Kotlin leaves out the conditions that smart-cast, as the switch's wrap cuts the cast. Swift has no smart
+    cast (`x != nil` then `x!` is a force unwrap either way; `if let` binds and is no site), so its nil-check
+    conditions keep their sites and still type-check behind the switch."""
+    version = _swiftc()
+    sources = F.fixture_sources("ios")
+    text = sources[PS].rstrip()
+    assert text.endswith("}")
+    sources[PS] = text[:-1] + NIL_CHECKS
+    rendered = F.render_all("ios", tmp_path / "work", version, sources=sources)
+    switched = rendered[PS]
+    assert "!(name != nil)" in switched and "!(year == nil)" in switched      # the conditions are sites
+    files = []
+    for path, body in rendered.items():
+        p = tmp_path / path.rsplit("/", 1)[-1]
+        p.write_text(body, encoding="utf-8")
+        files.append(str(p))
+    files.append(str(F.SOURCES / "types" / "Types.swift"))
+    done = subprocess.run(["xcrun", "swiftc", "-typecheck", "-swift-version", "6", "-default-isolation", isolation,
+                           *files], capture_output=True, text=True, timeout=900, cwd=tmp_path)
+    assert done.returncode == 0, done.stderr[-4000:]
