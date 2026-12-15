@@ -30,7 +30,21 @@ ORDER = ("web", "android", "ios")
 MAX_TOGETHER = 8
 B_CHUNK = 8
 STATE_FORMAT = "jsonui-verify-mutate-state"
-STATE_VERSION = 1
+STATE_VERSION = 2
+#: 07 §12.2: raised by hand when the meaning of a verdict changes in a way the verdict modules' bytes do not show
+#: (a default argument an external tool reads differently, say). Initial 1.
+VERDICT_VERSION = 1
+#: 07 §12.2: where the verdict modules are gathered from (paths inside jsonui_test_cli): the engines, and this module,
+#: which decides K, the baselines and the rows' and unit cases' conclusions.
+VERDICT_ROOTS = ("verify/engine_web.py", "verify/engine_android.py", "verify/engine_ios.py", "verify/mutate.py")
+#: 07 §12.2: the modules gathered from the roots that are no verdict module, each with its reason. A module the import
+#: walk reaches and this does not name is a verdict module (when unsure, it goes in).
+VERDICT_EXCLUDED = {
+    "__init__.py": "the tool's version (__version__), which 12.2 keeps out of the key",
+    "verify/mutator.py": "the scan of 5.1-5.3 and the ids of 5.5 (a change there shows in the mutant list and keys)",
+    "verify/source_scan.py": "the scan of 5.1-5.2 (functions, blocks, statements)",
+    "verify/record.py": "reading and writing the records (01), and mutant_id (5.5)",
+}
 #: 07 §10.2 order(t): the operator rank of the strategy (not §5.6's).
 STRATEGY_RANK = {"guard_off": 0, "field_drop": 1, "call_drop": 2, "cond_negate": 3, "literal": 4, "rel_swap": 5,
                  "logic_swap": 6}
@@ -441,11 +455,107 @@ def _blocks_of(text: str, platform: str, screen: str, method: str) -> tuple[int,
     return None
 
 
+def _package_root() -> Path:
+    return Path(__file__).resolve().parent.parent
+
+
+def _imports_of(path: Path, root: Path) -> set[str]:
+    """The modules inside jsonui_test_cli this file imports (07 §12.2): `import` and `from … import`, read statically,
+    at any depth (an import inside a function counts). Paths are relative to the package root."""
+    import ast
+    tree = ast.parse(path.read_text(encoding="utf-8"), str(path))
+    rel_dir = path.parent.relative_to(root)
+    out: set[str] = set()
+
+    def add(parts: list[str]) -> None:
+        base = root.joinpath(*parts)
+        for cand in (base.with_suffix(".py"), base / "__init__.py"):
+            if cand.is_file():
+                out.add(cand.relative_to(root).as_posix())
+                return
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for a in node.names:
+                if a.name == "jsonui_test_cli" or a.name.startswith("jsonui_test_cli."):
+                    add(a.name.split(".")[1:])
+        elif isinstance(node, ast.ImportFrom):
+            if node.level:
+                parts = list(rel_dir.parts)
+                if node.level > 1:
+                    parts = parts[:len(parts) - (node.level - 1)] if node.level - 1 <= len(parts) else None
+                if parts is None:
+                    continue
+            elif node.module and (node.module == "jsonui_test_cli" or node.module.startswith("jsonui_test_cli.")):
+                parts = []
+                node_module = node.module.split(".")[1:]
+                add(node_module)
+                for a in node.names:
+                    add(node_module + [a.name])
+                continue
+            else:
+                continue
+            mod = node.module.split(".") if node.module else []
+            add(parts + mod)
+            for a in node.names:               # `from . import config` names a module
+                add(parts + mod + [a.name])
+    return out
+
+
+def verdict_modules() -> list[str]:
+    """07 §12.2: the modules reached by import from VERDICT_ROOTS, less VERDICT_EXCLUDED, in byte order. The walk goes
+    through an excluded module too (what it imports may be a verdict module: mutator.py imports mutant_render.py)."""
+    root = _package_root()
+    seen: set[str] = set()
+    stack = list(VERDICT_ROOTS)
+    while stack:
+        rel = stack.pop()
+        if rel in seen:
+            continue
+        seen.add(rel)
+        stack.extend(sorted(_imports_of(root / rel, root) - seen))
+    return sorted((m for m in seen if m not in VERDICT_EXCLUDED), key=lambda m: m.encode("utf-8"))
+
+
+_VERDICT_CACHE: list = []
+
+
+def verdict_version() -> str:
+    """07 §12.2 item 1: sha256 of VERDICT_VERSION and `<path>\t<sha256 of its bytes>` of each verdict module."""
+    if not _VERDICT_CACHE:
+        root = _package_root()
+        lines = [f"{VERDICT_VERSION}\n"]
+        for rel in verdict_modules():
+            lines.append(f"{rel}\t{hashlib.sha256((root / rel).read_bytes()).hexdigest()}\n")
+        _VERDICT_CACHE.append(_sha_text("".join(lines)))
+    return _VERDICT_CACHE[0]
+
+
+def _utf16(source: str, i: int) -> int:
+    return len(source[:i].encode("utf-16-le")) // 2
+
+
+_WRAP = {"token": "1", "cond": "2", "stmt": "3", "elem_ts": "4 W-TS-1", "elem_kt": "4 W-KT-1"}
+
+
+def mutant_key(site, source: str) -> str:
+    """07 §12.2 rule 1: the mutant's content — the id holds neither its place nor its after, so the same id can name
+    another rewrite. sha256 of the JSON array [path, operator, before, after, alternative, wrap, C, start, end]."""
+    wrap = _WRAP[site.shape]
+    if site.shape == "elem_ts" and site.elem_short:
+        wrap += " 省略形"
+    cond = site.shape == "cond"
+    arr = [site.path, site.operator, site.before, site.after, (site.alt or "") if cond else "", wrap,
+           source[site.cond[0]:site.cond[1]] if cond and site.cond else "", _utf16(source, site.start),
+           _utf16(source, site.end)]
+    return _sha_text(json.dumps(arr, ensure_ascii=False, separators=(",", ":")))
+
+
 def unit_hash(job: Job, unit: str, items: list[Item], board, repo_root: Path, dropped=frozenset()) -> str:
     """07 §12.2."""
     inputs = (job.run.get("inputs") or {}).get("files") or []
     by_path = sorted(inputs, key=lambda f: f["path"].encode("utf-8"))
-    parts = [("tool", _sha_text(__version__ + "\n" + str(mx.OPERATOR_SET_VERSION)))]
+    parts = [("verdict", verdict_version())]
     for f in by_path:
         if f["role"] in ("runtime", "harness", "mock"):
             parts.append((f"{f['role']}:{f['path']}", f["sha256"]))
@@ -523,8 +633,9 @@ def read_state(path: Path) -> dict | None:
         doc = json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, ValueError, UnicodeDecodeError):
         return None
+    # 07 §12.3: `tool` and `operatorSetVersion` are not read; a version 1 file (no keys) is no state
     if not isinstance(doc, dict) or doc.get("format") != STATE_FORMAT or doc.get("version") != STATE_VERSION \
-            or doc.get("tool") != __version__:
+            or doc.get("verdictVersion") != verdict_version():
         return None
     return doc if _state_shape_ok(doc) else None
 
@@ -543,9 +654,13 @@ def _state_shape_ok(doc: dict) -> bool:
             return False
         for field_ in ("tried", "settled"):
             v = t.get(field_, {})
-            if not isinstance(v, dict) or any(not isinstance(a, str) or b not in k_values for a, b in v.items()):
+            if not isinstance(v, dict) or any(
+                    not isinstance(a, str) or not isinstance(b, dict) or b.get("k") not in k_values
+                    or not isinstance(b.get("key"), str) for a, b in v.items()):
                 return False
-        if t.get("killer") is not None and not isinstance(t.get("killer"), str):
+        killer = t.get("killer")
+        if killer is not None and not (isinstance(killer, dict) and isinstance(killer.get("id"), str)
+                                       and isinstance(killer.get("key"), str)):
             return False
     return all(isinstance(v, bool) or v is None for v in (doc.get("rowsDone"), doc.get("baselineUnstable")))
 
@@ -1152,6 +1267,7 @@ class _Run:
             cands.append(Cand(m.id, k, dict(m.units), m.operator, m.path, m.site.start, status, i))
         selected = self._selected()
         strat = Strategy(engine, job, items, cands, b, S, budget, res.wall_s, selected)
+        strat.keys = {m.id: mutant_key(m.site, board.files[m.path].source) for m in pm.mutants}   # 07 §12.2 rule 1
         for c in cands:
             if c.status is None and not strat.reaches(c):
                 c.status = "no_coverage"
@@ -1322,7 +1438,7 @@ class _Run:
         if self.o.force and not selected:
             return []
         state = read_state(state_path(self.store.dir, pair.screen, pair.platform))
-        if state is None or state.get("baselineUnstable") or state.get("operatorSetVersion") != mx.OPERATOR_SET_VERSION:
+        if state is None or state.get("baselineUnstable"):
             return []
         same_inputs = state.get("inputsHash") == pair.run["inputs"]["hash"]
         old_units = state.get("units") or {}
@@ -1343,16 +1459,21 @@ class _Run:
             # 07 §12.2 rule 1: only mutants that are this test's candidates now (fixed statuses and mutants the
             # test no longer reaches drop out, and the killer with them)
             present = {c.id for c in strat.cand(it)}
-            for mid, k in (t.get("tried") or {}).items():
-                if mid in present and k in ("alive", "killed", "noverdict"):
-                    strat.K[(mid, key)] = k
+            # 07 §12.2 rule 1: and only where the mutant's content key is the one written (the same id can name
+            # another rewrite: a change of the scan or of an operator's after)
+            keys = strat.keys
+            for mid, v in (t.get("tried") or {}).items():
+                if mid in present and v["k"] in ("alive", "killed", "noverdict") and keys.get(mid) == v["key"]:
+                    strat.K[(mid, key)] = v["k"]
                     strat.tried[key].add(mid)
-            for mid, k in (t.get("settled") or {}).items():
-                if mid in present and mid in by_id and k in ("alive", "killed", "noverdict"):
-                    strat.K.setdefault((mid, key), k)
+            for mid, v in (t.get("settled") or {}).items():
+                if mid in present and mid in by_id and v["k"] in ("alive", "killed", "noverdict") \
+                        and keys.get(mid) == v["key"]:
+                    strat.K.setdefault((mid, key), v["k"])
             killer = t.get("killer")
-            if isinstance(killer, str) and strat.K.get((killer, key)) == "killed":
-                strat.killer[key] = killer
+            if isinstance(killer, dict) and keys.get(killer["id"]) == killer["key"] \
+                    and strat.K.get((killer["id"], key)) == "killed":
+                strat.killer[key] = killer["id"]
         return carry
 
     def _changed_after(self, run: dict, engine) -> list[str]:
@@ -1434,16 +1555,19 @@ class _Run:
                 reach = None
                 if it.reach is not None:
                     reach = sorted(c.id for c in strat.cands if c.k and c.k in it.reach.mutants)
+                killer = strat.killer.get(it.key)
                 tests.append({"key": _key_json(it.key), "eligible": it.eligible, "reach": reach,
-                              "tried": {cid: strat.K[(cid, it.key)] for cid in sorted(strat.tried[it.key])
-                                        if (cid, it.key) in strat.K},
-                              "killer": strat.killer.get(it.key),
+                              "tried": {cid: {"k": strat.K[(cid, it.key)], "key": strat.keys[cid]}
+                                        for cid in sorted(strat.tried[it.key]) if (cid, it.key) in strat.K},
+                              "killer": None if killer is None else {"id": killer, "key": strat.keys[killer]},
                               # K from B (10.4), apart from `tried` (not counted in mutantsTried)
-                              "settled": {c.id: strat.K[(c.id, it.key)] for c in strat.cands
+                              "settled": {c.id: {"k": strat.K[(c.id, it.key)], "key": strat.keys[c.id]}
+                                          for c in strat.cands
                                           if (c.id, it.key) in strat.K and c.id not in strat.tried[it.key]}})
         mutants = {} if closing_failed else {c.id: s for c in strat.cands for s in [strat.status_of(c)] if s}
         doc = {"format": STATE_FORMAT, "version": STATE_VERSION, "tool": __version__,
-               "operatorSetVersion": mx.OPERATOR_SET_VERSION, "inputsHash": pair.run["inputs"]["hash"],
+               "operatorSetVersion": mx.OPERATOR_SET_VERSION, "verdictVersion": verdict_version(),
+               "inputsHash": pair.run["inputs"]["hash"],
                "rowsDone": rows_done, "units": {u: {"unitHash": h} for u, h in sorted(hashes.items())},
                "tests": tests, "mutants": mutants, "baselineUnstable": closing_failed}
         _write_state(state_path(self.store.dir, pair.screen, pair.platform), doc)
@@ -1477,7 +1601,8 @@ class _Run:
             return
         _write_state(state_path(self.store.dir, pair.screen, pair.platform),
                      {"format": STATE_FORMAT, "version": STATE_VERSION, "tool": __version__,
-                      "operatorSetVersion": mx.OPERATOR_SET_VERSION, "inputsHash": run["inputs"]["hash"],
+                      "operatorSetVersion": mx.OPERATOR_SET_VERSION, "verdictVersion": verdict_version(),
+                      "inputsHash": run["inputs"]["hash"],
                       "rowsDone": True, "units": {}, "tests": [], "mutants": {}, "baselineUnstable": False})
         rep.state, rep.record, rep.complete, rep.exit = "written", str(path), True, exit_code
         rep.rows, rep.unit, rep.mutants = _counts(rows), _counts(units), _mutant_counts([])

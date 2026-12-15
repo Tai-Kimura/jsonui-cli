@@ -12,7 +12,7 @@ import pytest
 from jsonui_test_cli import __version__
 from jsonui_test_cli.verify import record
 from jsonui_test_cli.verify.mutate import MutateOptions, Pair, PairReport, _write_state, check_preconditions, \
-    state_path
+    state_path, verdict_version
 
 SAMPLE = Path(__file__).parent / "fixtures" / "verify-record" / "valid" / "register.web.run.json"
 MUTATION = Path(__file__).parent / "fixtures" / "verify-record" / "valid" / "register.web.mutation.json"
@@ -104,7 +104,8 @@ def test_cached_ready_and_force(world):
     assert rep.text == f"inputs {world.doc['inputs']['hash'][:7]}, 14 rows, 4 unit cases"
     assert _check(world, force=True).state == "ready"
     _write_state(state_path(world.store_dir, "register", "web"),
-                 {"format": "jsonui-verify-mutate-state", "version": 1, "tool": __version__, "baselineUnstable": True})
+                 {"format": "jsonui-verify-mutate-state", "version": 2, "verdictVersion": verdict_version(),
+                  "baselineUnstable": True})
     assert _check(world).state == "ready"
 
 
@@ -113,7 +114,7 @@ def test_rows_only_cached_from_the_state(world):
     _mutation(world, complete=False)
     assert _check(world, rows_only=True).state == "ready"
     _write_state(state_path(world.store_dir, "register", "web"),
-                 {"format": "jsonui-verify-mutate-state", "version": 1, "tool": __version__,
+                 {"format": "jsonui-verify-mutate-state", "version": 2, "verdictVersion": verdict_version(),
                   "inputsHash": world.doc["inputs"]["hash"], "rowsDone": True, "baselineUnstable": False})
     assert _check(world, rows_only=True).state == "cached"
     assert _check(world).state == "ready"

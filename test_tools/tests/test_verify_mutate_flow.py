@@ -59,7 +59,8 @@ class Engine:
         return frozenset()
 
 
-def _world(tmp_path, options=None, engine=None, other=False):
+def _world(tmp_path, options=None, engine=None, other=False, afters=None, unbuilt=()):
+    """afters: k -> another `after` for that mutant (07 §12.2 rule 1); unbuilt: the k that did not build."""
     rows = ROWS + ([RO] if other else [])
     repo = tmp_path / "repo"
     (repo / "src").mkdir(parents=True)
@@ -76,12 +77,13 @@ def _world(tmp_path, options=None, engine=None, other=False):
         if k == 6 and not other:
             continue
         owner = "onOther" if k == 6 else "onSubmit"
-        site = M.Site(PATH, start, start + 1, op, f"b{k}", f"a{k}")
+        site = M.Site(PATH, start, start + 1, op, f"b{k}", (afters or {}).get(k, f"a{k}"))
         mutants.append(M.Mutant(site, f"{k:040d}", {"kind": "method", "name": owner}, {f"method:{owner}": 0},
                                 1, start + 1, 1, start + 2))
-    board = SimpleNamespace(pairs={"s": M.PairMutants(plan, mutants, False)}, files={}, n_of={}, switched=[],
-                            k=lambda site: next(k for k, (_o, s) in OPS.items() if s == site.start
-                                                and OPS[k][0] == site.operator))
+    board = SimpleNamespace(pairs={"s": M.PairMutants(plan, mutants, False)}, files={PATH: SimpleNamespace(source=SOURCE)},
+                            n_of={}, switched=[],
+                            k=lambda site: next(0 if k in unbuilt else k for k, (_o, s) in OPS.items()
+                                                if s == site.start and OPS[k][0] == site.operator))
     store = SimpleNamespace(dir=str(tmp_path / "store"), repo_root=str(repo), key="0" * 16)
     Path(store.dir).mkdir()
     runner = mt._Run(repo, options or mt.MutateOptions(budget=0, screen_budget=0), lines := [], None)
@@ -113,6 +115,11 @@ def _id(k):
     return f"{k:040d}"
 
 
+def _ks(d: dict) -> dict:
+    """K by mutant id of a state file's tried / settled (07 §12.3: each entry is {"k", "key"})."""
+    return {m: v["k"] for m, v in d.items()}
+
+
 BASE = (0, ("r1", "r2", "r2a", "r3"), True)
 CLOSE = (0, ("r1", "r2", "r2a", "r3"), False)
 
@@ -134,12 +141,12 @@ def test_the_table(tmp_path):
     assert w.pair.report.exit == 1 == doc["run"]["exit"]
     assert mt.to_json(mt.MutateReport(pairs=[w.pair.report]))["pairs"][0]["baselineUnstable"] is False
     tests = {tuple(t["key"]): t for t in state["tests"]}
-    assert tests[R2.key]["tried"] == {_id(3): "killed"}
-    assert tests[R2.key]["settled"] == {_id(1): "alive", _id(2): "killed"}
-    assert tests[R1.key]["tried"] == {_id(1): "alive", _id(2): "alive"} and tests[R1.key]["settled"] == {}
-    assert tests[R2A.key]["tried"] == {_id(3): "alive", _id(4): "killed"}
-    assert tests[R2A.key]["settled"] == {_id(1): "alive", _id(2): "killed"}
-    assert tests[R3.key]["tried"] == {_id(5): "killed"} and tests[R3.key]["settled"] == {_id(1): "alive",
+    assert _ks(tests[R2.key]["tried"]) == {_id(3): "killed"}
+    assert _ks(tests[R2.key]["settled"]) == {_id(1): "alive", _id(2): "killed"}
+    assert _ks(tests[R1.key]["tried"]) == {_id(1): "alive", _id(2): "alive"} and _ks(tests[R1.key]["settled"]) == {}
+    assert _ks(tests[R2A.key]["tried"]) == {_id(3): "alive", _id(4): "killed"}
+    assert _ks(tests[R2A.key]["settled"]) == {_id(1): "alive", _id(2): "killed"}
+    assert _ks(tests[R3.key]["tried"]) == {_id(5): "killed"} and _ks(tests[R3.key]["settled"]) == {_id(1): "alive",
                                                                                        _id(2): "killed"}
     assert state["mutants"] == {_id(1): "survived", _id(2): "killed", _id(3): "killed", _id(4): "killed",
                                 _id(5): "killed"}
@@ -279,7 +286,8 @@ def test_r5_a_carried_b_kill_finishes_a_row_without_rerunning_it():
 
 def test_r11_a_state_with_odd_keys_is_no_state(tmp_path):
     path = mt.state_path(tmp_path, "s", "web")
-    base = {"format": mt.STATE_FORMAT, "version": 1, "tool": mt.__version__, "inputsHash": "x"}
+    base = {"format": mt.STATE_FORMAT, "version": mt.STATE_VERSION, "verdictVersion": mt.verdict_version(),
+            "inputsHash": "x"}
     for key in (["row", ["m"], 1, None], ["row", "m", "1", None], ["row", "m", True, None], ["unit", "t", 3],
                 ["row", "m", 1], ["unit", {"a": 1}, "c"], ["x", "m", 1, None]):
         mt._write_state(path, {**base, "tests": [{"key": key, "tried": {}, "settled": {}, "killer": None}]})
