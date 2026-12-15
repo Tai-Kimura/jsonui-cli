@@ -73,6 +73,15 @@ push せず、rsync/sync_tool による同期のみ。
     `pip install` した人は**インストールごと失敗する**（兄弟の checkout が落ち、
     `Failed to build 'jsonui-test-cli'`。実測 2026-08-20）。
     release commit の CI 自体は `--no-deps` なので取りに行かず影響を受けない。
+  - **配布（bootstrap）の前に、ほかのレーンの run を確かめる（2.6.12 から）**: `~/.jsonui-cli` は
+    この Mac の全レーンで共有なので、bootstrap はそのとき流れている消費アプリの verify run・mutate・
+    e2e の**途中で cli の版を入れ替える**（mutate は unit_hash に版が入るので、その時点から持ち越しが
+    取り直しになる）。同じ時に `jui viz stop` / `start` もするので、その間の viz の連絡は落ちる。
+    bootstrap の前に、直前のやり取りと `pgrep -lx xcodebuild`（Android なら Gradle のデーモン）で
+    ほかのレーンが長い run を流していないかを確かめ、流していれば「何時に入れ替える、その間に動いていた
+    画面は流し直し」と前もって一言入れてから入れ替える。案内には「入れ直してください」ではなく
+    「もう入れ替わっている（時刻）」と書く（2.6.12 で、bar・client の iOS の run の途中で入れ替え、
+    その後に「前の版のまま流し切って」と事実と合わない案内を送った）。
   - **タグを打ったら、配布が終わるまで main に何も push しない**。
     `bootstrap.sh` は `origin/main` を取るので、タグの後に 1 コミットでも足すと
     `~/.jsonui-cli/SOURCE_SHA` と consumer の `sync-meta.json` が
