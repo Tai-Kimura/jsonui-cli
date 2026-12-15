@@ -36,7 +36,7 @@ from .source_scan import (
 )
 
 #: Raised by one whenever a rule of chapter 07 §5 changes (12.2 keys the carried results on it).
-OPERATOR_SET_VERSION = 3
+OPERATOR_SET_VERSION = 4
 
 OPERATORS = ("guard_off", "cond_negate", "rel_swap", "logic_swap", "literal", "field_drop", "call_drop")
 OPERATOR_RANK = {op: i for i, op in enumerate(OPERATORS)}
@@ -1026,6 +1026,9 @@ def value_tails(sf: SourceFile, line: int) -> list[int]:
     return sorted(out)
 
 
+_KOTLIN_NULL_CHECK = re.compile(r"(?:===?|!==?)\s*null\b|\bnull\s*(?:===?|!==?)|\bisNullOr(?:Empty|Blank)\s*\(")
+
+
 class _Finder:
     def __init__(self, sf: SourceFile, areas: list[tuple[int, int]]):
         self.sf = sf
@@ -1147,7 +1150,10 @@ class _Finder:
         if sf.language == "ts":
             return re.search(r"(?<![=!<>])=(?![=>])", c) is None
         if sf.language == "kotlin":
-            return not re.search(r" is |!is |as\?| as ", c)
+            # 07 §5: a null check or a type check smart-casts what follows; the switch wraps the whole condition in an
+            # `if` expression (every condition operator does), and Kotlin carries no smart cast through its value,
+            # so the baseline build would fail. isNullOrEmpty / isNullOrBlank smart-cast by their contracts.
+            return not re.search(r" is |!is |as\?| as ", c) and not _KOTLIN_NULL_CHECK.search(c)
         clause = c.lstrip()
         if re.match(r"(?:let|var|case)\b|#available|#unavailable", clause):
             return False
@@ -2248,10 +2254,10 @@ class Board:
         tails = set(value_tails(sf, e.line))
         if tails:
             out |= {k for s, k in self._live_sites(e.path, dropped) if s.shape == "stmt" and s.start in tails}
-        if out:
-            return out
-        # Nothing on the line: the identifier at the error, in the conditions before it in the same function
-        # (a smart cast lost behind a wrapped condition).
+        # The identifier at the error, in the conditions before it in the same function (a smart cast lost behind a
+        # wrapped condition) — with the sites on the line too: a line that has its own sites (`x.copy(name =
+        # item.name)` with a field_drop) can still fail for the condition above it, and leaving that condition
+        # would send the build to step 2 and take the whole function.
         text = self.rendered.get(e.path, sf.source).split("\n")
         if not (1 <= e.line <= len(text)):
             return out

@@ -2,6 +2,7 @@
 cannot be made, and the recovery of a failed build (07 §17.2 items 6-9, 11, 12; §7.6)."""
 from __future__ import annotations
 
+import re
 
 import pytest
 
@@ -222,7 +223,10 @@ def test_recover_steps():
     assert "JuiMutant_a15a31.on(4)" not in texts[vm] and "JuiMutant_a15a31.on(-" in texts[vm] and "private object JuiMutant_a15a31" in texts[vm]
 
 
-def test_recover_step1_follows_the_identifier_of_a_lost_smart_cast():
+def test_recover_step1_follows_the_identifier_of_a_lost_smart_cast(monkeypatch):
+    # A null check is no condition site now (07 §5); with the rule off, as for a shape the rule misses, step 1 still
+    # follows the identifier back to the wrapped condition.
+    monkeypatch.setattr(M, "_KOTLIN_NULL_CHECK", re.compile(r"(?!x)x"))
     path = "app/src/main/java/x/XViewModel.kt"
     text = ("class XViewModel {\n    fun run() {\n        if (name == null) return\n"
             "        val n = name.length\n    }\n}\n")
