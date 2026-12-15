@@ -36,8 +36,9 @@ def test_the_argv():
     assert "-disableAutomaticPackageResolution" not in argv and "-skipPackageUpdates" not in argv
     assert ei.build_argv({"scheme": "P", "testTarget": "T"}, None, None, "U", Path("/d"), Path("/p"))[2:4] == \
         ["-scheme", "P"]
-    t = ei.test_argv(Path("/x.xctestrun"), "U1", 120, Path("/w/1.xcresult"), ["T/C/test_a"])
-    assert t[:4] == ["xcodebuild", "test-without-building", "-xctestrun", "/x.xctestrun"]
+    t = ei.test_argv(Path("/x.xctestrun"), "U1", 120, Path("/w/1.xcresult"), ["T/C/test_a"], Path("/w/ios/DerivedData"))
+    assert t[:6] == ["xcodebuild", "test-without-building", "-xctestrun", "/x.xctestrun", "-derivedDataPath",
+                     "/w/ios/DerivedData"]
     assert "-default-test-execution-time-allowance" in t and t[t.index("-maximum-test-execution-time-allowance") + 1] \
         == "120" and t[-1] == "-only-testing:T/C/test_a"
     assert ei.allowance([]) == 120 and ei.allowance([0.5, 2]) == 120 and ei.allowance([20]) == 180
@@ -115,6 +116,16 @@ if args[0] == "build-for-testing":
         f.write(plistlib.dumps({"TestConfigurations": [{"TestTargets": [{"TestHostBundleIdentifier": "x.host"}]}]}))
     sys.exit(0)
 assert args[0] == "test-without-building", args
+# as xcodebuild does: the logs go to -derivedDataPath, or without it to the default DerivedData, in a folder named
+# after the project of the xctestrun's path
+if "-derivedDataPath" in args:
+    logs = os.path.join(args[args.index("-derivedDataPath") + 1], "Logs", "Test")
+else:
+    xctestrun = args[args.index("-xctestrun") + 1]
+    logs = os.path.join(os.environ["HOME"], "Library", "Developer", "Xcode", "DerivedData",
+                        "App-" + str(abs(hash(xctestrun)) % 10 ** 8), "Logs", "Test")
+os.makedirs(logs, exist_ok=True)
+open(os.path.join(logs, "run.log"), "a").close()
 control = open(os.path.join(work, "switch", "control")).read().split("\n")
 k = int(control[0] or 0)
 reach = control[1] if len(control) > 1 else ""
@@ -258,6 +269,29 @@ def test_one_build_then_runs_on_its_own_simulator(world):
     assert w.net.deleted == [w.udid]                         # once, its own device, through the guarded function
     assert w.user not in "".join(x for x in w.log.read_text().splitlines() if not x.startswith("xcrun\tsimctl\tlist"))
     assert {p: p.read_bytes() for p in w.app.rglob("*") if p.is_file()} == before
+
+
+def test_the_runs_leave_nothing_in_the_default_derived_data(world, tmp_path, monkeypatch):
+    """test-without-building gets the build's -derivedDataPath (inside the work folder): no folder is added to the
+    default DerivedData (HOME is a temporary folder here: the real ~/Library is never looked at)."""
+    home = tmp_path / "home"
+    default = home / "Library" / "Developer" / "Xcode" / "DerivedData"
+    default.mkdir(parents=True)
+    (default / "Other-abc").mkdir()                       # someone else's folder: stays as it is
+    monkeypatch.setenv("HOME", str(home))
+    w = world
+    e = engine(w, lambda job, dropped: {SRC: "struct A {}\n"})
+    e.prepare([w.job])
+    e.run(w.job, w.rows, 0, True, 60)
+    e.run(w.job, [w.rows[0]], 2, False, 60)
+    assert sorted(p.name for p in default.iterdir()) == ["Other-abc"]   # no folder added
+    derived = w.work.path / "ios" / "DerivedData"                       # the build's
+    runs = [ln.split("\t") for ln in w.log.read_text().splitlines() if ln.startswith("xcodebuild\ttest-without-building")]
+    assert len(runs) == 2
+    for argv in runs:
+        assert "-derivedDataPath" in argv and Path(argv[argv.index("-derivedDataPath") + 1]) == derived
+    assert w.work.path in derived.parents and (derived / "Logs" / "Test" / "run.log").is_file()
+    e.close()
 
 
 def test_compile_errors_go_to_recover(world):

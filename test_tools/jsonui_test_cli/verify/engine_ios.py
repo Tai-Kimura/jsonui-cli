@@ -48,9 +48,12 @@ def build_argv(raw: dict, project: Path | None, workspace: Path | None, udid: st
     return argv
 
 
-def test_argv(xctestrun: Path, udid: str, allowance: int, bundle: Path, only: list[str]) -> list[str]:
-    """xcodebuild test-without-building … (07 §7.5.2 step 2)."""
-    return ["xcodebuild", "test-without-building", "-xctestrun", str(xctestrun),
+def test_argv(xctestrun: Path, udid: str, allowance: int, bundle: Path, only: list[str],
+              derived_data: Path) -> list[str]:
+    """xcodebuild test-without-building … (07 §7.5.2 step 2). derived_data: the build's, inside the work folder —
+    without -derivedDataPath xcodebuild writes its logs to the default DerivedData, in a folder named after the
+    copy's project path, which changes with every run and is never removed."""
+    return ["xcodebuild", "test-without-building", "-xctestrun", str(xctestrun), "-derivedDataPath", str(derived_data),
             "-destination", f"platform=iOS Simulator,id={udid}", "-parallel-testing-enabled", "NO",
             "-test-timeouts-enabled", "YES", "-default-test-execution-time-allowance", str(allowance),
             "-maximum-test-execution-time-allowance", str(allowance), "-resultBundlePath", str(bundle),
@@ -160,6 +163,7 @@ class IosEngine:
         self.raw: dict = {}
         self.udid: str | None = None
         self.xctestrun: Path | None = None
+        self.derived: Path | None = None   # the build's DerivedData, also the runs' (prepare)
         self.swiftc_version = ""
         self.switched: dict[str, str] = {}
         self.marked: set[tuple[str, str]] = set()
@@ -256,7 +260,7 @@ class IosEngine:
         self._mark_tests()
         ms.write_control(self._work(), 0, None)
         self._simulator(pick_simulator)
-        derived = self._work() / "ios" / "DerivedData"
+        derived = self.derived = self._work() / "ios" / "DerivedData"
         attempt = 0
         while True:
             self._write_switched()
@@ -409,7 +413,7 @@ class IosEngine:
         bundle = self._work() / "ios" / "results" / f"{i}.xcresult"
         only = only_testing(self.raw["testTarget"], tests, baseline, self.unit_classes.get(job.screen, []))
         o, e = self._logs(i)
-        res = proc.run_native(test_argv(self.xctestrun, self.udid, allow, bundle, only), cwd=self.cwd,
+        res = proc.run_native(test_argv(self.xctestrun, self.udid, allow, bundle, only, self.derived), cwd=self.cwd,
                               env=self._env(), timeout_sec=math.ceil(timeout_s), stdout_path=o, stderr_path=e)
         if res.timed_out:
             host = host_bundle_id(self.xctestrun)
