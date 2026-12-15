@@ -781,6 +781,39 @@ def _write_state_bytes(path: Path, data: bytes) -> None:
         raise
 
 
+def _restore_state(store_dir, screen: str, platform: str, before: bytes | None) -> str | None:
+    """07 §12.4.12 / §15.5 (record-rejected only): the pair's state file back to the bytes it had when the pair
+    started — removed when there was none — so the next run does not carry this run's partial state into the same
+    refusal. Touches one file: the path is built again from the screen and the platform (no path handed in), its
+    name must be `<screen>.<platform>.state.json` and its real place `<store.dir>/.mutate` itself; a link is left
+    as it is. Returns the line to say when it refused, else None."""
+    name = f"{screen}.{platform}.state.json"
+    if platform not in ORDER or not screen or screen.startswith(".") or "/" in screen or os.sep in screen \
+            or "\0" in screen:
+        return f"the state file was not put back (an odd name: {name!r})"
+    folder = Path(store_dir) / ".mutate"
+    path = state_path(store_dir, screen, platform)
+    if path.name != name or path.parent != folder:
+        return f"the state file was not put back (an odd name: {name!r})"
+    if path.is_symlink():
+        return f"the state file was not put back ({path} is a link)"
+    if folder.is_symlink() or (folder.exists() and os.path.realpath(folder)
+                               != os.path.join(os.path.realpath(store_dir), ".mutate")):
+        return f"the state file was not put back ({path.parent} is not the store's own .mutate folder)"
+    held = proc.hold_interrupts()
+    try:
+        if before is None:
+            try:
+                os.unlink(path)
+            except FileNotFoundError:
+                pass
+        else:
+            _write_state_bytes(path, before)
+    finally:
+        proc.release_interrupts(held)
+    return None
+
+
 def _key_json(key: tuple) -> list:
     return list(key)
 
@@ -1403,9 +1436,8 @@ class _Run:
         # 07 §12.4: from here, after each mutant run whose result went into K. The state file as it was before
         # (its bytes, or None) is kept to put back if the record is refused (12.3: no state for a record that
         # cannot be written, or the next run carries the same results into the same refusal)
-        spath = state_path(self.store.dir, pair.screen, pair.platform)
         try:
-            before_state = spath.read_bytes()
+            before_state = state_path(self.store.dir, pair.screen, pair.platform).read_bytes()
         except FileNotFoundError:
             before_state = None
         strat.on_result = lambda: self._save_partial(pair, items, strat, hashes)
@@ -1442,7 +1474,9 @@ class _Run:
         try:
             path = record.write_record(self.store.dir, doc)
         except record.VerifyRecordError as e:
-            self._put_back_state(spath, before_state)
+            refused = _restore_state(self.store.dir, pair.screen, pair.platform, before_state)
+            if refused:
+                self.line(pair, refused)
             self._rejected(pair, e)
             return
         self._save_state(pair, items, strat, hashes, rows_done, closing_failed)
@@ -1702,22 +1736,6 @@ class _Run:
         held = proc.hold_interrupts()
         try:
             _write_state(state_path(self.store.dir, pair.screen, pair.platform), doc)
-        finally:
-            proc.release_interrupts(held)
-
-    @staticmethod
-    def _put_back_state(spath: Path, before: bytes | None) -> None:
-        """The record was refused: the state file as it was before this pair's run — the partial state this run
-        wrote goes (07 §12.3). Only this pair's own state file is touched."""
-        held = proc.hold_interrupts()
-        try:
-            if before is None:
-                try:
-                    os.unlink(spath)
-                except FileNotFoundError:
-                    pass
-            else:
-                _write_state_bytes(spath, before)
         finally:
             proc.release_interrupts(held)
 

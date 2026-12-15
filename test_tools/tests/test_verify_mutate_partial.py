@@ -272,3 +272,58 @@ def test_an_older_cli_reads_a_version_3_state_as_no_state(tmp_path, monkeypatch)
         FL._go(w)
     monkeypatch.setattr(mt, "STATE_VERSIONS_READ", (2,))
     assert mt.read_state(mt.state_path(w.store.dir, "s", "web")) is None
+
+
+# --- 07 §12.4.12 / §15.5: mutate._restore_state (record-rejected only) ---
+
+def test_restore_touches_only_the_pairs_own_state_file(tmp_path):
+    store = tmp_path / "store"
+    mine = mt.state_path(store, "s", "web")
+    other = mt.state_path(store, "t", "web")
+    other_android = mt.state_path(store, "s", "android")
+    for p, text in ((mine, b"partial"), (other, b"other"), (other_android, b"android")):
+        mt._write_state_bytes(p, text)
+    assert mt._restore_state(store, "s", "web", b"before") is None
+    assert mine.read_bytes() == b"before"
+    assert other.read_bytes() == b"other" and other_android.read_bytes() == b"android"
+    assert mt._restore_state(store, "s", "web", None) is None          # none when the pair started: removed
+    assert not mine.exists()
+    assert other.read_bytes() == b"other" and other_android.read_bytes() == b"android"
+    assert sorted(p.name for p in mine.parent.iterdir()) == [other_android.name, other.name]
+    assert mt._restore_state(store, "s", "web", None) is None          # already gone: nothing to do
+
+
+def test_restore_leaves_a_link_alone(tmp_path):
+    store = tmp_path / "store"
+    target = tmp_path / "elsewhere.json"
+    target.write_bytes(b"not the store's")
+    link = mt.state_path(store, "s", "web")
+    link.parent.mkdir(parents=True)
+    link.symlink_to(target)
+    for before in (None, b"before"):
+        said = mt._restore_state(store, "s", "web", before)
+        assert said and "is a link" in said
+        assert link.is_symlink() and target.read_bytes() == b"not the store's"
+
+
+def test_restore_refuses_a_mutate_folder_that_is_a_link_elsewhere(tmp_path):
+    store = tmp_path / "store"
+    store.mkdir()
+    away = tmp_path / "away"
+    away.mkdir()
+    (away / "s.web.state.json").write_bytes(b"away")
+    (store / ".mutate").symlink_to(away)
+    said = mt._restore_state(store, "s", "web", None)
+    assert said and "not the store's own .mutate folder" in said
+    assert (away / "s.web.state.json").read_bytes() == b"away"
+
+
+@pytest.mark.parametrize("screen,platform", [("../x", "web"), ("a/b", "web"), ("", "web"), (".hidden", "web"),
+                                             ("s", "desktop"), ("s", "../web")])
+def test_restore_refuses_an_odd_name(tmp_path, screen, platform):
+    store = tmp_path / "store"
+    mt._write_state_bytes(mt.state_path(store, "s", "web"), b"keep")
+    said = mt._restore_state(store, screen, platform, None)
+    assert said and "an odd name" in said
+    assert mt.state_path(store, "s", "web").read_bytes() == b"keep"
+    assert [p.name for p in (store / ".mutate").iterdir()] == ["s.web.state.json"]
