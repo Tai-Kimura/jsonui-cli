@@ -136,9 +136,9 @@ VERDICT_MODULES = {
     "branch_runtime_prose.py": "the branch tests' runtime text the generated tests run on",
     "branch_tests.py": "generates the branch tests the engines run (imported by runners)",
     "contract_declarations.py": "read by the test generation the engines run",
-    "contracts_baseline.py": "imported by verify run's code the engines share",
+    "contracts_baseline.py": "imported by contracts_coverage.py, whose exit codes the conclusions use",
     "contracts_coverage.py": "exit codes and coverage composition mutate's conclusions use",
-    "contracts_data_axis.py": "imported by the test generation and coverage code",
+    "contracts_data_axis.py": "imported by contracts_coverage.py, whose exit codes the conclusions use",
     "mock/body_file.py": "the mock server the tests run against",
     "mock/contract.py": "the mock server the tests run against",
     "mock/generate.py": "the mock server the tests run against",
@@ -150,20 +150,17 @@ VERDICT_MODULES = {
     "unit_contracts.py": "the unit-contract tests the engines run",
     "verify/__init__.py": "the verify package",
     "verify/config.py": "the mutate configuration (timeouts, budgets, xcodebuild arguments)",
-    "verify/coverage.py": "reach from coverage (7-8)",
     "verify/engine_android.py": "the Android engine (7.4)",
     "verify/engine_ios.py": "the iOS engine (7.5)",
     "verify/engine_web.py": "the web engine (7.3)",
     "verify/expected.py": "the expected rows and unit cases the conclusions are about",
-    "verify/inputs.py": "the inputs a run reads",
     "verify/mutant_render.py": "the switch's rewrites (5.7)",
     "verify/mutant_switch.py": "the switch's runtime and reach (5.7, 6)",
     "verify/mutate.py": "K, the baselines, the strategy and the conclusions (8-11)",
     "verify/mutate_types.py": "the verdict and result types (9.2)",
+    "verify/plan.py": "the pairs, the app rules, the tree lock and which raw result is a unit case (mutate's 2-4)",
     "verify/proc.py": "starting the test processes (7)",
-    "verify/run.py": "verify run's code the engines and mutate share",
     "verify/runners.py": "the test commands and their result readers (7)",
-    "verify/unexecuted.py": "imported by the coverage code reach uses",
     "verify/workdir.py": "the temporary copy the tests run in (7.2)",
 }
 
@@ -180,6 +177,29 @@ def test_the_verdict_module_list_is_fixed():
         "VERDICT_MODULES, or exclude it in mutate.VERDICT_EXCLUDED with a reason")
     assert got == sorted(got, key=lambda m: m.encode("utf-8"))
     assert all(isinstance(why, str) and why.strip() for why in VERDICT_MODULES.values())
+
+
+#: 07 §12.2: verify run's own code, which mutate's verdict modules do not import (not even inside a function): the
+#: coverage reading and the unexecuted branches go through run_coverage.py, which only run.py imports, and what mutate
+#: shares with verify run is in plan.py. These are in neither list: unreached, not excluded.
+NOT_REACHED = {"verify/run.py", "verify/coverage.py", "verify/unexecuted.py", "verify/run_coverage.py",
+               "verify/inputs.py"}
+
+
+def test_verify_runs_own_code_is_not_reached():
+    got = set(mt.verdict_modules())
+    assert not NOT_REACHED & got, f"a verdict module imports verify run's own code: {sorted(NOT_REACHED & got)}"
+    assert not NOT_REACHED & set(mt.VERDICT_EXCLUDED)
+    root = mt._package_root()
+    assert all((root / m).is_file() for m in NOT_REACHED)   # no stale name hiding a rename
+
+
+def test_runners_never_imports_the_coverage_code():
+    root = mt._package_root()
+    assert not {"verify/coverage.py", "verify/unexecuted.py", "verify/run_coverage.py"} & \
+        mt._imports_of(root / "verify" / "runners.py", root)
+    assert not {"verify/run.py", "verify/coverage.py", "verify/unexecuted.py", "verify/run_coverage.py"} & \
+        mt._imports_of(root / "verify" / "plan.py", root)
 
 
 def test_the_excluded_list_is_fixed():

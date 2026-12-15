@@ -9,10 +9,8 @@ its native tools goes through `runners.RUNNERS[platform]`.
 """
 from __future__ import annotations
 
-import hashlib
 import os
 import shutil
-import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -26,7 +24,7 @@ from ..contracts_coverage import (
     compose_exit,
 )
 from . import config as vconfig
-from . import proc, record, runners
+from . import proc, record, run_coverage, runners
 from .coverage import CoverageContext, CoverageResult, check_viewmodel, unmeasured
 from .expected import ExpectedUnit, branch_container, expected_keys, expected_tests, expected_units
 from .inputs import (
@@ -40,13 +38,15 @@ from .inputs import (
     stat_snapshot,
     viewmodel_candidates,
 )
+# 07 §12.2: what mutate shares with verify run lives in plan.py, so mutate's verdict modules do not reach this file;
+# the names stay importable from here
+from .plan import ORDER, _app_rules, _app_targets, _CannotStart, _err, _Plan, _plan, _tree_lock_name, _unit_matches  # noqa: F401
 from .unexecuted import ExtentInputs, collect_extents, finish
 
 VERDICT_EXIT = {"pass": EXIT_PASS, "failed": EXIT_UNCOVERED, "cannot_start": EXIT_CANNOT_START,
                 "unmeasured": EXIT_UNMEASURED}
 EXIT_VERDICT = {v: k for k, v in VERDICT_EXIT.items()}
 LANGUAGE_OF = {"web": "ts", "android": "kotlin", "ios": "swift"}
-ORDER = ("web", "android", "ios")
 
 
 @dataclass
@@ -91,8 +91,6 @@ def _counts() -> dict:
     return {"expected": 0, "passed": 0, "failed": 0, "skipped": 0, "missing": 0}
 
 
-def _err(line: str) -> None:
-    print(line, file=sys.stderr)
 
 
 def _no_result_reason(platform: str, screen: str, execution, out_dir: Path) -> str:
@@ -106,10 +104,6 @@ def _no_result_reason(platform: str, screen: str, execution, out_dir: Path) -> s
         _err(line)
     line = runners.native_line(platform, so, se)
     return f"{reason}: {line}" if line else reason
-
-
-class _CannotStart(Exception):
-    """One pair cannot start; args[0] is the reason."""
 
 
 # --- output ---
@@ -150,125 +144,6 @@ def to_json(summary: VerifySummary) -> dict:
 
 
 # --- choosing what to run (06 §4.1, §4.2) ---
-
-
-@dataclass
-class _Plan:
-    all_screens: list
-    declaring: list
-    order: list                   # the screens to run, in order
-    unknown: dict                 # screen -> cannot_start reason (every platform)
-    platforms: list               # chosen platforms, in ORDER
-    named: bool
-    project_platforms: list
-    pairs: dict                   # platform -> [(screen, "run" | "na" | "cannot", reason)]
-    report: object                # UnitContractReport
-    spec_directory: Path
-
-
-def _plan(app_dir: Path, screens, platforms, command: str) -> _Plan:
-    from ..branch_tests import (
-        BranchTestGenerationError,
-        _load_spec,
-        _parent_of_sub_spec,
-        _screen_of,
-        discover_branch_screens,
-        effective_platforms,
-        resolve_spec_path,
-    )
-    from ..contract_declarations import parse_declarations
-    from ..unit_contracts import UnitContractError, check_unit_contracts
-
-    doc = vconfig.read_app_config(app_dir)
-    named_platforms = list(platforms or [])
-    project_platforms = vconfig.project_platforms(app_dir)
-    if project_platforms is None:
-        if not named_platforms:
-            raise _CannotStart("jui.config.json declares no platforms — name one with --platform")
-        project_platforms = [p for p in ORDER if p in named_platforms]
-        declared = None
-    else:
-        declared = list(project_platforms)
-    spec_dir_value = doc.get("spec_directory")
-    try:
-        declaring, scanned, problems = discover_branch_screens(app_dir)
-    except BranchTestGenerationError as e:
-        raise _CannotStart(str(e)) from None
-    if "_app" in scanned:
-        raise _CannotStart("a screen named '_app' cannot be verified — the name is reserved for the app "
-                           "contracts records")
-    if problems:
-        for problem in problems:
-            _err(f"{command}: {problem}")
-        raise _CannotStart(f"{len(problems)} spec(s) were not read")
-    try:
-        report = check_unit_contracts(app_dir, project_platforms=project_platforms)
-    except UnitContractError as e:
-        raise _CannotStart(str(e)) from None
-    if report.unreadable_files:
-        raise _CannotStart(f"{len(report.unreadable_files)} spec(s) could not be read: "
-                           + ", ".join(report.unreadable_files))
-    for problem in report.problems:
-        _err(f"{command}: {problem}")
-    all_set = set(declaring) | {c.screen for c in report.cases if c.screen}
-    has_app = any(c.app for c in report.cases)
-    if not all_set and not has_app:
-        raise _CannotStart(f"no screen declares branchContracts or unitContracts ({len(scanned)} spec(s) scanned)")
-    all_screens = sorted(all_set) + (["_app"] if has_app else [])
-    if screens:
-        order = list(dict.fromkeys(screens))
-    else:
-        order = all_screens
-    unknown: dict[str, str] = {}
-    spec_directory = (app_dir / spec_dir_value).resolve() if isinstance(spec_dir_value, str) else app_dir
-    for name in order:
-        if name in all_screens:
-            continue
-        try:
-            f = resolve_spec_path(name, app_dir, None)
-        except BranchTestGenerationError as e:
-            unknown[name] = str(e)
-            continue
-        if not f.exists():
-            unknown[name] = f"no screen '{name}' under {spec_dir_value}"
-            continue
-        parent = _parent_of_sub_spec(f, app_dir)
-        if parent is not None:
-            unknown[name] = f"'{name}' is a sub-spec of '{_screen_of(parent)}' — run '{_screen_of(parent)}'"
-        else:
-            unknown[name] = f"'{name}' declares neither branchContracts nor unitContracts"
-
-    chosen = [p for p in ORDER if p in (named_platforms or project_platforms)]
-    screen_platforms: dict[str, tuple | str] = {}
-    for name in order:
-        if name in unknown:
-            continue
-        if name == "_app":
-            screen_platforms[name] = tuple(project_platforms)
-            continue
-        try:
-            spec = _load_spec(resolve_spec_path(name, app_dir, None))
-            declarations = parse_declarations(spec)
-            screen_platforms[name] = effective_platforms(project_platforms, declarations.platforms)
-        except Exception as e:  # SpecTextsError, unreadable spec: the screen cannot start
-            screen_platforms[name] = str(e)
-    pairs: dict[str, list] = {}
-    for p in chosen:
-        row = []
-        for name in order:
-            if name in unknown:
-                row.append((name, "cannot", unknown[name]))
-            elif declared is not None and named_platforms and p not in declared:
-                row.append((name, "na", f"the project does not declare {p}"))
-            elif isinstance(screen_platforms[name], str):
-                row.append((name, "cannot", screen_platforms[name]))
-            elif p not in screen_platforms[name]:
-                row.append((name, "na", f"the screen is not declared for {p}"))
-            else:
-                row.append((name, "run", None))
-        pairs[p] = row
-    return _Plan(all_screens, declaring, order, unknown, chosen, bool(screens or named_platforms),
-                 project_platforms, pairs, report, spec_directory)
 
 
 def _nothing_reason(plan: _Plan, screens) -> str:
@@ -376,20 +251,6 @@ def _compose_platform(p: PlatformSummary) -> None:
         p.verdict = EXIT_VERDICT[p.exit]
     elif p.screens:
         p.exit, p.verdict = 0, "not_applicable"
-
-
-def _app_rules(app_dir: Path, plan: _Plan):
-    from ..branch_tests import BranchTestGenerationError, _app_rules_for_generation
-    if not plan.declaring:
-        return None
-    try:
-        return _app_rules_for_generation(app_dir)
-    except BranchTestGenerationError as e:
-        raise _CannotStart(str(e)) from None
-
-
-def _tree_lock_name(app_dir: Path, platform: str) -> str:
-    return f"tree-{proc.tree_id(app_dir)}-{platform}.lock"
 
 
 class _Session:
@@ -656,7 +517,7 @@ class _Session:
         elif execution.coverage_reason:
             cov = unmeasured(execution.coverage_reason)
         else:
-            cov = check_viewmodel(runner.read_coverage(job, execution, cov_ctx), cov_ctx)
+            cov = check_viewmodel(run_coverage.read_coverage(runner, job, execution, cov_ctx), cov_ctx)
         all_passed = (not failed and not missing and not skipped and not no_result)
         if cov.measured and all_passed:
             unexecuted_reason = None
@@ -833,7 +694,7 @@ class _Session:
             fc = by_rel.get(rel)
             if fc is None:
                 continue
-            arms.extend(runner.arms(job, cov, fc, rel, sources[rel], [e for e in extents if e.path == rel]))
+            arms.extend(run_coverage.arms(runner, job, cov, fc, rel, sources[rel], [e for e in extents if e.path == rel]))
         extent_rows, branches, more = finish(arms, extents, sources, language)
         notes.extend(more)
         return extent_rows, branches
@@ -859,10 +720,6 @@ class _Session:
 
 def _rel(path, app: Path) -> str:
     return os.path.relpath(path, app) if path is not None else "?"
-
-
-def _app_targets(plan: _Plan) -> list[str]:
-    return list(dict.fromkeys(c.target for c in plan.report.cases if c.app))
 
 
 # --- tests and unit (06 §7.2, §7.3) ---
@@ -920,24 +777,6 @@ def _tests(results, expected, screen, platform, package, report, notes) -> tuple
     missing = [(e.method, e.branch, e.also) for e in expected if not e.control
                and (e.method, e.branch, e.also) not in present]
     return tests, missing
-
-
-def _unit_matches(platform: str, raw, file: str, container: str | None, case: str, packages: dict) -> bool:
-    from ..unit_contracts import _as_declared, _discoverable
-    if platform == "web":
-        return raw.file == os.path.realpath(file) and raw.container == (container or "") \
-            and _as_declared("web", raw.name) == case
-    if platform == "android":
-        if container is None:
-            return False
-        head, _dot, tail = raw.container.rpartition(".")
-        outer, _sep, inner = tail.rpartition("$")
-        if (inner or tail) != container:
-            return False
-        if file not in packages:
-            packages[file] = runners.kotlin_package(file)
-        return head == packages[file] and _as_declared("android", raw.name) == case
-    return raw.container == container and _discoverable("ios", _as_declared("ios", raw.name)) == case
 
 
 def _units(execution, units: list[ExpectedUnit], platform: str, app: Path, spec_directory: Path):

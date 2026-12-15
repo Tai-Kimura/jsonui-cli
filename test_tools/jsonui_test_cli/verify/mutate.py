@@ -802,7 +802,7 @@ class _Run:
 
     # -- 07 §2.1, §3 step 1 --
     def start(self):
-        from . import run as vrun
+        from . import plan as vplan
         o = self.o
         screens = list(dict.fromkeys(o.screens))
         if o.methods and (len(screens) != 1 or screens[0] == "_app"):
@@ -831,10 +831,10 @@ class _Run:
             if project is not None and p not in project:
                 raise _CannotStart(f"{p} is not in jui.config.json platforms")
         try:
-            plan = vrun._plan(self.app_dir, screens, o.platforms, "verify mutate")
+            plan = vplan._plan(self.app_dir, screens, o.platforms, "verify mutate")
         except vconfig.VerifyConfigError as e:
             raise _CannotStart(str(e.args[0])) from None
-        except vrun._CannotStart as e:
+        except vplan._CannotStart as e:
             raise _CannotStart(str(e.args[0])) from None
         for name in screens:
             if name in plan.unknown:
@@ -847,9 +847,9 @@ class _Run:
 
     def _spec(self, screen: str) -> dict:
         from ..branch_tests import _load_spec, resolve_spec_path
-        from . import run as vrun
+        from . import plan as vplan
         if screen == "_app":
-            return {"unitContracts": [{"target": t} for t in vrun._app_targets(self.plan)]}
+            return {"unitContracts": [{"target": t} for t in vplan._app_targets(self.plan)]}
         return _load_spec(resolve_spec_path(screen, self.app_dir, None))
 
     def _check_selection(self, screen: str) -> None:
@@ -966,7 +966,7 @@ class _Run:
     def _job(self, pair: Pair) -> Job:
         from ..branch_tests import _load_spec, resolve_spec_path
         from .expected import bind_screen, expected_tests, expected_units
-        from . import run as vrun
+        from . import plan as vplan
         cfg, screen, platform = pair.cfg, pair.screen, pair.platform
         package = cfg.raw.get("package") if platform == "android" else None
         module = cfg.raw.get("module") if platform == "ios" else None
@@ -975,7 +975,7 @@ class _Run:
         gen = [f["path"] for f in (pair.run.get("inputs") or {}).get("files") or [] if f["role"] == "generated-test"]
         if screen in self.plan.declaring:
             if self.app_rules is None:
-                self.app_rules = vrun._app_rules(self.app_dir, self.plan)
+                self.app_rules = vplan._app_rules(self.app_dir, self.plan)
             bound = bind_screen(screen, self.app_dir, None, self.mocks_dir, platform, package=package, module=module,
                                 config_platforms=self.plan.project_platforms, app_rules=self.app_rules,
                                 condition_controls=cfg.condition_controls)
@@ -1066,10 +1066,10 @@ class _Run:
     # -- one platform (07 §3 step 3) --
     def _platform(self, platform: str, ready: list[Pair]) -> None:
         from . import workdir as wd
-        from . import run as vrun
+        from . import plan as vplan
         try:
             work = wd.acquire(wd.work_root(), self.store.key, platform, self.o.lock_wait,
-                              base=record.verify_base(), lock_name=vrun._tree_lock_name(self.app_dir, platform),
+                              base=record.verify_base(), lock_name=vplan._tree_lock_name(self.app_dir, platform),
                               keep_held=True)
         except proc.LockBusy as e:
             for p in ready:
@@ -1364,7 +1364,7 @@ class _Run:
 
     def _items(self, job: Job, res: RunResult, engine, platform: str) -> tuple[list[Item], list[TestRef]]:
         from . import mutant_switch as ms
-        from . import run as vrun
+        from . import plan as vplan
         items: list[Item] = []
         reach = res.reach or {}
         for r in job.rows:
@@ -1380,7 +1380,7 @@ class _Run:
             if u.implemented:
                 for r in raw:
                     for file, container in u.sites:
-                        if vrun._unit_matches(platform, r, file, container, u.case, packages):
+                        if vplan._unit_matches(platform, r, file, container, u.case, packages):
                             rec = os.path.relpath(os.path.realpath(file), repo).replace(os.sep, "/")
                             ref = TestRef(("unit", u.target, u.case), f"helper:{u.target}", rec,
                                           tuple(r.titles) if platform == "web" else (), r.container, r.name)

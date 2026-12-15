@@ -548,6 +548,9 @@ class Runner:
     def execute(self, job: PairJob) -> Execution:
         raise NotImplementedError(f"{self.platform}: L1 §6")
 
+    # read_coverage(job, execution, ctx) and arms(job, coverage, file_coverage, path, source, extents) of the three
+    # platforms live in run_coverage.py (07 §12.2: this module is a verdict module and never imports the coverage
+    # code, not even inside a function). A runner of its own (a test's) may still define them as methods.
     def read_coverage(self, job: PairJob, execution: Execution, ctx) -> object:
         """coverage.CoverageResult (06 §8); the ViewModel check is applied by the caller."""
         raise NotImplementedError(f"{self.platform}: L1 §8")
@@ -675,14 +678,6 @@ class WebRunner(Runner):
                          coverage_unavailable=plan.coverage_unavailable if job.coverage else None,
                          coverage_reason=coverage_reason)
 
-    def read_coverage(self, job, execution, ctx):
-        from .coverage import read_web
-        return read_web(Path(job.out), ctx)
-
-    def arms(self, job, coverage, file_coverage, path, source, extents):
-        from .unexecuted import web_arms
-        return web_arms(path, source, file_coverage.raw)
-
 
 def _kotlin_nested(path, container: str) -> bool:
     """Whether the class `container` of a Kotlin file is declared inside another class or object (06 §6.4 step 2)."""
@@ -808,16 +803,6 @@ class AndroidRunner(Runner):
         return Execution(command=list(argv), exit=res.exit, at=at, duration_ms=total_ms, timed_out=res.timed_out,
                          results=rows or None, unit_reasons=reasons,
                          state={"exec": exec_path, "xml": out / "jacoco.xml"})
-
-    def read_coverage(self, job, execution, ctx):
-        from . import coverage
-        result = coverage.read_android(job.out, ctx, exec_path=(execution.state or {}).get("exec"))
-        job.notes.extend(getattr(result, "notes", []))   # "jacoco: <n> source file(s) could not be resolved"
-        return result
-
-    def arms(self, job, coverage, file_coverage, path, source, extents):
-        from . import unexecuted
-        return unexecuted.android_arms(path, source, file_coverage.raw, extents)
 
 
 def _read_text(path: Path) -> str:
@@ -1071,17 +1056,6 @@ class IosRunner(Runner):
         return Execution(command=list(argv), exit=res.exit, at=at, duration_ms=total_ms, timed_out=res.timed_out,
                          results=rows, unit_reasons=reasons, state={"derivedData": derived})
 
-    def read_coverage(self, job, execution, ctx):
-        from . import coverage
-        t0 = time.monotonic()
-        try:
-            return coverage.read_ios((execution.state or {}).get("derivedData") or self.derived_data, job.out, ctx)
-        finally:
-            execution.duration_ms += int((time.monotonic() - t0) * 1000)   # the llvm-cov export (06 §14.2)
-
-    def arms(self, job, coverage, file_coverage, path, source, extents):
-        from . import unexecuted
-        return unexecuted.ios_arms(path, source, file_coverage.raw)
 
 
 #: The runner of each platform; tests replace entries.
