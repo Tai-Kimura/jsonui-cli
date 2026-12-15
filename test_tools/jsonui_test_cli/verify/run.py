@@ -626,7 +626,9 @@ class _Session:
         failed = sum(1 for t in tests if t["status"] == "failed") + \
             sum(1 for u in unit_rows if u["status"] == "failed")
         missing = len(missing_keys) + sum(1 for u in unit_rows if u["status"] == "missing")
-        skipped = any(t["status"] == "skipped" for t in tests) or any(u["status"] == "skipped" for u in unit_rows)
+        skipped_count = sum(1 for t in tests if t["status"] == "skipped") + \
+            sum(1 for u in unit_rows if u["status"] == "skipped")
+        skipped = skipped_count > 0
         no_result = not execution.results
 
         cov_ctx = CoverageContext(self.store.repo_root, cfg.source_roots, vm_candidates, bool(
@@ -649,7 +651,8 @@ class _Session:
         elif not cov.measured:
             unexecuted_reason = cov.reason
         else:
-            unexecuted_reason = f"not every test passed ({failed} failed, {missing} missing)"
+            unexecuted_reason = (f"not every test passed ({failed} failed, {skipped_count} skipped, "
+                                 f"{missing} missing)")
 
         # 8. implementation files, hashes after the run
         impl = implementation_files(cov, cfg, impl_spec or {}, platform)

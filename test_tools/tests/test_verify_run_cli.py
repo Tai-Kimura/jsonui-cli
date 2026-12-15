@@ -624,8 +624,29 @@ def test_real_a_failed_test_leaves_unexecuted_unmeasured(app, monkeypatch, capsy
     doc = _record(summary)
     assert summary.exit == 1
     assert doc["scope"]["measured"] is True and doc["extents"] == []
-    assert doc["unexecuted"] == {"measured": False, "reason": "not every test passed (1 failed, 0 missing)",
+    assert doc["unexecuted"] == {"measured": False,
+                                 "reason": "not every test passed (1 failed, 0 skipped, 0 missing)",
                                  "branches": []}
+
+
+@pytest.mark.parametrize("statuses, drop, units, reason", [
+    # 06 §7.2: <f>, <s>, <m> count branch tests and unit tests together; skipped is written even at 0
+    ({0: "skipped"}, (), None, "not every test passed (0 failed, 1 skipped, 0 missing)"),
+    ({0: "skipped", 2: "skipped"}, (), None, "not every test passed (0 failed, 2 skipped, 0 missing)"),
+    ({1: "failed"}, (), None, "not every test passed (1 failed, 0 skipped, 0 missing)"),
+    ({}, (3,), None, "not every test passed (0 failed, 0 skipped, 1 missing)"),
+    ({}, (), ("empty_is_none",), "not every test passed (0 failed, 0 skipped, 1 missing)"),
+    ({0: "skipped", 1: "failed"}, (3,), ("empty_is_none",),
+     "not every test passed (1 failed, 1 skipped, 2 missing)"),
+], ids=["skipped-only", "two-skipped", "failed-only", "branch-missing", "unit-missing", "mixed"])
+def test_real_the_unexecuted_reason_counts_failed_skipped_and_missing(app, monkeypatch, capsys,
+                                                                      statuses, drop, units, reason):
+    kw = {"drop": drop} if units is None else {"drop": drop, "units": units}
+    _case_b(app, monkeypatch, statuses=statuses, **kw)
+    summary, _out, _err = _verify(app, capsys)
+    doc = _record(summary)
+    assert doc["scope"]["measured"] is True
+    assert doc["unexecuted"]["measured"] is False and doc["unexecuted"]["reason"] == reason
 
 
 def test_real_the_app_target_file_is_an_input_but_no_extent(app, monkeypatch, capsys):
