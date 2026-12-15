@@ -1880,6 +1880,22 @@ def cmd_verify_status(args):
     return status.exit
 
 
+def cmd_verify_clean(args):
+    """Handle 'verify clean' — remove the iOS DerivedData verify run keeps (06 §2.6)."""
+    from .verify.clean import clean, to_json
+    res = clean(Path.cwd(), args.all)
+    if args.as_json:
+        for line in res.lines:
+            if not line.startswith("verify clean: removed") and line != "verify clean: nothing to remove":
+                print(line, file=sys.stderr)
+        print(json.dumps(to_json(res), indent=2, ensure_ascii=False))
+    else:
+        for line in res.lines:
+            print(line, file=sys.stderr if res.exit and not line.startswith("verify clean: removed") else sys.stdout)
+        print(f"verify clean: exit {res.exit}")
+    return res.exit
+
+
 def cmd_verify_mutate(args):
     """Handle 'verify mutate' — mutation-test the generated tests and record it."""
     from .verify.mutate import MutateOptions, run_mutate, to_json
@@ -3825,6 +3841,14 @@ def main():
     verify_status_parser.add_argument("--json", dest="as_json", action="store_true",
                                       help="Machine-readable output")
 
+    verify_clean_parser = verify_subparsers.add_parser(
+        "clean",
+        help="Remove the iOS DerivedData verify run keeps for this app "
+             "(<store>/_ios-derived). Records and Swift packages are kept")
+    verify_clean_parser.add_argument("--all", action="store_true",
+                                     help="Remove the kept DerivedData of every app, not only this one")
+    verify_clean_parser.add_argument("--json", dest="as_json", action="store_true", help="Machine-readable output")
+
     verify_mutate_parser = verify_subparsers.add_parser(
         "mutate",
         help="Mutation-test the generated branch tests and unit-contract tests: insert one bug at a time "
@@ -3934,6 +3958,8 @@ def main():
             return cmd_verify_run(args)
         if getattr(args, "verify_action", None) == "status":
             return cmd_verify_status(args)
+        if getattr(args, "verify_action", None) == "clean":
+            return cmd_verify_clean(args)
         if getattr(args, "verify_action", None) == "mutate":
             return cmd_verify_mutate(args)
         verify_parser.print_help()

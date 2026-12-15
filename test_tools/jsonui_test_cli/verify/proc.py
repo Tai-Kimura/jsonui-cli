@@ -291,6 +291,13 @@ class LockBusy(Exception):
         return f"another verify holds {self.name} (pid {self.pid})"
 
 
+def tree_id(app_dir) -> str:
+    """06 §15.2 / §6.8: the first 16 hex digits of sha256(the app directory's real path) — the tree lock's name and
+    the kept iOS DerivedData's folder."""
+    import hashlib
+    return hashlib.sha256(os.fsencode(os.path.realpath(app_dir))).hexdigest()[:16]
+
+
 @contextmanager
 def lock(base: Path, name: str, wait_sec: int) -> Iterator[None]:
     """An exclusive flock on <base>/_locks/<name>, tried once a second for wait_sec seconds."""

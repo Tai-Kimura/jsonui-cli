@@ -185,7 +185,8 @@ def test_two_simulators_of_one_name_cannot_start(monkeypatch, tmp_path):
 def test_only_a_simulator_this_run_booted_is_shut_down(monkeypatch, tmp_path, state, shut):
     runner, cfg, calls = _session(monkeypatch, tmp_path, _devices(("U1", "fixture", state)), {"name": "fixture"})
     with runner.session(tmp_path, cfg, tmp_path / "run", 1):
-        assert runner.udid == "U1" and runner.derived_data == tmp_path / "run" / "ios" / "DerivedData"
+        # the kept DerivedData is found from the first pair, not from the run folder (06 §6.8)
+        assert runner.udid == "U1" and runner.derived_data is None
     assert ["xcrun", "simctl", "bootstatus", "U1", "-b"] in calls
     assert (["xcrun", "simctl", "shutdown", "U1"] in calls) is shut
     assert (tmp_path / "_locks" / "sim-U1.lock").exists()

@@ -912,12 +912,77 @@ def ios_packages_dir(job) -> Path:
     return Path(record.locate_store(job.app_dir).dir) / "_ios-packages"
 
 
+# --- 06 §6.8: the kept DerivedData ---
+
+KEPT_XCODE = ".jsonui-xcode"
+KEPT_CLEARED = (("Build", "ProfileData"), ("Logs", "Test"))   # each screen; everything else is kept
+_HEX16 = re.compile(r"[0-9a-f]{16}")
+
+
+def kept_derived_dir(app_dir) -> Path:
+    """<base>/<store key>/_ios-derived/<tree id>/ (06 §6.8)."""
+    from . import proc, record
+    return Path(record.locate_store(app_dir).dir) / "_ios-derived" / proc.tree_id(app_dir)
+
+
+def is_kept_derived_dir(path: Path) -> bool:
+    """The only shape the kept DerivedData's removal accepts: <16 hex>/_ios-derived/<16 hex>, so a wrong path can
+    never be handed to rmtree (verify clean and the fresh start below both check it)."""
+    p = Path(path)
+    return bool(_HEX16.fullmatch(p.name)) and p.parent.name == "_ios-derived" \
+        and bool(_HEX16.fullmatch(p.parent.parent.name)) and not p.is_symlink()
+
+
+def remove_kept_derived(path: Path) -> None:
+    if not is_kept_derived_dir(path):
+        raise ValueError(f"not a kept DerivedData folder: {path}")
+    shutil.rmtree(path)
+
+
 class IosRunner(Runner):
     platform, language = "ios", "swift"
 
     def __init__(self) -> None:
         self.udid: str | None = None
         self.derived_data: Path | None = None
+        self.xcode: str | None = None      # `xcodebuild -version` of this run, None when it failed
+        self.freshened = False             # 06 §6.8 rule 2: once per verify run
+
+    def _kept(self, job) -> Path:
+        """06 §6.8: the kept DerivedData of this app, made (0o700) and checked against the Xcode once per run.
+        Used only inside the iOS tree lock, which run.py holds around the session."""
+        if self.derived_data is not None:
+            return self.derived_data
+        from . import proc, record
+        d = kept_derived_dir(job.app_dir)
+        proc.make_dirs(Path(record.locate_store(job.app_dir).dir), d.parent, d)
+        code, out, _err = _capture(["xcodebuild", "-version"])
+        self.xcode = out.strip() if code == 0 else None
+        if self.xcode is not None:
+            try:
+                built = (d / KEPT_XCODE).read_text(encoding="utf-8")
+            except OSError:
+                built = None
+            if built != self.xcode:
+                others = any(p.name != KEPT_XCODE for p in d.iterdir())
+                self._fresh(d)
+                if others:
+                    print("verify run: [ios] the kept DerivedData was built by another Xcode — starting it fresh",
+                          file=sys.stderr)
+        self.derived_data = d
+        return d
+
+    def _fresh(self, d: Path) -> None:
+        """Remove the kept DerivedData and make it again, with this Xcode written in it (06 §6.8)."""
+        from . import proc
+        if d.exists():
+            remove_kept_derived(d)
+        proc.make_dirs(d)
+        if self.xcode is not None:
+            mark = d / KEPT_XCODE
+            fd = os.open(mark, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(self.xcode)
 
     @contextmanager
     def session(self, base, cfg, run_dir, lock_wait):
@@ -944,10 +1009,11 @@ class IosRunner(Runner):
                 code, _out, err = _capture(["xcrun", "simctl", "bootstatus", udid, "-b"], timeout_sec=300)
                 if code != 0:
                     raise PlatformCannotStart(f"the simulator {udid} did not boot: {(err.strip().splitlines() or [''])[0]}")
-                self.udid, self.derived_data = udid, Path(run_dir) / "ios" / "DerivedData"
+                # the kept DerivedData is found from the first pair (06 §6.8); the Xcode is checked then
+                self.udid, self.derived_data, self.xcode, self.freshened = udid, None, None, False
                 yield
             finally:
-                self.udid = None
+                self.udid, self.derived_data = None, None
                 if not was_booted:
                     _shutdown_uninterrupted(udid)
 
@@ -957,10 +1023,12 @@ class IosRunner(Runner):
         return None
 
     def clear_outputs(self, job):
-        """06 §6.5 step 4: the previous screen's Build/ProfileData, so its coverage is not mixed in."""
+        """06 §6.5 step 4, §6.8: the kept DerivedData's Build/ProfileData (the previous screen's or run's coverage)
+        and Logs/Test; the build products stay."""
         clear_common_outputs(job.out)
-        if self.derived_data is not None:
-            shutil.rmtree(self.derived_data / "Build" / "ProfileData", ignore_errors=True)
+        d = self._kept(job)
+        for parts in KEPT_CLEARED:
+            shutil.rmtree(d.joinpath(*parts), ignore_errors=True)
 
     def execute(self, job):
         """A command of the pair that cannot be started makes that pair cannot_start (06 §6.2), not the platform."""
@@ -980,17 +1048,28 @@ class IosRunner(Runner):
             print(f"verify run: [ios] Swift packages are not in {packages} yet — xcodebuild will fetch them once",
                   file=sys.stderr)
         packages.mkdir(parents=True, exist_ok=True)
-        argv = ios_argv(job.cfg, self.udid, classes, self.derived_data, out, job.coverage, cloned_packages=packages)
+        derived = self._kept(job)
+        argv = ios_argv(job.cfg, self.udid, classes, derived, out, job.coverage, cloned_packages=packages)
         at = proc.utc_now()
-        res = _run_native(argv, cwd=Path(job.cfg.cwd), env=proc.child_env(), timeout_sec=job.timeout_sec,
-                          stdout_path=out / "stdout.log", stderr_path=out / "stderr.log")
-        t0 = time.monotonic()
-        rows = read_xcresult(out / "result.xcresult", out / "stdout.log", out, notes=job.notes)
-        # run.durationMs runs until every native command of the record ended: xcresulttool here, llvm-cov in
-        # read_coverage (06 §14.2)
-        total_ms = res.duration_ms + int((time.monotonic() - t0) * 1000)
+        total_ms = 0
+        while True:
+            res = _run_native(argv, cwd=Path(job.cfg.cwd), env=proc.child_env(), timeout_sec=job.timeout_sec,
+                              stdout_path=out / "stdout.log", stderr_path=out / "stderr.log")
+            t0 = time.monotonic()
+            rows = read_xcresult(out / "result.xcresult", out / "stdout.log", out, notes=job.notes)
+            # run.durationMs runs until every native command of the record ended: xcresulttool here, llvm-cov in
+            # read_coverage (06 §14.2)
+            total_ms += res.duration_ms + int((time.monotonic() - t0) * 1000)
+            if rows or self.freshened:
+                break
+            # 06 §6.8 rule 2: no result — perhaps a broken intermediate; once per run, from a fresh build
+            self.freshened = True
+            print(f"verify run: [ios] {job.screen}: no result from the kept DerivedData — retrying once from a "
+                  f"fresh build", file=sys.stderr)
+            self._fresh(derived)
+            clear_common_outputs(out)
         return Execution(command=list(argv), exit=res.exit, at=at, duration_ms=total_ms, timed_out=res.timed_out,
-                         results=rows, unit_reasons=reasons, state={"derivedData": self.derived_data})
+                         results=rows, unit_reasons=reasons, state={"derivedData": derived})
 
     def read_coverage(self, job, execution, ctx):
         from . import coverage

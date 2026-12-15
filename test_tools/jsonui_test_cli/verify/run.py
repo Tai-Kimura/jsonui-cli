@@ -389,8 +389,7 @@ def _app_rules(app_dir: Path, plan: _Plan):
 
 
 def _tree_lock_name(app_dir: Path, platform: str) -> str:
-    digest = hashlib.sha256(os.fsencode(os.path.realpath(app_dir))).hexdigest()[:16]
-    return f"tree-{digest}-{platform}.lock"
+    return f"tree-{proc.tree_id(app_dir)}-{platform}.lock"
 
 
 class _Session:

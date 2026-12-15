@@ -78,6 +78,7 @@ pyenv local 3.11.0
 | `contracts baseline` | — | Record today's coverage entries once in `contracts_coverage_baseline.json`, then only shrink the file as they close — the gate passes on what it holds |
 | `verify run` | — | Run each screen's generated branch tests and unit-contract tests natively with coverage, and write the record `<screen>.<platform>.run.json` outside the project |
 | `verify status` | — | Summarise the verify records against the current tree (runs nothing); exit 0 / 1 / 2 / 3 for agents and CI |
+| `verify clean` | — | Remove the iOS DerivedData `verify run` keeps for this work tree (`--all`: every app); records and Swift packages stay |
 | `verify mutate` | — | Mutation-test the generated branch tests and unit-contract tests (one inserted bug at a time) and write `<screen>.<platform>.mutation.json` next to the run records |
 
 ### validate (v)
@@ -748,12 +749,13 @@ the screens: `Coverage: FAILED (exit 1; web: 3 not in the baseline
 (detail 2, other 1))`. A run on `--platform` or one screen
 compares only what it measured.
 
-### verify run / verify status
+### verify run / verify status / verify clean
 
 ```
 jsonui-test verify run [SCREEN ...] [--platform web|android|ios ...] [--no-coverage]
                        [--timeout SEC] [--lock-wait SEC] [--keep-temp] [--json]
 jsonui-test verify status [SCREEN ...] [--platform web|android|ios ...] [--json]
+jsonui-test verify clean [--all] [--json]
 ```
 
 Run from the app directory (the one holding `jui.config.json`). `verify run`
@@ -781,6 +783,18 @@ record, a skipped test, a mutation not run or not applicable) or `broken`
 repository and the app directory, so every worktree of one repository shares
 it. Temporary files (`<base>/_tmp/`) and locks (`<base>/_locks/`) sit beside
 it. Nothing is written into the project.
+
+**The kept iOS DerivedData.** `verify run` builds iOS into
+`<base>/<store key>/_ios-derived/<tree id>/` (`<tree id>`: 16 hex digits of the
+app directory's real path, so each worktree has its own) and keeps it after the
+run, so the next run rebuilds only what changed. It is used only while the
+run holds that tree's iOS lock; each screen clears its `Build/ProfileData` and
+`Logs/Test` first. It starts fresh when `xcodebuild -version` differs from the
+one that built it, and once per run when a screen leaves no result (that
+screen is retried). The Swift packages sit in `<base>/<store key>/_ios-packages`.
+`verify clean` removes the kept DerivedData of this work tree (`--all`: of
+every app), never the records, the locks or the packages; a tree whose lock
+another verify holds is left and the exit is 2.
 
 **Exit codes** (per screen and platform, composed per platform and overall
 2 > 1 > 3 > 0, as `contracts coverage`):
