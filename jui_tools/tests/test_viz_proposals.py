@@ -144,7 +144,7 @@ def test_the_copy_is_taken_after_the_quarantine_fork_and_before_the_router(tmp_p
     S.write_json(root / S.INBOX / S.gmail_file_name(plain["ts"], "gmail", plain["id"]), raw)
     spam = {**raw, "id": "abcdef0123", "threadTs": "abcdef0123", "spam": True, "channel": "spam"}
     S.write_json(root / S.INBOX / S.gmail_file_name(plain["ts"], "gmail", "abcdef0123"), spam)
-    out = I.process_inbox(cfg, root, route=lambda m, c: {"adapter": "t", "choice": "chitchat", "confidence": 0.9})
+    out = I.process_inbox(cfg, root, now=NOW, route=lambda m, c: {"adapter": "t", "choice": "chitchat", "confidence": 0.9})
     assert out["chitchat"] == 1 and out["quarantined"] == 1
     copied = sorted(f.name for f in (root / P.INBOX).iterdir())
     assert copied == [S.gmail_file_name(plain["ts"], "gmail", plain["id"])]
@@ -560,7 +560,8 @@ def test_each_unsorted_message_of_any_source_is_a_card_and_the_person_moves_it(t
     reply = {"workspace": "team", "channel": "C1", "ts": "1796080100.000200", "permalink": "", "via": "api",
              "message": {"user": "U2", "text": "and this", "ts": "1796080100.000200", "thread_ts": "1796080000.000100"}}
     S.write_json(root / S.INBOX / "1796080100.000200-team-C1.json", reply)
-    out = I.process_inbox(cfg, root, route=lambda m, c: pytest.fail("the router was asked"))
+    # now: the thread's route was kept at NOW; the wall clock would let the 14-day thread watch drop it
+    out = I.process_inbox(cfg, root, now=NOW + 2, route=lambda m, c: pytest.fail("the router was asked"))
     assert out["followed"] == 1 and (root / S.PROJECTS / "shop" / "1796080100.000200-team-C1.json").exists()
     # the other leaves _unsorted some other way: its card is done
     (root / S.UNSORTED / S.gmail_file_name(mail["ts"], "gmail", mail["id"])).unlink()
