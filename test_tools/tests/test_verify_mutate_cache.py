@@ -223,7 +223,7 @@ def test_the_state_file(tmp_path):
            "tests": [{"key": ["row", "m", 1, None], "tried": {"a": {"k": "alive", "key": "k1"}},
                       "settled": {"b": {"k": "killed", "key": "k2"}}, "killer": {"id": "b", "key": "k2"}}]}
     mt._write_state(path, doc)
-    assert mt.read_state(path) == doc
+    assert mt.read_state(path) == {**doc, "partial": False}           # version 2 reads as partial: false
     assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
     assert stat.S_IMODE(os.stat(path.parent).st_mode) == 0o700
     assert [p.name for p in path.parent.iterdir()] == [path.name]

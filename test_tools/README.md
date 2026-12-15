@@ -881,8 +881,10 @@ directory. Run `verify run` first. The work directory is
 `~/.local/state/jsonui-test/verify-work`; a run removes what an earlier run
 that was killed left there. Results of units whose code and tests did not
 change carry over to the next run (`--force` starts again; with `--method` /
-`--target`, only the chosen units start again). `--dry-run` lists the mutants
-and runs nothing.
+`--target`, only the chosen units start again). A complete pair whose inputs
+did not change is `cached` and runs nothing, after a new release of
+jsonui-test too, as long as the release did not change how mutants are judged.
+`--dry-run` lists the mutants and runs nothing.
 
 **Configuration: `test.verify.mutate` in `jui.config.json`.** All keys are
 optional (keys starting with `_` are notes).
@@ -932,8 +934,11 @@ compiles modules inside `node_modules` and writes its outputs there (a Gradle mo
 `node_modules/<package>/android`) is not supported, because the run would write into the project.
 
 `--dry-run` exits 0 or 2. An interrupted run (SIGINT, SIGTERM, SIGHUP) cleans
-up and exits with 128 + the signal number; the pair that was running writes
-nothing.
+up and exits with 128 + the signal number; the pair that was running writes no
+record, but what its finished mutant runs found is kept: the next run picks it
+up (`verify mutate: <screen> [<platform>] picked up <n> result(s) from a run
+that was stopped`) and runs only the rest, so stopping costs the one run that
+was going.
 
 ### Generated branch tests: the act window
 

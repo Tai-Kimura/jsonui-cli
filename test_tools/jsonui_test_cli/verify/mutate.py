@@ -30,7 +30,10 @@ ORDER = ("web", "android", "ios")
 MAX_TOGETHER = 8
 B_CHUNK = 8
 STATE_FORMAT = "jsonui-verify-mutate-state"
-STATE_VERSION = 2
+STATE_VERSION = 3
+#: 07 §12.3: the versions read — 2 has no `partial` and is read as partial: false (3 added it so that an older cli
+#: reads a partial state as no state, not as the end of a pair)
+STATE_VERSIONS_READ = (2, 3)
 #: 07 §12.2: raised by hand when the meaning of a verdict changes in a way the verdict modules' bytes do not show
 #: (a default argument an external tool reads differently, say). Initial 1.
 VERDICT_VERSION = 1
@@ -271,6 +274,7 @@ class Strategy:
         self.cut = False                  # stopped by the budget
         self.by_id = {c.id: c for c in cands}
         self.done_runs: list[tuple[float, float]] = []   # (wall, size(T)) of each mutant run, this pair only (§13)
+        self.on_result = None             # called after each run's K is kept (07 §12.4: the partial state)
 
     # -- §10.2 --
     def reaches(self, c: Cand) -> list[Item]:
@@ -345,6 +349,10 @@ class Strategy:
                 self.tried[it.key].add(c.id)
         return got
 
+    def _kept(self) -> None:
+        if self.on_result is not None:
+            self.on_result()
+
     @staticmethod
     def _item_k(it: Item, res: RunResult) -> str | None:
         ks = [classify(res.verdicts.get(r)) for r in it.refs]
@@ -376,6 +384,7 @@ class Strategy:
             for it in T:
                 if got[it.key] == "killed":
                     self.killer.setdefault(it.key, m.id)
+            self._kept()
             U = [it for it in U if got.get(it.key) != "killed"]
 
     # -- §10.4 B --
@@ -394,6 +403,7 @@ class Strategy:
                     self.cut = True
                     return
                 got = self._run(c, chunk, in_a=False)
+                self._kept()
                 if "killed" in got.values():
                     killed = True
                     break
@@ -439,6 +449,14 @@ class Strategy:
         if cand and not untried and alive:
             return "no", None, tried
         return "unknown", None, tried
+
+    def finished(self, it: Item) -> bool:
+        """done()'s rule without its side effect (07 §12.4.1: the partial state's rowsDone, written after every
+        run, must not name killers that a run left unnamed — the record of a stopped and resumed pair would differ
+        from one that ran through)."""
+        if any(self.K.get((c.id, it.key)) == "killed" for c in self.cands):
+            return True
+        return all(c.id in self.tried[it.key] for c in self.cand(it))
 
     def done(self, it: Item) -> bool:
         """§10.3 step 1 and rowsDone (§12.3), one rule: some K[m][t] is killed (a carried B result included — its
@@ -666,10 +684,13 @@ def read_state(path: Path) -> dict | None:
     except (OSError, ValueError, UnicodeDecodeError):
         return None
     # 07 §12.3: `tool` and `operatorSetVersion` are not read; a version 1 file (no keys) is no state
-    if not isinstance(doc, dict) or doc.get("format") != STATE_FORMAT or doc.get("version") != STATE_VERSION \
+    if not isinstance(doc, dict) or doc.get("format") != STATE_FORMAT or doc.get("version") not in STATE_VERSIONS_READ \
             or doc.get("verdictVersion") != verdict_version():
         return None
-    return doc if _state_shape_ok(doc) else None
+    if not _state_shape_ok(doc):
+        return None
+    doc.setdefault("partial", False)       # version 2 (07 §12.3)
+    return doc
 
 
 def baseline_estimate(path: Path) -> float | None:
@@ -680,7 +701,7 @@ def baseline_estimate(path: Path) -> float | None:
         doc = json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, ValueError, UnicodeDecodeError):
         return None
-    if not isinstance(doc, dict) or doc.get("format") != STATE_FORMAT or doc.get("version") != STATE_VERSION:
+    if not isinstance(doc, dict) or doc.get("format") != STATE_FORMAT or doc.get("version") not in STATE_VERSIONS_READ:
         return None
     v = doc.get("baselineWallS")
     if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v <= 0:
@@ -732,18 +753,23 @@ def _state_shape_ok(doc: dict) -> bool:
         if killer is not None and not (isinstance(killer, dict) and isinstance(killer.get("id"), str)
                                        and isinstance(killer.get("key"), str)):
             return False
-    return all(isinstance(v, bool) or v is None for v in (doc.get("rowsDone"), doc.get("baselineUnstable")))
+    return all(isinstance(v, bool) or v is None for v in (doc.get("rowsDone"), doc.get("baselineUnstable"))) \
+        and isinstance(doc.get("partial", False), bool)
 
 
 def _write_state(path: Path, doc: dict) -> None:
     """01 §2.2 steps 4-8 (07 §12.3): 0o700 folder, an O_EXCL 0o600 temporary file, fsync, os.replace."""
+    _write_state_bytes(path, (json.dumps(doc, ensure_ascii=False, indent=1) + "\n").encode("utf-8"))
+
+
+def _write_state_bytes(path: Path, data: bytes) -> None:
     path = Path(path)
     os.makedirs(path.parent, mode=0o700, exist_ok=True)
     tmp = path.parent / f".{path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp"
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(json.dumps(doc, ensure_ascii=False, indent=1) + "\n")
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
             f.flush()
             os.fsync(f.fileno())
         os.replace(tmp, path)
@@ -832,8 +858,12 @@ def check_preconditions(pair: Pair, store, options: MutateOptions, app_dir: Path
         mdoc, _why = record.read_record(mpath)
         state = read_state(state_path(store.dir, screen, platform))
         unstable = bool(state and state.get("baselineUnstable"))
+        # 07 §12.1: the verdict's version (read_state refuses another verdictVersion) and the inputs decide, not
+        # the tool's version — a release that changes nothing of the verdict leaves a complete pair cached
+        same_state = state is not None and state.get("inputsHash") == rep.inputs_hash \
+            and state.get("partial") is not True          # 07 §12.4.5: a partial state is never cached
         if mdoc is not None and (mdoc.get("inputs") or {}).get("hash") == rep.inputs_hash \
-                and (mdoc.get("tool") or {}).get("version") == __version__ and not unstable:
+                and same_state and not unstable:
             rows_done = options.rows_only and state is not None and state.get("inputsHash") == rep.inputs_hash \
                 and state.get("rowsDone") is True
             if mdoc.get("complete") is True or rows_done:
@@ -1367,6 +1397,18 @@ class _Run:
         hashes = {u: unit_hash(job, u, items, board, self.store.repo_root, dropped) for u in plan.units}
         carried = self._carry(pair, strat, hashes, selected)
         rep.carried_units = sorted(carried)
+        # 07 §2.3: after the entry check and the carry, before the first mutant run
+        if self._picked_up:
+            self.line(pair, f"picked up {self._picked_up} result(s) from a run that was stopped")
+        # 07 §12.4: from here, after each mutant run whose result went into K. The state file as it was before
+        # (its bytes, or None) is kept to put back if the record is refused (12.3: no state for a record that
+        # cannot be written, or the next run carries the same results into the same refusal)
+        spath = state_path(self.store.dir, pair.screen, pair.platform)
+        try:
+            before_state = spath.read_bytes()
+        except FileNotFoundError:
+            before_state = None
+        strat.on_result = lambda: self._save_partial(pair, items, strat, hashes)
 
         strat.run_a()
         # 07 §12.3: every eligible test (selected or not) killed or out of candidates
@@ -1400,6 +1442,7 @@ class _Run:
         try:
             path = record.write_record(self.store.dir, doc)
         except record.VerifyRecordError as e:
+            self._put_back_state(spath, before_state)
             self._rejected(pair, e)
             return
         self._save_state(pair, items, strat, hashes, rows_done, closing_failed)
@@ -1526,6 +1569,7 @@ class _Run:
 
     def _carry(self, pair, strat: Strategy, hashes: dict, selected) -> list[str]:
         """07 §12: K / tried / killer by mutant id for the units whose hash did not change."""
+        self._picked_up = 0
         if self.o.force and not selected:
             return []
         state = read_state(state_path(self.store.dir, pair.screen, pair.platform))
@@ -1534,6 +1578,7 @@ class _Run:
         same_inputs = state.get("inputsHash") == pair.run["inputs"]["hash"]
         old_units = state.get("units") or {}
         carry = []
+        picked = 0
         for unit, h in hashes.items():
             if self.o.force and unit in selected:
                 continue                      # --force with --method / --target drops the chosen units only
@@ -1557,14 +1602,18 @@ class _Run:
                 if mid in present and v["k"] in ("alive", "killed", "noverdict") and keys.get(mid) == v["key"]:
                     strat.K[(mid, key)] = v["k"]
                     strat.tried[key].add(mid)
+                    picked += 1
             for mid, v in (t.get("settled") or {}).items():
                 if mid in present and mid in by_id and v["k"] in ("alive", "killed", "noverdict") \
                         and keys.get(mid) == v["key"]:
                     strat.K.setdefault((mid, key), v["k"])
+                    picked += 1
             killer = t.get("killer")
             if isinstance(killer, dict) and keys.get(killer["id"]) == killer["key"] \
                     and strat.K.get((killer["id"], key)) == "killed":
                 strat.killer[key] = killer["id"]
+        # 07 §2.3 / §12.4.10: the results picked up from a run that was stopped
+        self._picked_up = picked if state.get("partial") is True else 0
         return carry
 
     def _changed_after(self, run: dict, engine) -> list[str]:
@@ -1640,6 +1689,39 @@ class _Run:
         return doc, {"rows": rep.rows, "unit": rep.unit, "mutants": rep.mutants}
 
     def _save_state(self, pair, items, strat: Strategy, hashes, rows_done, closing_failed) -> None:
+        """07 §12.3 the end state (partial: false), over the partial state of this run if there is one (12.4.8)."""
+        doc = self._state_doc(pair, items, strat, hashes, rows_done, closing_failed, partial=False)
+        _write_state(state_path(self.store.dir, pair.screen, pair.platform), doc)
+
+    def _save_partial(self, pair, items, strat: Strategy, hashes) -> None:
+        """07 §12.4: after each mutant run whose result went into K, everything in memory (carried and found in
+        this run) as partial: true, so a pair stopped midway loses only the run that was going. Written with the
+        three signals held (12.4.3): the file is the old or the new content, and no temporary file stays."""
+        rows_done = all(strat.finished(it) for it in items if it.eligible)
+        doc = self._state_doc(pair, items, strat, hashes, rows_done, False, partial=True)
+        held = proc.hold_interrupts()
+        try:
+            _write_state(state_path(self.store.dir, pair.screen, pair.platform), doc)
+        finally:
+            proc.release_interrupts(held)
+
+    @staticmethod
+    def _put_back_state(spath: Path, before: bytes | None) -> None:
+        """The record was refused: the state file as it was before this pair's run — the partial state this run
+        wrote goes (07 §12.3). Only this pair's own state file is touched."""
+        held = proc.hold_interrupts()
+        try:
+            if before is None:
+                try:
+                    os.unlink(spath)
+                except FileNotFoundError:
+                    pass
+            else:
+                _write_state_bytes(spath, before)
+        finally:
+            proc.release_interrupts(held)
+
+    def _state_doc(self, pair, items, strat: Strategy, hashes, rows_done, closing_failed, *, partial: bool) -> dict:
         tests = []
         if not closing_failed:
             for it in items:
@@ -1658,11 +1740,11 @@ class _Run:
         mutants = {} if closing_failed else {c.id: s for c in strat.cands for s in [strat.status_of(c)] if s}
         doc = {"format": STATE_FORMAT, "version": STATE_VERSION, "tool": __version__,
                "operatorSetVersion": mx.OPERATOR_SET_VERSION, "verdictVersion": verdict_version(),
-               "inputsHash": pair.run["inputs"]["hash"],
+               "inputsHash": pair.run["inputs"]["hash"], "partial": partial,
                "rowsDone": rows_done, "units": {u: {"unitHash": h} for u, h in sorted(hashes.items())},
                "tests": tests, "mutants": mutants, "baselineUnstable": closing_failed,
                "baselineWallS": round(strat.closing_s, 3)}       # 07 §13: the first baseline's wall_s
-        _write_state(state_path(self.store.dir, pair.screen, pair.platform), doc)
+        return doc
 
     def _write_empty(self, pair: Pair, job: Job, plan) -> None:
         """07 §14, last paragraph: no unit has a scope; no engine, no baseline."""
@@ -1694,7 +1776,7 @@ class _Run:
         _write_state(state_path(self.store.dir, pair.screen, pair.platform),
                      {"format": STATE_FORMAT, "version": STATE_VERSION, "tool": __version__,
                       "operatorSetVersion": mx.OPERATOR_SET_VERSION, "verdictVersion": verdict_version(),
-                      "inputsHash": run["inputs"]["hash"],
+                      "inputsHash": run["inputs"]["hash"], "partial": False,
                       "rowsDone": True, "units": {}, "tests": [], "mutants": {}, "baselineUnstable": False})
         rep.state, rep.record, rep.complete, rep.exit = "written", str(path), True, exit_code
         rep.rows, rep.unit, rep.mutants = _counts(rows), _counts(units), _mutant_counts([])

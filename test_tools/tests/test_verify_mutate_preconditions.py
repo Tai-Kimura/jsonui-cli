@@ -95,26 +95,64 @@ def _mutation(world, complete=True):
     (world.store_dir / "register.web.mutation.json").write_text(json.dumps(m), encoding="utf-8")
 
 
-def test_cached_ready_and_force(world):
+def _state(world, **kw):
+    doc = {"format": "jsonui-verify-mutate-state", "version": 3, "verdictVersion": verdict_version(),
+           "inputsHash": world.doc["inputs"]["hash"], "partial": False, "rowsDone": True, "baselineUnstable": False}
+    doc.update(kw)
+    _write_state(state_path(world.store_dir, "register", "web"), doc)
+
+
+def test_cached_ready_and_force(world, monkeypatch):
+    from jsonui_test_cli.verify import proc
+
+    def no_run(*a, **k):
+        raise AssertionError("cached runs nothing")
+
+    monkeypatch.setattr(proc, "run_native", no_run)
     _write(world)
     assert _check(world).state == "ready"
     _mutation(world)
+    # 07 §4.5: no state file — whether the verdict is the same is not known, so not cached
+    assert _check(world).state == "ready"
+    _state(world)
     rep = _check(world)
     assert rep.state == "cached"
     assert rep.text == f"inputs {world.doc['inputs']['hash'][:7]}, 14 rows, 4 unit cases"
     assert _check(world, force=True).state == "ready"
-    _write_state(state_path(world.store_dir, "register", "web"),
-                 {"format": "jsonui-verify-mutate-state", "version": 2, "verdictVersion": verdict_version(),
-                  "baselineUnstable": True})
+    _state(world, baselineUnstable=True)
     assert _check(world).state == "ready"
+    _state(world, partial=True)                       # 07 §12.4.5
+    assert _check(world).state == "ready"
+    _state(world, verdictVersion="0" * 64)
+    assert _check(world).state == "ready"
+    _state(world, inputsHash="0" * 64)
+    assert _check(world).state == "ready"
+    _state(world, version=2)                          # version 2 reads as partial: false
+    del_partial = json.loads(state_path(world.store_dir, "register", "web").read_text(encoding="utf-8"))
+    del del_partial["partial"]
+    _write_state(state_path(world.store_dir, "register", "web"), del_partial)
+    assert _check(world).state == "cached"
+
+
+def test_cached_whatever_the_records_tool_version(world, monkeypatch):
+    """07 §4.5: the record's tool.version is not read — a release that leaves verdict_version() as it was keeps a
+    complete pair cached (2.6.16 sent about 10 and 13 finished pairs of two apps through both baselines again)."""
+    _write(world)
+    _mutation(world)
+    path = world.store_dir / "register.web.mutation.json"
+    m = json.loads(path.read_text(encoding="utf-8"))
+    m["tool"]["version"] = "0.0.1"
+    path.write_text(json.dumps(m), encoding="utf-8")
+    _state(world, tool="0.0.1")
+    assert _check(world).state == "cached"
 
 
 def test_rows_only_cached_from_the_state(world):
     _write(world)
     _mutation(world, complete=False)
     assert _check(world, rows_only=True).state == "ready"
-    _write_state(state_path(world.store_dir, "register", "web"),
-                 {"format": "jsonui-verify-mutate-state", "version": 2, "verdictVersion": verdict_version(),
-                  "inputsHash": world.doc["inputs"]["hash"], "rowsDone": True, "baselineUnstable": False})
+    _state(world, version=2)
     assert _check(world, rows_only=True).state == "cached"
     assert _check(world).state == "ready"
+    _state(world, partial=True)                       # 07 §4.5: the same state conditions for --rows-only
+    assert _check(world, rows_only=True).state == "ready"
