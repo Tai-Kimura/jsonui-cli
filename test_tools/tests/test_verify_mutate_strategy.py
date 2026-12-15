@@ -172,7 +172,8 @@ def test_the_budget_clock():
     now = [0.0]
     b = Budget(1, 0, 0.0, clock=lambda: now[0])
     b.pair_started = 0.0
-    assert b.allows(90, 20) and not b.allows(90, 31)
+    # elapsed + R(T) + W against the budget (07 §13: the estimate itself, no longer a third of the run timeout)
+    assert b.allows(30, 20) and b.allows(30, 30) and not b.allows(30, 31)
     now[0] = 70
     assert not b.total_left()
     assert Budget(0, 0, 0.0, clock=lambda: 10 ** 9).allows(10 ** 6, 10 ** 6)

@@ -221,6 +221,14 @@ class Cand:
     order: int = 0                    # position in §5.6 order
 
 
+#: 07 §13 R(T): what the next mutant run is kept for — the largest of the pair's last BUDGET_RUN_RECENT runs (each
+#: scaled up to the new test set), × BUDGET_RUN_FACTOR + BUDGET_RUN_PAD_S seconds; before the first run, from the first
+#: baseline's S and b. The run timeout (9.1) is no estimate: it only stops a run that hangs.
+BUDGET_RUN_FACTOR = 1.5
+BUDGET_RUN_PAD_S = 5
+BUDGET_RUN_RECENT = 5
+
+
 class Budget:
     """07 §13. Minutes, 0 = no limit. `clock` is time.monotonic in use."""
 
@@ -234,9 +242,10 @@ class Budget:
     def total_left(self) -> bool:
         return self.total_s <= 0 or self.clock() - self.started < self.total_s
 
-    def allows(self, limit_s: float, closing_s: float) -> bool:
+    def allows(self, need_s: float, closing_s: float) -> bool:
+        """The next run may start: elapsed + its estimate R(T) + the closing baseline's W fit in both budgets."""
         now = self.clock()
-        extra = limit_s / 3 + closing_s
+        extra = need_s + closing_s
         if self.total_s > 0 and now - self.started + extra > self.total_s:
             return False
         if self.pair_s > 0 and self.pair_started is not None and now - self.pair_started + extra > self.pair_s:
@@ -261,6 +270,7 @@ class Strategy:
         self.runs = 0
         self.cut = False                  # stopped by the budget
         self.by_id = {c.id: c for c in cands}
+        self.done_runs: list[tuple[float, float]] = []   # (wall, size(T)) of each mutant run, this pair only (§13)
 
     # -- §10.2 --
     def reaches(self, c: Cand) -> list[Item]:
@@ -292,19 +302,41 @@ class Strategy:
     def _first_untried(self, it: Item) -> Cand | None:
         return next((c for c in self.order(it) if c.id not in self.tried[it.key]), None)
 
+    # -- §13 the estimate of the next run --
+    def size(self, refs) -> float:
+        """size(T) = S + Σ b[t] (8.4 step 5)."""
+        return self.S + sum(self.b.get(t, 0.05) for t in refs)
+
+    def need(self, refs) -> float:
+        """R(T) (07 §13)."""
+        size = self.size(refs)
+        recent = self.done_runs[-BUDGET_RUN_RECENT:]
+        if not recent:
+            return BUDGET_RUN_FACTOR * size + BUDGET_RUN_PAD_S
+        return BUDGET_RUN_FACTOR * max(w * max(1.0, size / s if s > 0 else 1.0) for w, s in recent) + BUDGET_RUN_PAD_S
+
+    def _engine_run(self, refs, k: int) -> RunResult:
+        """One mutant run, its wall time kept for R(T) unless the 9.1 timeout stopped it."""
+        clock = getattr(self.budget, "clock", time.monotonic)
+        t0 = clock()
+        res = self.engine.run(self.job, refs, k, False, run_timeout(self.S, self.b, refs))
+        if res.process != "timeout":
+            self.done_runs.append((clock() - t0, self.size(refs)))
+        return res
+
     # -- running --
     def _run(self, c: Cand, items: list[Item], in_a: bool = True) -> dict:
         """K for each item: one run, then each item without a result alone once (07 §9.2). A run of B sets K but
         not `tried` (a row's mutantsTried counts its own tries, 07 §17.5's table)."""
         refs = [r for it in items for r in it.refs]
-        res: RunResult = self.engine.run(self.job, refs, c.k, False, run_timeout(self.S, self.b, refs))
+        res: RunResult = self._engine_run(refs, c.k)
         self.runs += 1
         got = {}
         for it in items:
             got[it.key] = self._item_k(it, res)
         for it in items:
             if got[it.key] is None:
-                again = self.engine.run(self.job, list(it.refs), c.k, False, run_timeout(self.S, self.b, it.refs))
+                again = self._engine_run(list(it.refs), c.k)
                 self.runs += 1
                 got[it.key] = self._item_k(it, again) or "noverdict"
         for it in items:
@@ -337,7 +369,7 @@ class Strategy:
             together = [it for it in U[1:] if self._first_untried(it) is m][:MAX_TOGETHER - 1]
             T = [r] + together
             refs = [x for it in T for x in it.refs]
-            if not self.budget.allows(run_timeout(self.S, self.b, refs), self.closing_s):
+            if not self.budget.allows(self.need(refs), self.closing_s):
                 self.cut = True
                 return
             got = self._run(m, T)
@@ -358,7 +390,7 @@ class Strategy:
             for i in range(0, len(R), B_CHUNK):
                 chunk = R[i:i + B_CHUNK]
                 refs = [x for it in chunk for x in it.refs]
-                if not self.budget.allows(run_timeout(self.S, self.b, refs), self.closing_s):
+                if not self.budget.allows(self.need(refs), self.closing_s):
                     self.cut = True
                     return
                 got = self._run(c, chunk, in_a=False)
@@ -640,6 +672,44 @@ def read_state(path: Path) -> dict | None:
     return doc if _state_shape_ok(doc) else None
 
 
+def baseline_estimate(path: Path) -> float | None:
+    """07 §13 (the estimate before a pair starts): the previous state file's baselineWallS, read whatever its
+    verdictVersion and inputsHash (only format and version must match); None when absent or not a positive finite
+    number."""
+    try:
+        doc = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError, UnicodeDecodeError):
+        return None
+    if not isinstance(doc, dict) or doc.get("format") != STATE_FORMAT or doc.get("version") != STATE_VERSION:
+        return None
+    v = doc.get("baselineWallS")
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v <= 0:
+        return None
+    return float(v)
+
+
+def screen_budget_skip(pair_min: float, state_wall_s: float | None, run_duration_ms) -> str | None:
+    """07 §13: the text a pair is skipped with (reason screen-budget) when its baseline alone would use up the
+    screen budget `pair_min` (minutes, 0 = no limit), else None. From the last mutate's first baseline (it runs
+    twice: 2E >= b) or, without one, the verify run's durationMs (it also holds the build: E >= b)."""
+    if not pair_min or pair_min <= 0:
+        return None
+    b_s = pair_min * 60
+    if state_wall_s is not None:
+        if 2 * state_wall_s >= b_s:
+            return (f"not started — the baseline takes about {state_wall_s / 60:.1f} min (last mutate) and runs "
+                    f"twice, more than the screen budget ({pair_min:g} min)")
+        return None
+    if isinstance(run_duration_ms, bool) or not isinstance(run_duration_ms, (int, float)) \
+            or not math.isfinite(run_duration_ms) or run_duration_ms <= 0:
+        return None
+    e = run_duration_ms / 1000
+    if e >= b_s:
+        return (f"not started — the last verify run took about {e / 60:.1f} min (verify run), longer than the "
+                f"screen budget ({pair_min:g} min)")
+    return None
+
+
 def _state_shape_ok(doc: dict) -> bool:
     """The state file's shape (07 §12.3); anything else is read as no state."""
     k_values = ("alive", "killed", "noverdict")
@@ -918,6 +988,7 @@ class _Run:
                 if p.report.state != "ready":
                     self._print_state(p)
             ready = [p for p in mine if p.report.state == "ready"]
+            ready = self._precheck(platform, ready)   # 07 §13: before the platform is prepared, dry run too
             if not ready:
                 continue
             if self.o.dry_run:
@@ -930,6 +1001,22 @@ class _Run:
                 continue
             self._platform(platform, ready)
         return self._finish()
+
+    def _precheck(self, platform: str, ready: list[Pair]) -> list[Pair]:
+        """07 §13 the estimate before a pair starts: skip (screen-budget) a pair whose baseline alone would use up
+        the screen budget; returns the pairs that start."""
+        if not ready:
+            return ready
+        b = self._pair_min(platform)
+        out = []
+        for pair in ready:
+            text = screen_budget_skip(b, baseline_estimate(state_path(self.store.dir, pair.screen, platform)),
+                                      ((pair.run or {}).get("run") or {}).get("durationMs"))
+            if text is None:
+                out.append(pair)
+            else:
+                self._fail(pair, "screen-budget", text)
+        return out
 
     def _print_state(self, pair: Pair) -> None:
         rep = pair.report
@@ -1056,7 +1143,7 @@ class _Run:
     def _fail(self, pair: Pair | PairReport, code: str | None, text: str, state: str | None = None) -> None:
         rep = pair.report if isinstance(pair, Pair) else pair
         self._printed.add(id(rep))
-        rep.state = state or ("skipped" if code in ("inputs-changed", "budget") else "failed")
+        rep.state = state or ("skipped" if code in ("inputs-changed", "budget", "screen-budget") else "failed")
         rep.reason, rep.text = code, text
         if rep.state != "cached":
             self._unwritten(rep)
@@ -1573,7 +1660,8 @@ class _Run:
                "operatorSetVersion": mx.OPERATOR_SET_VERSION, "verdictVersion": verdict_version(),
                "inputsHash": pair.run["inputs"]["hash"],
                "rowsDone": rows_done, "units": {u: {"unitHash": h} for u, h in sorted(hashes.items())},
-               "tests": tests, "mutants": mutants, "baselineUnstable": closing_failed}
+               "tests": tests, "mutants": mutants, "baselineUnstable": closing_failed,
+               "baselineWallS": round(strat.closing_s, 3)}       # 07 §13: the first baseline's wall_s
         _write_state(state_path(self.store.dir, pair.screen, pair.platform), doc)
 
     def _write_empty(self, pair: Pair, job: Job, plan) -> None:
