@@ -40,17 +40,23 @@ NAME = {R1: "r1", R2: "r2", R2A: "r2a", R3: "r3", RO: "ro"}
 
 
 class Engine:
-    def __init__(self, closing_fails=frozenset(), reach=None):
+    """closing_fails: the tests that fail the closing baseline. no_kill: every mutant run passes (nothing killed)."""
+
+    def __init__(self, closing_fails=frozenset(), reach=None, no_kill=False):
         self.calls: list[tuple] = []
         self.closing_fails = closing_fails
         self.reach = reach or REACH
+        self.no_kill = no_kill
         self.copy_map = None
 
     def run(self, job, tests, mutant, reach, timeout_s):
         self.calls.append((mutant, tuple(NAME[t] for t in tests), reach))
         verdicts = {}
         for t in tests:
-            fail = t in FAILS.get(mutant, set()) if mutant else (not reach and t in self.closing_fails)
+            if mutant:
+                fail = not self.no_kill and t in FAILS.get(mutant, set())
+            else:
+                fail = not reach and t in self.closing_fails
             verdicts[t] = Verdict("failed" if fail else "passed", 0.1, "x" if fail else "")
         got = {t: Reach({k for k, refs in self.reach.items() if t in refs}, set()) for t in tests} if reach else None
         return RunResult("ok", verdicts, 1.0, got, "", raw=[] if reach else None)
@@ -121,7 +127,8 @@ def _ks(d: dict) -> dict:
 
 
 BASE = (0, ("r1", "r2", "r2a", "r3"), True)
-CLOSE = (0, ("r1", "r2", "r2a", "r3"), False)
+#: 07 §8: the closing baseline runs only the tests that killed in this run (r1 killed nothing), each as its own test
+CLOSE = (0, ("r2", "r2a", "r3"), False)
 
 
 def test_the_table(tmp_path):
@@ -187,7 +194,8 @@ def test_the_budget_after_run_2(tmp_path, monkeypatch):
 
     monkeypatch.setattr(mt, "Budget", TwoRuns)
     doc, state = _go(w)
-    assert w.engine.calls == [BASE, (1, ("r1",), False), (2, ("r1",), False), CLOSE]
+    assert w.engine.calls == [BASE, (1, ("r1",), False), (2, ("r1",), False)]   # no killed yet: no closing (§8)
+    assert any("closing baseline skipped — no test killed a mutant in this run" in x for x in w.lines)
     assert doc["complete"] is False and w.pair.report.incomplete == ["budget"]
     assert doc["mutants"] == []
     assert _rows(doc) == [(1, None, "no", None, 2), (2, None, "unknown", None, 0), (2, "429", "unknown", None, 0),
@@ -210,6 +218,43 @@ def test_a_failed_closing_baseline(tmp_path):
                                                                _id(4): "killed", _id(5): "killed"}
     assert any("closing baseline failed — onSubmit#3 did not pass" in x for x in w.lines)
     assert not any(" not detected " in x for x in w.lines)
+
+
+def test_the_closing_baseline_leaves_out_a_test_that_killed_nothing(tmp_path):
+    """07 §8 / §17.5: r1 killed nothing, so its failing the closing baseline does not make the pair unstable."""
+    w = _world(tmp_path / "r1fails", engine=Engine(closing_fails={R1}))
+    doc, state = _go(w)
+    assert w.engine.calls[-1] == CLOSE
+    assert any("closing baseline ok" in x for x in w.lines) and not any("closing baseline failed" in x for x in w.lines)
+    assert state["baselineUnstable"] is False
+    through, _ = _go(_world(tmp_path / "through"))
+    for k in ("mutants", "rows", "unit", "complete"):
+        assert doc[k] == through[k], k
+
+
+def test_no_closing_baseline_when_everything_was_carried(tmp_path):
+    """07 §8: a second run that carries every result from the end state runs no mutant and no closing baseline;
+    its record is the first one's but for run.at and run.durationMs."""
+    w = _world(tmp_path)
+    doc1, _ = _go(w)
+    w2 = _world(tmp_path / "second")
+    w2.store.dir = w.store.dir
+    w2.runner.store = w2.store
+    doc2, state2 = _go(w2)
+    assert w2.engine.calls == [BASE]                    # the first baseline only
+    assert any("closing baseline skipped — no test killed a mutant in this run" in x for x in w2.lines)
+    assert state2["baselineUnstable"] is False and state2["partial"] is False
+    strip = lambda d: {**d, "run": {k: v for k, v in d["run"].items() if k not in ("at", "durationMs")}}
+    assert strip(doc1) == strip(doc2)
+
+
+def test_no_closing_baseline_when_no_mutant_was_killed(tmp_path):
+    """07 §8: every mutant run passed, so no test killed: the closing baseline's Engine.run is called 0 times."""
+    w = _world(tmp_path, engine=Engine(no_kill=True))
+    doc, state = _go(w)
+    assert [c for c in w.engine.calls if c[0] == 0] == [BASE]
+    assert any("closing baseline skipped — no test killed a mutant in this run" in x for x in w.lines)
+    assert all(r["detected"] == "no" for r in doc["rows"]) and state["baselineUnstable"] is False
 
 
 def test_m5_carried_results_only_for_present_candidates(tmp_path):

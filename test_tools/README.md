@@ -871,7 +871,9 @@ it, and records for every row and unit case whether some bug made it fail
 (`detected`), in `<screen>.<platform>.mutation.json` next to the run record.
 Per row it tries the bugs only that row reaches first and stops at the first
 one the row catches. A mutant that only made a test time out does not count as
-detected.
+detected. At the end, the tests that caught a bug in this run run once more with
+every mutant off, to show they fail only because of the bug; when none caught one,
+that run is skipped (`closing baseline skipped`).
 
 The user's working tree is not written: web runs vitest with a config kept
 outside the project that serves the changed sources; Android and iOS run in a
@@ -906,7 +908,7 @@ are skipped.
 |---|---|
 | 2 | Cannot start or cannot go on: wrong arguments or `test.verify.mutate`, no such screen, a named platform not configured, the tree locked by another `verify`, a tool missing, the copy or the build failed, the tests did not pass with every mutant off |
 | 1 | A row or unit case not detected (`detected: "no"`) |
-| 3 | Unmeasured: a pair skipped (no or stale run record, nothing passed in it, not configured, budget, inputs changed during the run), a row or unit case `unknown`, or the closing run with every mutant off failed |
+| 3 | Unmeasured: a pair skipped (no or stale run record, nothing passed in it, not configured, budget, inputs changed during the run), a row or unit case `unknown`, or the closing run with every mutant off (the tests that caught a bug) failed |
 | 0 | Otherwise. A row with no applicable mutation (`not_applicable`) does not make it 3 |
 
 **Why a pair was not written** (`reason` in `--json`; the line is `verify mutate: <screen> [<platform>] <state> — <text>`):

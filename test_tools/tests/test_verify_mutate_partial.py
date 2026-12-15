@@ -133,6 +133,27 @@ def test_a_closing_baseline_that_fails_leaves_no_partial_result(tmp_path):
     assert raw["tests"] == [] and raw["mutants"] == {} and raw["baselineUnstable"] is True and raw["partial"] is False
 
 
+def test_a_killed_picked_up_from_a_partial_state_runs_in_the_closing_baseline(tmp_path):
+    """07 §8 (ii) / §12.4.11: r2's killed (m3, run 3) is written to the partial state and the pair is stopped; the
+    next run kills nothing new, yet the closing baseline runs r2 — the stopped run never got to its closing one."""
+    w = FL._world(tmp_path / "stopped", engine=StopAt(4))
+    with pytest.raises(proc.Interrupted):
+        FL._go(w)
+    assert _found(_state_raw(w))[(FL._id(3), FL.R2.key)] == "killed"
+    w2 = _again(tmp_path, w, engine=FL.Engine(no_kill=True))
+    FL._go(w2)
+    assert w2.engine.calls[-1] == (0, ("r2",), False)
+    assert any("closing baseline ok" in x for x in w2.lines)
+    # and it is a real check: r2 failing the closing baseline makes the pair unstable
+    w3 = FL._world(tmp_path / "stopped3", engine=StopAt(4))
+    with pytest.raises(proc.Interrupted):
+        FL._go(w3)
+    w4 = _again(tmp_path, w3, name="again4", engine=FL.Engine(no_kill=True, closing_fails={FL.R2}))
+    FL._go(w4)
+    assert any("closing baseline failed — onSubmit#2 did not pass" in x for x in w4.lines)
+    assert _state_raw(w4)["baselineUnstable"] is True
+
+
 def test_a_first_baseline_that_failed_leaves_the_state_file_byte_for_byte(tmp_path):
     """12.4.4: no partial state before the first baseline is done; the earlier state is not touched."""
     w = FL._world(tmp_path / "stopped", engine=StopAt(3))

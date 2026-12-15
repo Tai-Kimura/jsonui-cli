@@ -275,6 +275,9 @@ class Strategy:
         self.by_id = {c.id: c for c in cands}
         self.done_runs: list[tuple[float, float]] = []   # (wall, size(T)) of each mutant run, this pair only (§13)
         self.on_result = None             # called after each run's K is kept (07 §12.4: the partial state)
+        # 07 §8: the tests whose killed no closing baseline has passed yet — killed by a run of this execution, or
+        # picked up from a partial state (12.4: its runs never reached a closing baseline)
+        self.killed_here: set[tuple] = set()
 
     # -- §10.2 --
     def reaches(self, c: Cand) -> list[Item]:
@@ -347,6 +350,8 @@ class Strategy:
             self.K[(c.id, it.key)] = got[it.key]
             if in_a:
                 self.tried[it.key].add(c.id)
+            if got[it.key] == "killed":
+                self.killed_here.add(it.key)
         return got
 
     def _kept(self) -> None:
@@ -1449,14 +1454,20 @@ class _Run:
             no_keys = {it.key for it in items if strat.detected(it, False)[0] == "no"}
             strat.run_b(no_keys)
 
-        # closing baseline
-        eligible_refs = [r for it in items if it.eligible for r in it.refs]
-        closing = engine.run(job, eligible_refs, 0, False, run_timeout(S, b, eligible_refs))
-        bad = [it for it in items if it.eligible and any(
-            (closing.verdicts.get(r) is None or closing.verdicts[r].status != "passed") for r in it.refs)]
+        # closing baseline (07 §8): only the tests that killed in this run (C), each as its own test; none, no run
+        C = [it for it in items if it.eligible and it.key in strat.killed_here]
+        if C:
+            c_refs = [r for it in C for r in it.refs]
+            closing = engine.run(job, c_refs, 0, False, run_timeout(S, b, c_refs))
+            bad = [it for it in C if any(
+                (closing.verdicts.get(r) is None or closing.verdicts[r].status != "passed") for r in it.refs)]
+        else:
+            closing, bad = None, []
         closing_failed = bool(bad)
         duration_ms = int((time.monotonic() - t0) * 1000)
-        if closing_failed:
+        if closing is None:
+            self.line(pair, "closing baseline skipped — no test killed a mutant in this run")
+        elif closing_failed:
             self.line(pair, f"closing baseline failed — {', '.join(it.label for it in bad)} did not pass; every row "
                             "and unit case is unknown")
         else:
@@ -1637,11 +1648,15 @@ class _Run:
                     strat.K[(mid, key)] = v["k"]
                     strat.tried[key].add(mid)
                     picked += 1
+                    if v["k"] == "killed" and state.get("partial") is True:
+                        strat.killed_here.add(key)
             for mid, v in (t.get("settled") or {}).items():
                 if mid in present and mid in by_id and v["k"] in ("alive", "killed", "noverdict") \
                         and keys.get(mid) == v["key"]:
                     strat.K.setdefault((mid, key), v["k"])
                     picked += 1
+                    if v["k"] == "killed" and state.get("partial") is True:
+                        strat.killed_here.add(key)
             killer = t.get("killer")
             if isinstance(killer, dict) and keys.get(killer["id"]) == killer["key"] \
                     and strat.K.get((killer["id"], key)) == "killed":
