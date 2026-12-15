@@ -40,7 +40,7 @@ from .source_scan import (
 
 #: Raised by one whenever a rule of chapter 07 §5 changes. Written to the state file as operatorSetVersion, for display
 #: only: 12.2 carries by the per-mutant content key, not by this.
-OPERATOR_SET_VERSION = 4
+OPERATOR_SET_VERSION = 5
 
 OPERATORS = ("guard_off", "cond_negate", "rel_swap", "logic_swap", "literal", "field_drop", "call_drop")
 OPERATOR_RANK = {op: i for i, op in enumerate(OPERATORS)}
@@ -578,7 +578,9 @@ def _ends_trail(sf: SourceFile, j: int, line_start: int) -> bool:
         return False
     text = sf.code[line_start:j + 1].rstrip()
     if not text.endswith(_TRAIL):
-        return False
+        # Kotlin: a line ending in a bare `else` goes on with the else branch's expression on the next line
+        # (`x = if (c) null else` + a new line): a statement cut there leaves `else` with nothing after it.
+        return sf.language == "kotlin" and re.search(r"(?<![\w$.])else$", text) is not None
     stripped = text.strip()
     if sf.language in ("ts", "swift") and stripped.endswith(":") and re.match(r"(?:case|default)\b", stripped) \
             and _in_switch_body(sf, j):
@@ -735,8 +737,15 @@ _CMP_TOKENS = (">>>=", "<<=", ">>=", "<=>", ">>>", "!==", "===", "<<", ">>", "<=
                "<", ">")
 _CMP = {"===": "!==", "!==": "===", "==": "!=", "!=": "==", "<": "<=", "<=": "<", ">": ">=", ">=": ">"}
 _EQUALITY = ("==", "!=", "===", "!==")
-_CLOSURE_LAST_OK = {"kotlin": {"launch", "forEach", "apply", "also", "onEach", "collect", "collectLatest"},
+#: Callees whose lambda's last statement is no result (its value is dropped: the call returns Unit, the receiver or a
+#: Job), so a statement there may be dropped. The one list of them (07 §5.2); a callee not in it is read as using
+#: its lambda's result (the safe side: no call_drop of the last statement).
+_CLOSURE_LAST_OK = {"kotlin": {"launch", "forEach", "forEachIndexed", "onEach", "onEachIndexed", "apply", "also",
+                               "repeat", "collect", "collectLatest"},
                     "swift": {"Task", "forEach", "async", "asyncAfter"}}
+#: Kotlin callees that return their lambda's result: no result is used when the call itself is a statement whose
+#: value goes nowhere (`x?.let { show(it) }` on a line of its own, not the last of a value block or lambda).
+_CLOSURE_RESULT_IF_USED = {"kotlin": {"let", "run", "with", "takeIf", "takeUnless"}, "swift": set()}
 _CANCEL_CALLS = {"cancel", "checkCancellation", "ensureActive", "abort"}
 
 
@@ -859,6 +868,17 @@ def _value_before(sf: SourceFile, i: int) -> bool:
     return j >= 0 and not sf.code[j].isspace() and _VALUE_PREFIX.search(sf.code[max(0, j - 40):j + 1]) is not None
 
 
+def _bare_else_after(sf: SourceFile, close: int) -> bool:
+    """Kotlin: the block closing at `close` is followed by a final `else` without braces (`} else ""`, `} else null`,
+    `} else` + the expression on the next line): the if has its final branch, so it can be a value."""
+    k = _first_solid(sf, close + 1, len(sf.code))
+    if k < 0 or not re.match(r"else\b", sf.code[k:k + 5] + " "):
+        return False
+    # `else {` / `else if (…) {` is a block of the chain, not a bare branch. A bare `else if (…) x` may still end
+    # without a final else (a statement), but reading it as a value only leaves sites out: the safe side.
+    return not any(c.head_start == k for c in sf.blocks)
+
+
 def _chain_can_be_value(sf: SourceFile, head: int) -> bool:
     """An `if` is a value only with a final `else` (without one it is a statement in Kotlin and in Swift). In Swift
     every branch of an if / switch expression is one expression: a branch of more statements makes it a statement."""
@@ -869,7 +889,8 @@ def _chain_can_be_value(sf: SourceFile, head: int) -> bool:
     members = _chain_members(sf, head)
     if m.group(1) == "if":
         last = sf.blocks[members[-1]]
-        if re.match(r"else\s*$", sf.code[last.head_start:last.open]) is None:
+        if re.match(r"else\s*$", sf.code[last.head_start:last.open]) is None \
+                and not (sf.language == "kotlin" and _bare_else_after(sf, last.close)):
             return False
     if sf.language != "swift":
         return True
@@ -955,9 +976,37 @@ def _block_is_value(sf: SourceFile, n: int, depth: int = 0) -> bool:
     return _is_tail(sf, h.head_start, semi, parent) and _block_is_value(sf, parent, depth + 1)
 
 
-def _closure_result_counts(sf: SourceFile, n: int) -> bool:
-    """A lambda / closure whose last statement is its result (not one of _CLOSURE_LAST_OK's callees)."""
-    return _closure_callee(sf, n) not in _CLOSURE_LAST_OK.get(sf.language, set())
+def _closure_result_counts(sf: SourceFile, n: int, depth: int = 0) -> bool:
+    """A lambda / closure whose last statement is its result: not one of _CLOSURE_LAST_OK's callees, nor one of
+    _CLOSURE_RESULT_IF_USED's whose call is a statement of its own whose value is not used."""
+    callee = _closure_callee(sf, n)
+    if callee in _CLOSURE_LAST_OK.get(sf.language, set()):
+        return False
+    if callee in _CLOSURE_RESULT_IF_USED.get(sf.language, set()) and depth < 16:
+        return not _call_statement_unused(sf, n, depth)
+    return True
+
+
+def _call_statement_unused(sf: SourceFile, n: int, depth: int) -> bool:
+    """Lambda n is the last thing of a statement standing on its own (`a?.let { … }`, `with(x) { … }`) whose value is
+    not used: not the last statement of a value block or of a lambda whose result counts."""
+    b = sf.blocks[n]
+    st = next((t for t in sf.statements if t.start <= b.head_start and b.close + 1 == t.end), None)
+    if st is None:
+        return False
+    before = sf.code[st.start:b.open]          # the statement up to the lambda's "{" (the block head included)
+    if re.match(r"(?:return|val|var|throw)\b", before) or re.search(r"(?<![=!<>+\-*/%&|^?:])=(?![=>])", before) \
+            or re.search(r"\?:|[(,]", re.sub(r"\([^()]*\)", "", before)):
+        return False     # an initializer, an assignment, a return, the right of an elvis or an argument uses it
+    callee = _closure_callee(sf, n)
+    if callee in ("run", "with") and not re.fullmatch(r"\s*(?:run|with\s*\([^)]*\))\s*", before):
+        return False     # `obj.run { … }` may be the type's own run, whose block has a type of its own
+    if value_statement(sf, st):
+        return False
+    inner = _innermost_block(sf, st.start)
+    if inner is not None and sf.blocks[inner].kind == "closure" and _first_solid(sf, st.semi_end, sf.blocks[inner].close) < 0:
+        return not _closure_result_counts(sf, inner, depth + 1)
+    return True
 
 
 def _is_switch(sf: SourceFile, n: int) -> bool:
@@ -1031,6 +1080,49 @@ def value_tails(sf: SourceFile, line: int) -> list[int]:
 
 
 _KOTLIN_NULL_CHECK = re.compile(r"(?:===?|!==?)\s*null\b|\bnull\s*(?:===?|!==?)|\bisNullOr(?:Empty|Blank)\s*\(")
+
+
+def _smart_cast_subjects(text: str) -> set[str]:
+    """The names a null check, a type check or a safe call in `text` is about (`x?.f`, `x != null`, `null == x`,
+    `x.isNullOrEmpty()`, `x is T`)."""
+    out = set(re.findall(r"([A-Za-z_]\w*)\s*(?:\?\.|[!=]==?\s*null\b|\.isNullOr(?:Empty|Blank)\s*\(|\s!?is\s|\sas\??\s)",
+                         text))
+    out |= set(re.findall(r"\bnull\s*[!=]==?\s*([A-Za-z_]\w*)", text))
+    return out
+
+
+def _kotlin_smart_casting(sf: SourceFile, cs: int, ce: int) -> bool:
+    """Kotlin: the condition code[cs:ce] may give a smart cast to what follows it, so the switch, which wraps every
+    condition in an `if` expression that carries none, would not build (07 §5). Read in the masked code (a string
+    or a comment says nothing).
+    - The condition's own null check or type check (as before), or a safe call on a name the rest of the function
+      uses again (`x?.f() == true` … `g(x)`: K2 casts x after it).
+    - A name used as a whole operand of the condition that a `val` earlier in the same function binds to an
+      initializer of that kind, about a name the rest of the function uses again (`val ok = !x.isNullOrEmpty()` …
+      `if (ok) use(x)`: K2 casts through a stable local val)."""
+    c = sf.code[cs:ce]
+    if _KOTLIN_NULL_CHECK.search(c) or re.search(r" is |!is |as\?| as ", c):
+        return True
+    f = sf.function_at(cs)
+    lo = f.body_open if f is not None else 0
+    hi = f.body_close if f is not None else len(sf.code)
+    rest = sf.code[ce:hi]
+
+    def used_after(subjects: set[str]) -> bool:
+        # a read of the name (a write `job = launch { … }` needs no cast)
+        return any(re.search(r"(?<![\w$.])" + re.escape(n) + r"(?![\w$])(?!\s*=(?!=))", rest) for n in subjects)
+
+    if "?." in c and used_after(_smart_cast_subjects(c)):
+        return True
+    # a name used as a whole operand of the condition (`ok`, `!ok`, `ok && …`, `(… || ok)`), as K2 casts only then
+    operand = r"(?:^|[(!]|&&|\|\|)\s*([A-Za-z_]\w*)\s*(?=$|[)]|&&|\|\|)"
+    for name in set(re.findall(operand, c.strip())):
+        for m in re.finditer(r"\bval\s+" + re.escape(name) + r"\s*(?::\s*Boolean\??\s*)?=(?!=)", sf.code[lo:cs]):
+            st = _statement_at(sf, lo + m.start())
+            end = st.end if st is not None else _line_end(sf.code, lo + m.end())
+            if used_after(_smart_cast_subjects(sf.code[lo + m.end():end])):
+                return True
+    return False
 
 
 class _Finder:
@@ -1157,7 +1249,7 @@ class _Finder:
             # 07 §5: a null check or a type check smart-casts what follows; the switch wraps the whole condition in an
             # `if` expression (every condition operator does), and Kotlin carries no smart cast through its value,
             # so the baseline build would fail. isNullOrEmpty / isNullOrBlank smart-cast by their contracts.
-            return not re.search(r" is |!is |as\?| as ", c) and not _KOTLIN_NULL_CHECK.search(c)
+            return not _kotlin_smart_casting(sf, cs, ce)
         clause = c.lstrip()
         if re.match(r"(?:let|var|case)\b|#available|#unavailable", clause):
             return False
@@ -1968,6 +2060,26 @@ def number_entries(files: dict, switched: list[str]) -> dict:
 # --- one prepare: the sites of every pair, the numbers, the render and the recovery (§6.1, §7.6) ---
 
 CONDITION_OPERATORS = ("guard_off", "cond_negate", "rel_swap", "logic_swap")
+
+#: What a Kotlin build error says, for step 1 of 07 §7.6 (Board._by_message). Matched on K2's messages; one that
+#: matches none of them is left to the steps as before.
+_ERROR_KINDS = (
+    ("nullable", re.compile(r"actual type is '[^']*\?'[^']*but '[^']*[^?']' was expected|[Ss]mart cast to '[^']*' is "
+                            r"impossible|[Oo]nly safe \(\?\.\) or non-null asserted \(!!\.\) calls are allowed")),
+    ("value", re.compile(r"actual type is '(?:Any\??|Unit|[^']*<(?:Any\??|Unit)>)'|'if' must have both main and 'else' "
+                         r"branches")),
+    ("syntax", re.compile(r"^[Ss]yntax error|\bExpecting\b")),
+)
+
+
+def error_kind(msg: str) -> str | None:
+    """"nullable", "value", "syntax" or None (Board._by_message)."""
+    for kind, rx in _ERROR_KINDS:
+        if rx.search(msg or ""):
+            return kind
+    return None
+
+
 RECOVER_PASSES = 3   # §7.6: "after 3 passes" (steps 1-3); 4 and 5 are step 4's two fallbacks
 
 
@@ -2088,6 +2200,41 @@ class Board:
             dropped |= set(paths)
         return dropped
 
+    def _by_message(self, e, dropped: set) -> set:
+        """Step 1 by what the error says (Kotlin, 07 §7.6): the error's line often holds no site of its own, and the
+        word under the column may be in no condition (`val ok = x != null` … `if (ok)` … `use(x)`), so without this the
+        build goes to step 2 and takes the whole function.
+        - a nullable value where a non-null one is expected (a lost smart cast): every condition site of the function
+          before the error's line;
+        - a value of type Any / Unit (or a generic of Any), or an if used as a value without its else: the statement
+          sites (a dropped call or write) inside the innermost statement that holds the error;
+        - a syntax error: every site inside that statement.
+        Nothing else is matched here; what is left goes to step 2 as before."""
+        sf = self.files[e.path]
+        if sf.language != "kotlin":
+            return set()
+        kind = error_kind(e.msg)
+        if kind is None:
+            return set()
+        line_start = sf.line_starts[e.line - 1] if e.line - 1 < len(sf.line_starts) else len(sf.source)
+        live = self._live_sites(e.path, dropped)
+        if kind == "nullable":
+            f = self._function_at_line(sf, e.line)
+            if f is None:
+                return set()
+            return {k for s, k in live if s.operator in CONDITION_OPERATORS and f.body_open < s.start < line_start}
+        at = line_start + max(0, e.col - 1)
+        f = sf.function_at(at)
+        lo_f = f.body_open if f is not None else -1
+        holders = [st for st in sf.statements if lo_f < st.start <= at < max(st.semi_end, st.end)]
+        if not holders:
+            return set()
+        # the innermost statement that holds it: a line inside an argument list starts none, so for an error inside
+        # `x.copy(a = if (…) {…})` that is the whole call; an enclosing try / if statement would take its siblings
+        st = max(holders, key=lambda t: t.start)
+        lo, hi = st.start, max(st.semi_end, st.end)
+        return {k for s, k in live if lo <= s.start < hi and (kind == "syntax" or s.shape == "stmt")}
+
     def _step1(self, e, dropped: set) -> set:
         sf = self.files[e.path]
         out: set = set()
@@ -2116,6 +2263,7 @@ class Board:
             return out
         line = text[e.line - 1]
         at = max(0, min(len(line), e.col - 1))
+        out |= self._by_message(e, dropped)
         words = list(re.finditer(r"\w+", line))
         # The word under the column; off a word, the one ending right before it (a receiver before ".", as
         # Kotlin points at the dot), else the next one.
