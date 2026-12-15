@@ -1245,8 +1245,12 @@ class _Run:
                 left.append(it)
         if any((it.key[1:] in passed_rows) if it.key[0] == "row" else (it.key[1:] in passed_units) for it in items) \
                 and not any(it.eligible for it in items):
-            raise JobFailed(pair.screen, "baseline-diverged",
-                            "no test that passed in the run record passed with every mutant off")
+            text = "no test that passed in the run record passed with every mutant off"
+            if platform in ("android", "ios") and res.exit is not None and not res.raw:
+                # 07 §8 step 4: the run left no result at all — say why (06 §14.4's line)
+                text += f": the test command produced no result (exit {res.exit})" + \
+                    (f": {res.error_line}" if res.error_line else "")
+            raise JobFailed(pair.screen, "baseline-diverged", text)
         b = {r: max(0.05, v.duration_s) for r, v in verdicts.items() if v is not None}
         S = max(1.0, res.wall_s - sum(b.values()))
         r_ok = sum(1 for it in items if it.eligible and it.key[0] == "row")

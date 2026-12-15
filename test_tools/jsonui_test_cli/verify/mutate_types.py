@@ -44,6 +44,8 @@ class RunResult:
     errors: list = field(default_factory=list)   # build_error: the CompileErrors read (07 §7.6), for recover
     reach_file: object = None  # the reach record of a run that recorded it, so mutate.py can read the unit tests' reach
                                # with mutant_switch.read_reach once it has made their TestRefs
+    exit: int | None = None    # Android / iOS: the native command's exit (07 §8 step 4)
+    error_line: str | None = None   # Android / iOS: 06 §14.4's <line> of the run's output (07 §8 step 4)
 
 
 @dataclass

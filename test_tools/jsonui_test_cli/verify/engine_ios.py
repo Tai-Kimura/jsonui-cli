@@ -21,7 +21,7 @@ import sys
 from pathlib import Path
 
 from . import mutant_switch as ms
-from .engine_android import _under, checked_target, config_path, last_error_line, real_existing, tail, worst_hit
+from .engine_android import _under, checked_target, config_path, real_existing, tail, worst_hit
 from .mutate_types import CompileError, Job, JobFailed, RunResult, TestRef, Verdict
 
 BUILD_TIMEOUT_S = 2700
@@ -273,9 +273,8 @@ class IosEngine:
             logs = tail(o, e, limit=10 ** 9)
             errors = compile_errors(logs, self._record)
             if res.timed_out or not errors:
-                line = next((ln.strip() for ln in reversed(logs.splitlines()) if "error:" in ln), None)
-                raise JobFailed(None, "build-failed", f"the build of the copy failed (exit {res.exit}): "
-                                                      f"{line or last_error_line(logs)}")
+                from .runners import build_failed_text
+                raise JobFailed(None, "build-failed", build_failed_text("ios", res.exit, o, e))
             outside = next((x for x in errors if x.path is None), None)
             if outside is not None:
                 raise JobFailed(None, "build-failed", f"the build failed outside the switched sources: "
@@ -449,8 +448,10 @@ class IosEngine:
         got_reach = None
         if reach_path is not None:
             got_reach = ms.read_reach(reach_path, list(tests), "ios", self.unmarked_refs(tests))
+        from .runners import native_line_of
         return RunResult(process, verdicts, res.duration_ms / 1000, got_reach, tail(o, e),
-                         raw=list(rows or []) if baseline else None, reach_file=reach_path)
+                         raw=list(rows or []) if baseline else None, reach_file=reach_path, exit=res.exit,
+                         error_line=native_line_of("ios", o, e) if not rows else None)
 
     # -- 07 §7.5.3 --
     def close(self) -> None:

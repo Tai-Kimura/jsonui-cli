@@ -357,8 +357,8 @@ class AndroidEngine:
             logs = tail(so, se, limit=10 ** 9)
             errors = compile_errors(logs, self._record)
             if res.timed_out or not errors:
-                raise JobFailed(None, "build-failed",
-                                f"the build of the copy failed (exit {res.exit}): {last_error_line(tail(se, limit=10 ** 9))}")
+                from .runners import build_failed_text
+                raise JobFailed(None, "build-failed", build_failed_text("android", res.exit, so, se))
             outside = next((e for e in errors if e.path is None), None)
             if outside is not None:
                 raise JobFailed(None, "build-failed", f"the build failed outside the switched sources: "
@@ -509,8 +509,10 @@ class AndroidEngine:
         got_reach = None
         if reach_path is not None:
             got_reach = ms.read_reach(reach_path, list(tests), "android", self.unmarked_refs(tests))
+        from .runners import native_line_of
         return RunResult(process, verdicts, wall, got_reach, tail(so, se), raw=raw if baseline else None,
-                         errors=errors, reach_file=reach_path)
+                         errors=errors, reach_file=reach_path, exit=res.exit,
+                         error_line=native_line_of("android", so, se) if not found else None)
 
     def unmarked_refs(self, tests: list[TestRef]) -> frozenset:
         """The tests that got no row mark: their reach is unknown, never empty (07 §6.5's last item)."""

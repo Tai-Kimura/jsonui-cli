@@ -95,6 +95,19 @@ def _err(line: str) -> None:
     print(line, file=sys.stderr)
 
 
+def _no_result_reason(platform: str, screen: str, execution, out_dir: Path) -> str:
+    """06 §14.3-14.4: the reason of a command that left no result; on Android and iOS with the first error line of
+    its output, and the error lines (or the last 40) go to standard error once (also with --json)."""
+    reason = f"the test command produced no result (exit {execution.exit})"
+    if platform not in runners.NATIVE_TOOL:
+        return reason
+    so, se = runners.read_logs(out_dir)
+    for line in runners.native_block(platform, screen, execution.exit, so, se):
+        _err(line)
+    line = runners.native_line(platform, so, se)
+    return f"{reason}: {line}" if line else reason
+
+
 class _CannotStart(Exception):
     """One pair cannot start; args[0] is the reason."""
 
@@ -640,7 +653,7 @@ class _Session:
         elif execution.timed_out:
             cov = unmeasured(f"the test command timed out after {job.timeout_sec}s")
         elif no_result:
-            cov = unmeasured(f"the test command produced no result (exit {execution.exit})")
+            cov = unmeasured(_no_result_reason(platform, screen, execution, out_dir))
         elif execution.coverage_reason:
             cov = unmeasured(execution.coverage_reason)
         else:

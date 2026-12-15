@@ -443,6 +443,89 @@ class Execution:
     state: object = None
 
 
+# --- 06 §14.4: the error lines of a native command that left no result (Android, iOS) ---
+
+_IOS_ERROR = re.compile(r"^(?:error:|\S.*?:\d+:\d+: error:)")
+NATIVE_TOOL = {"ios": "xcodebuild", "android": "gradlew"}
+LINE_MAX = 200
+BLOCK_LINE_MAX = 300
+BLOCK_ERRORS = 20
+BLOCK_TAIL = 40
+
+
+def _cut(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[:limit] + "…"
+
+
+def read_logs(out: Path) -> tuple[str, str]:
+    """stdout.log and stderr.log of a pair's output directory (06 §6.1); a file that cannot be read is empty."""
+    texts = []
+    for name in ("stdout.log", "stderr.log"):
+        try:
+            texts.append((Path(out) / name).read_bytes().decode("utf-8", errors="replace"))
+        except OSError:
+            texts.append("")
+    return texts[0], texts[1]
+
+
+def native_error_lines(platform: str, stdout_text: str, stderr_text: str) -> list[str]:
+    """06 §14.4: the error lines, stdout's then stderr's, in file order, each stripped."""
+    out = []
+    for text in (stdout_text, stderr_text):
+        lines = text.splitlines()
+        for i, ln in enumerate(lines):
+            if platform == "ios":
+                if _IOS_ERROR.match(ln):
+                    out.append(ln.strip())
+            elif platform == "android":
+                if ln.startswith("e: ") or ln.startswith("FAILURE:"):
+                    out.append(ln.strip())
+                elif ln.strip() == "* What went wrong:":
+                    nxt = next((x for x in lines[i + 1:] if x.strip()), None)
+                    if nxt is not None:
+                        out.append(nxt.strip())
+    return out
+
+
+def native_line(platform: str, stdout_text: str, stderr_text: str) -> str | None:
+    """06 §14.4 <line>: the first error line, else the last non-empty line; None when the output is empty. Cut at
+    200 code points with "…"."""
+    errors = native_error_lines(platform, stdout_text, stderr_text)
+    if errors:
+        return _cut(errors[0], LINE_MAX)
+    solid = [ln.strip() for ln in (stdout_text.splitlines() + stderr_text.splitlines()) if ln.strip()]
+    return _cut(solid[-1], LINE_MAX) if solid else None
+
+
+def native_line_of(platform: str, stdout_path: Path, stderr_path: Path) -> str | None:
+    """native_line of two log files (a file that cannot be read is empty)."""
+    texts = []
+    for p in (stdout_path, stderr_path):
+        try:
+            texts.append(Path(p).read_bytes().decode("utf-8", errors="replace"))
+        except OSError:
+            texts.append("")
+    return native_line(platform, texts[0], texts[1])
+
+
+def build_failed_text(platform: str, exit_code: int, stdout_path: Path, stderr_path: Path) -> str:
+    """07 §7.4.1 step 6 / §7.5.1 step 3: `the build of the copy failed (exit <n>): <line>` (06 §14.4's line; no
+    `: <line>` for an empty output)."""
+    line = native_line_of(platform, stdout_path, stderr_path)
+    return f"the build of the copy failed (exit {exit_code})" + (f": {line}" if line else "")
+
+
+def native_block(platform: str, screen: str, exit_code: int, stdout_text: str, stderr_text: str) -> list[str]:
+    """06 §14.4: the standard-error block — the error lines without repeats (at most 20), else the last 40 lines;
+    nothing for an empty output."""
+    if not (stdout_text.strip() or stderr_text.strip()):
+        return []
+    errors = list(dict.fromkeys(native_error_lines(platform, stdout_text, stderr_text)))[:BLOCK_ERRORS]
+    body = errors or (stdout_text.splitlines() + stderr_text.splitlines())[-BLOCK_TAIL:]
+    head = f"verify run: [{platform}] {screen}: {NATIVE_TOOL.get(platform, platform)} exit {exit_code}:"
+    return [head] + ["  " + _cut(ln, BLOCK_LINE_MAX) for ln in body]
+
+
 class Runner:
     """One platform's part of `verify run`. Every method is the platform work."""
     platform = ""

@@ -106,6 +106,12 @@ with open(os.environ["FAKE_LOG"], "a") as f:
 work = os.environ["GIT_CEILING_DIRECTORIES"]
 if args[0] == "build-for-testing":
     assert "-clonedSourcePackagesDirPath" in args
+    if os.environ.get("FAKE_BUILD_FAILS"):   # a failure that is no compile error (a missing toolchain part)
+        print("Command line invocation:")
+        print(os.environ["FAKE_BUILD_FAILS"])
+        print("error: a later one")
+        print("** BUILD FAILED **")
+        sys.exit(65)
     src = os.path.join(os.getcwd(), "Sources", "A.swift")
     if "BROKEN" in open(src).read():
         print(os.path.realpath(src) + ":3:5: error: cannot find 'x' in scope")
@@ -292,6 +298,15 @@ def test_the_runs_leave_nothing_in_the_default_derived_data(world, tmp_path, mon
         assert "-derivedDataPath" in argv and Path(argv[argv.index("-derivedDataPath") + 1]) == derived
     assert w.work.path in derived.parents and (derived / "Logs" / "Test" / "run.log").is_file()
     e.close()
+
+
+def test_a_build_that_fails_without_compile_errors_names_its_first_error_line(world, monkeypatch):
+    """07 §7.5.1 step 3 with 06 §14.4's choice: the first error line, not the last."""
+    metal = "error: cannot execute tool 'metal' due to missing Metal Toolchain"
+    monkeypatch.setenv("FAKE_BUILD_FAILS", metal)
+    with pytest.raises(JobFailed) as e:
+        engine(world, lambda job, dropped: {SRC: "struct A {}\n"}).prepare([world.job])
+    assert e.value.code == "build-failed" and e.value.text == f"the build of the copy failed (exit 65): {metal}"
 
 
 def test_compile_errors_go_to_recover(world):
