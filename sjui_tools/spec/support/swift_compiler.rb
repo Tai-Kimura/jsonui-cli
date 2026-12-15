@@ -89,7 +89,7 @@ module SwiftCompiler
 
     # SDK path for framework resolution; empty where xcrun is absent.
     def sdk_path
-      @sdk_path ||= `xcrun --show-sdk-path 2>/dev/null`.strip
+      @sdk_path ||= `xcrun --sdk macosx --show-sdk-path 2>/dev/null`.strip
     end
 
     # Run swiftc over `source` with `flag`; returns { status:, output: }.
@@ -98,12 +98,19 @@ module SwiftCompiler
       begin
         temp_file.write(source)
         temp_file.close
+        # Through `xcrun --sdk macosx` where xcrun is: a bare swiftc with
+        # only `-sdk` does not find the platform's compiler plugins, and from
+        # Xcode 27.3 SwiftUI's @State is a macro (SwiftUIMacros.StateMacro),
+        # so every view with a @State failed to type-check there ("plugin
+        # for module 'SwiftUIMacros' not found") while 27.2 passed. xcrun
+        # passes the plugin path of whichever Xcode is selected. Without
+        # xcrun (ubuntu's CI image) the bare swiftc stays.
         cmd = if sdk_path.empty?
-                "swiftc #{flag} #{temp_file.path} 2>&1"
+                ['swiftc', flag, temp_file.path]
               else
-                "swiftc #{flag} -sdk #{sdk_path} #{temp_file.path} 2>&1"
+                ['xcrun', '--sdk', 'macosx', 'swiftc', flag, '-sdk', sdk_path, temp_file.path]
               end
-        stdout, stderr, status = Open3.capture3(cmd)
+        stdout, stderr, status = Open3.capture3(*cmd)
         { status: status, output: stdout + stderr }
       ensure
         temp_file.unlink

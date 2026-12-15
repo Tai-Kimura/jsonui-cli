@@ -246,7 +246,7 @@ RSpec.describe SjuiTools::SwiftUI::Views::CollectionConverter do
       Tempfile.create(['paging', '.swift']) do |file|
         file.write(source)
         file.flush
-        out, status = Open3.capture2e('swiftc', '-typecheck', '-sdk', sdk, '-target', 'arm64-apple-ios17.0-simulator', file.path)
+        out, status = Open3.capture2e('xcrun', '--sdk', 'iphonesimulator', 'swiftc', '-typecheck', '-sdk', sdk, '-target', 'arm64-apple-ios17.0-simulator', file.path)
         expect(status.success?).to be(true), "#{out}\n#{source}"
       end
     end
