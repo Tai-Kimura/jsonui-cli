@@ -276,3 +276,112 @@ def test_statements_that_only_look_like_values_keep_their_sites():
           "    }\n"
           "}\n")
     assert _call_drops(SW, "swift", sw) == ["first()", "second()", "third()", "note()", "fourth()", "fifth()"]
+
+
+# --- an if / when used as a value right of `?:`, or as an argument (07 §5.2; the shapes A–D of the ticket) ---
+
+def _elvis_arg(arg: str) -> str:
+    return _kt(
+        "    fun save() {\n"
+        "        try {\n"
+        "            api.change()\n"
+        "        } catch (e: Failure) {\n"
+        + arg +
+        "        }\n"
+        "    }\n")
+
+
+#: A: the argument on its own line, `x ?: if (…) {a} else {b}`.
+ELVIS_ARG = _elvis_arg(
+    "            report(\n"
+    "                e.detail() ?: if (e.code() == 400) {\n"
+    "                    text.get(1)\n"
+    "                } else {\n"
+    "                    text.get(2)\n"
+    "                }\n"
+    "            )\n")
+
+
+def test_kotlin_if_right_of_elvis_or_in_an_argument_is_a_value():
+    report_a = ELVIS_ARG.split("            report(", 1)[1]
+    whole = "report(" + report_a[:report_a.index("            )\n") + len("            )")]
+    # A: the arguments on their own line; B: the same line as the call; C: no `?:`, the if alone as the argument.
+    a = ELVIS_ARG
+    b = a.replace("report(\n                e.detail() ?: if", "report(e.detail() ?: if")
+    c = a.replace("e.detail() ?: if", "if")
+    for text in (a, b, c):
+        got = _call_drops(KT, "kotlin", text)
+        assert "text.get(1)" not in got and "text.get(2)" not in got, got
+        assert got[0] == "api.change()" and len(got) == 2 and got[1].startswith("report("), got
+    assert _call_drops(KT, "kotlin", a)[1] == whole
+    # D: an initializer, `val m = x ?: if (…) {a} else {b}`; and a later argument, `f(x, if (…) {a} else {b})`;
+    # and `?: when {…}` with a call as a branch's value.
+    d = _kt(
+        "    fun save(e: Failure) {\n"
+        "        val m = e.detail() ?: if (e.code() == 400) {\n"
+        "            text.get(1)\n"
+        "        } else {\n"
+        "            text.get(2)\n"
+        "        }\n"
+        "        report(m, if (e.code() == 500) {\n"
+        "            text.get(3)\n"
+        "        } else {\n"
+        "            text.get(4)\n"
+        "        })\n"
+        "        val w = e.detail() ?: when (e.code()) {\n"
+        "            400 -> text.get(5)\n"
+        "            else -> {\n"
+        "                note()\n"
+        "                text.get(6)\n"
+        "            }\n"
+        "        }\n"
+        "    }\n")
+    got = _call_drops(KT, "kotlin", d)
+    assert [g for g in got if g.startswith("text.get")] == [], got
+    assert "note()" in got
+
+
+def test_kotlin_a_statement_if_after_a_line_ending_in_a_string_keeps_its_sites():
+    # The block scan runs the head on from `?: ""`: the `?:` is before a string, not before the `if`.
+    kt = _kt(
+        "    fun a(r: R) {\n"
+        "        val s = r.summary ?: \"\"\n"
+        "        if (s.isEmpty()) {\n"
+        "            yes()\n"
+        "        } else {\n"
+        "            no()\n"
+        "        }\n"
+        "        val t = r.name ?: \"x\" // ends in ?:\n"
+        "        if (t.isEmpty()) {\n"
+        "            yes()\n"
+        "        } else {\n"
+        "            no()\n"
+        "        }\n"
+        "    }\n")
+    # The else branches keep their sites. (The then branch, a block the scan reads as a closure, has none: its last
+    # statement is taken as a lambda's result, as before this change — fewer sites, and the build is unchanged.)
+    assert _call_drops(KT, "kotlin", kt) == ["no()", "no()"]
+
+
+def test_recover_step1_with_other_sites_on_the_line_drops_the_value_too(monkeypatch):
+    """Value_statement off (a shape the rule misses): the build breaks at `e.detail() ?: if`, a line that has sites of
+    its own (the report(…) call spans it). Step 1 drops those and the branches' values together, so the second
+    build passes without step 2 taking the whole function."""
+    monkeypatch.setattr(M, "value_statement", lambda sf, st: False, raising=False)
+    spec = {"metadata": {"name": "X"}, "branchContracts": {"methods": {"save": {}}}}
+    plan = M.plan_scopes(F.job("android", spec, [KT]), sources={KT: ELVIS_ARG})
+    board = M.Board({"x": plan}, {"x": ["save"]})
+    board.render()
+    sf = board.files[KT]
+    drops = {sf.line_of(s.start): k for k, s in board.by_k.items() if s.operator == "call_drop"}
+    # api.change(), report(…), and the else branch's text.get(2): the then branch (a block the scan reads as a
+    # closure) has no call_drop even with the rule off, as before this change.
+    assert sorted(drops) == [4, 6, 10]
+    on_line = {k for k, s in board.by_k.items() if sf.line_of(s.start) <= 7 <= sf.line_of(max(s.start, s.end - 1))}
+    assert drops[6] in on_line and drops[10] not in on_line
+    err = CompileError(KT, 7, 17, "Argument type mismatch: actual type is 'Any', but 'String' was expected.", "/x")
+    d1 = board.recover([err], 1, set())
+    assert drops[10] in d1 and on_line <= d1
+    assert drops[4] not in d1                       # not the whole function
+    f = next(f for f in sf.functions if f.name == "save")
+    assert -board.n_of[(KT, f.decl_start)] not in d1

@@ -36,7 +36,7 @@ from .source_scan import (
 )
 
 #: Raised by one whenever a rule of chapter 07 §5 changes (12.2 keys the carried results on it).
-OPERATOR_SET_VERSION = 2
+OPERATOR_SET_VERSION = 3
 
 OPERATORS = ("guard_off", "cond_negate", "rel_swap", "logic_swap", "literal", "field_drop", "call_drop")
 OPERATOR_RANK = {op: i for i, op in enumerate(OPERATORS)}
@@ -811,10 +811,48 @@ def _expression_head(sf: SourceFile, n: int) -> str | None:
     if m is None:
         return None
     if b.kind == "closure" and not re.fullmatch(r"try\s*", head[m.start():]) and m.group(1) != "switch":
-        return None   # a lambda whose head merely mentions a keyword
+        k = _kotlin_trailing_if_when(sf, b) if sf.language == "kotlin" else None
+        if k is None:
+            return None   # a lambda whose head merely mentions a keyword
+        # `x ?: if (…) {` / `f(x ?: when {`: the scan reads the block as a closure, but the head ends in the
+        # expression's own `if (…)` / `when (…)`. The text before it is read in the source (strings kept), so a head
+        # that ran on from a statement ending in a string (`?: ""` + a new line) does not end in `?:`.
+        j = _last_solid(sf, b.head_start, k)
+        return sf.source[b.head_start:j + 1].strip() if j >= 0 else ""
     if b.kind == "try-body" and sf.language != "kotlin":
         return None
     return head[:m.start()].strip()
+
+
+def _kotlin_trailing_if_when(sf: SourceFile, b) -> int | None:
+    """Where the `if (…)` / `when` / `when (…)` that ends block b's head starts, or None."""
+    head = sf.code[b.head_start:b.open]
+    for m in reversed(list(re.finditer(r"\b(if|when)\b", head))):
+        i = m.end()
+        while i < len(head) and head[i].isspace():
+            i += 1
+        if i < len(head) and head[i] == "(":
+            depth = 0
+            while i < len(head):
+                depth += {"(": 1, ")": -1}.get(head[i], 0)
+                i += 1
+                if depth == 0:
+                    break
+            if depth:
+                continue
+        elif m.group(1) == "if":
+            continue
+        if head[i:].strip() == "":
+            return b.head_start + m.start()
+    return None
+
+
+def _value_before(sf: SourceFile, i: int) -> bool:
+    """Kotlin: the code right before i ends in `=`, `return`, `(`, `,` or `?:` (an argument, an initializer, the
+    right of an elvis), so an expression starting at i is used as a value. A string or comment in between is no
+    such end."""
+    j = _last_solid(sf, max(0, i - 4096), i)
+    return j >= 0 and not sf.code[j].isspace() and _VALUE_PREFIX.search(sf.code[max(0, j - 40):j + 1]) is not None
 
 
 def _chain_can_be_value(sf: SourceFile, head: int) -> bool:
@@ -904,6 +942,8 @@ def _block_is_value(sf: SourceFile, n: int, depth: int = 0) -> bool:
         prefix = ""
     if prefix:
         return False
+    if sf.language == "kotlin" and _value_before(sf, h.head_start):
+        return True      # `f(\n if (…) {…} else {…})`: the head starts the line, after a `(` / `,` / `?:` / `=`
     # A statement of its own: a value when it is the last statement of a block that is a value.
     last = sf.blocks[_chain_members(sf, head_n)[-1]].close
     st = _statement_at(sf, h.head_start)
@@ -2200,16 +2240,16 @@ class Board:
             n = self.n_of.get((e.path, f.decl_start))
             if n and -n not in dropped and sf.line_of(f.body_open) == e.line:
                 out.add(-n)
-        if out:
-            return out
-        # Nothing on the line, and an expression (try / if / when / switch) starts there: the compiler points at an
-        # expression whose type changed, so the sites that give its value — a dropped last statement of a branch —
-        # and those alone (not every site inside it: step 2 is there when this guess is wrong).
+        # An expression (try / if / when / switch) starts on the line: the compiler may point at an expression whose
+        # type changed, so the sites that give its value — a dropped last statement of a branch — go too, with the
+        # sites on the line or alone (not every site inside it: step 2 is there when this guess is wrong). With
+        # other sites on the line (`f(x ?: if (…) {…} else {…})`) they go together, or the value's site would stay
+        # and step 2 would take the whole function.
         tails = set(value_tails(sf, e.line))
         if tails:
-            out = {k for s, k in self._live_sites(e.path, dropped) if s.shape == "stmt" and s.start in tails}
-            if out:
-                return out
+            out |= {k for s, k in self._live_sites(e.path, dropped) if s.shape == "stmt" and s.start in tails}
+        if out:
+            return out
         # Nothing on the line: the identifier at the error, in the conditions before it in the same function
         # (a smart cast lost behind a wrapped condition).
         text = self.rendered.get(e.path, sf.source).split("\n")
