@@ -1853,13 +1853,24 @@ def cmd_contracts_coverage(args):
     return report.exit
 
 
+def _progress_out(line):
+    """A verify progress line on stdout, flushed: written to a file or a pipe, each screen's line shows as it ends,
+    not when the run does (stdout is block-buffered there)."""
+    print(line, flush=True)
+
+
+def _progress_err(line):
+    """The same on stderr (verify mutate --json keeps stdout for the JSON)."""
+    print(line, file=sys.stderr, flush=True)
+
+
 def cmd_verify_run(args):
     """Handle 'verify run' — run the generated tests natively and record them."""
     from .verify.run import run_verify, format_text, to_json
     summary = run_verify(Path.cwd(), screens=args.screens, platforms=args.platform,
                          coverage=not args.no_coverage, timeout=args.timeout,
                          lock_wait=args.lock_wait, keep_temp=args.keep_temp,
-                         progress=None if args.as_json else print)
+                         progress=None if args.as_json else _progress_out)
     if args.as_json:
         print(json.dumps(to_json(summary), indent=2, ensure_ascii=False))
     else:
@@ -1900,7 +1911,7 @@ def cmd_verify_mutate(args):
     """Handle 'verify mutate' — mutation-test the generated tests and record it."""
     from .verify.mutate import MutateOptions, run_mutate, to_json
     report = run_mutate(Path.cwd(), MutateOptions.from_args(args),
-                        progress=(lambda line: print(line, file=sys.stderr)) if args.as_json else print)
+                        progress=_progress_err if args.as_json else _progress_out)
     if args.as_json:
         print(json.dumps(to_json(report), indent=2, ensure_ascii=False))
     return report.exit
