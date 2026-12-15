@@ -609,18 +609,22 @@ def _position(arm: Arm, f: _File, which: str) -> dict:
 
 
 def finish(arms: list[Arm], extents: list[Extent], sources: dict[str, str],
-           language: str) -> tuple[list[dict], list[dict], list[str]]:
-    """(extents records, unexecuted.branches records, notes)."""
+           language: str, left_out=()) -> tuple[list[dict], list[dict], list[str]]:
+    """(extents records, unexecuted.branches records, notes). left_out: (class, path, start, end) of the classes
+    the app's launch alone ran (06 §11.6); their arms are counted on their own line, not as outside any extent."""
     files = {path: _prepare(src, language, path) for path, src in sources.items()}
     notes: list[str] = []
 
     # 1. owners
     owned: list[tuple[Arm, Extent]] = []
-    outside = 0
+    outside = launch_only = 0
     for arm in arms:
         holders = [e for e in extents if e.path == arm.path and e.start <= arm.start < e.end]
         if not holders or arm.path not in files:
-            outside += 1
+            if any(path == arm.path and start <= arm.start < end for _c, path, start, end in left_out):
+                launch_only += 1
+            else:
+                outside += 1
             continue
         owner = min(holders, key=lambda e: (e.end_line - e.start_line, e.end - e.start))
         if arm.kind == "closure" and arm.end == owner.end:
@@ -628,6 +632,10 @@ def finish(arms: list[Arm], extents: list[Extent], sources: dict[str, str],
         owned.append((arm, owner))
     if outside:
         notes.append(f"arms outside any extent: {outside}")
+    classes = {c for c, *_x in left_out}
+    if classes:
+        notes.append(f"ios: {len(classes)} class(es) touched only by the app's launch are left out "
+                     f"({launch_only} branch arm(s))")
 
     # 2. suppression for every arm; 3. an executed closure is not an arm
     judged: list[tuple[Arm, Extent, dict | None, list[str]]] = []
@@ -763,6 +771,7 @@ class ExtentInputs:
     unit_targets: list[str]           # this record's unitContracts targets (app targets for _app)
     app_targets: list[str]            # targets of the app contracts specs
     method_extents: dict              # test.verify.<p>.methodExtents.<screen>
+    narrowing: object | None = None   # iOS: ios_launch.Narrowing, which classes not in the spec stay (06 §11.6)
 
 
 def collect_extents(ctx: ExtentInputs, notes: list[str]) -> tuple[list[Extent], dict[str, str]]:
@@ -881,19 +890,30 @@ def collect_extents(ctx: ExtentInputs, notes: list[str]) -> tuple[list[Extent], 
 
     # Classes no spec names, declared in the run's implementation files. A swift
     # extension is no declaration: it joins a type declared in those files only.
-    loaded = [got for got in (load(p) for p in ctx.implementation_files) if got and got[0] not in excluded]
-    declared_here = {name for _rel, f in loaded for name, _b in _declared_classes(f, ctx.language)}
-    for rel, f in loaded:
-        found = list(_declared_classes(f, ctx.language))
+    loaded = [(p, *got) for p, got in ((p, load(p)) for p in ctx.implementation_files)
+              if got and got[0] not in excluded]
+    declared_here = {name for _p, _rel, f in loaded for name, _b in _declared_classes(f, ctx.language)}
+    unnamed: dict[str, list[tuple[Path, str, _File, Block, bool]]] = {}
+    for p, rel, f in loaded:
+        found = [(name, b, True) for name, b in _declared_classes(f, ctx.language)]
         if ctx.language == "swift":
             for b in f.blocks:
                 m = _SWIFT_EXTENSION.search(f.code[b.head_start:b.open]) if b.kind == "type" else None
                 if m and m.group(1) == b.name and b.name in declared_here:
-                    found.append((b.name, b))
-        for name, b in found:
+                    found.append((b.name, b, False))
+        for name, b, declaration in found:
             if name == vm_class or name in named or (rel, b.head_start, b.close + 1) in taken:
                 continue
             taken.add((rel, b.head_start, b.close + 1))
+            unnamed.setdefault(name, []).append((p, rel, f, b, declaration))
+    for name, parts in unnamed.items():
+        # 06 §11.6: a class the app's launch alone ran gets no extent (its arms are counted apart in finish)
+        spans = [(rel, record.canonical_path(p), b.head_start, b.close + 1,
+                  declaration and ctx.narrowing.is_entry_type(f.code, b.head_start, b.open))
+                 for p, rel, f, b, declaration in parts if rel in implementation] if ctx.narrowing else []
+        if spans and not ctx.narrowing.keep(name, spans):
+            continue
+        for _p, rel, f, b, _declaration in parts:
             out.append(Extent(name, "helper", f.line_of(b.head_start), f.line_of(b.close), b.head_start,
                               b.close + 1, "class", rel, False))
     out = [e for e in out if e.path in implementation]

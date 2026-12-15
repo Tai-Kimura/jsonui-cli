@@ -24,7 +24,7 @@ from ..contracts_coverage import (
     compose_exit,
 )
 from . import config as vconfig
-from . import proc, record, run_coverage, runners
+from . import ios_launch, proc, record, run_coverage, runners
 from .coverage import CoverageContext, CoverageResult, check_viewmodel, unmeasured
 from .expected import ExpectedUnit, branch_container, expected_keys, expected_tests, expected_units
 from .inputs import (
@@ -269,6 +269,7 @@ class _Session:
         self.app_rules = None
         self.hashes = Sha256Cache()
         self._mocks = None
+        self._launch = None   # 06 §11.6: the iOS launch-only run of this verify run
         self.mocks_dir = vconfig.mocks_dir(app_dir)
 
     @property
@@ -549,7 +550,13 @@ class _Session:
         extents_rec: list = []
         branches: list = []
         if unexecuted_reason is None:
-            extents_rec, branches = self._extents(job, runner, cov, spec, impl, notes)
+            narrowing = None
+            if isinstance(runner, runners.IosRunner):
+                # 06 §11.6: the launch-only run, taken when a class not in the spec first needs it
+                if self._launch is None:
+                    self._launch = ios_launch.LaunchCoverage(self.run_dir)
+                narrowing = ios_launch.Narrowing(cov, self._launch, runner, job, cov_ctx, notes)
+            extents_rec, branches = self._extents(job, runner, cov, spec, impl, notes, narrowing)
         responses = self._responses(app, screen, platform, bound, openapi_before, notes)
         for entry in responses["openapi"]:
             now = self.hashes.get(Path(self.store.repo_root) / entry["path"])
@@ -672,7 +679,7 @@ class _Session:
             op["statuses"].sort(key=lambda x: x["status"].encode("utf-8"))
         return {"measured": True, "openapi": openapi, "ops": list(ops.values())}
 
-    def _extents(self, job, runner, cov: CoverageResult, spec, impl, notes) -> tuple[list, list]:
+    def _extents(self, job, runner, cov: CoverageResult, spec, impl, notes, narrowing=None) -> tuple[list, list]:
         plan = self.plan
         language = LANGUAGE_OF[job.platform]
         if job.screen == "_app":
@@ -686,16 +693,19 @@ class _Session:
             spec=spec if job.screen != "_app" else None, viewmodel_files=job.viewmodel_candidates,
             implementation_files=impl, coverage_files=[fc.abs_path for fc in cov.files.values()],
             source_roots=job.cfg.source_roots, unit_targets=targets, app_targets=_app_targets(plan),
-            method_extents=job.cfg.method_extents.get(job.screen, {}))
+            method_extents=job.cfg.method_extents.get(job.screen, {}), narrowing=narrowing)
         extents, sources = collect_extents(ctx, notes)
+        left_out = narrowing.left_out if narrowing is not None else []
         by_rel = {fc.path: fc for fc in cov.files.values()}
         arms = []
-        for rel in sorted({e.path for e in extents}, key=lambda s: s.encode("utf-8")):
+        # a file with a class left out (06 §11.6) is read too, so its arms are counted on the launch's line
+        paths = {e.path for e in extents} | {path for _c, path, _s, _e in left_out}
+        for rel in sorted(paths, key=lambda s: s.encode("utf-8")):
             fc = by_rel.get(rel)
-            if fc is None:
+            if fc is None or rel not in sources:
                 continue
             arms.extend(run_coverage.arms(runner, job, cov, fc, rel, sources[rel], [e for e in extents if e.path == rel]))
-        extent_rows, branches, more = finish(arms, extents, sources, language)
+        extent_rows, branches, more = finish(arms, extents, sources, language, left_out)
         notes.extend(more)
         return extent_rows, branches
 
