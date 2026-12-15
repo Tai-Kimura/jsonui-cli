@@ -34,6 +34,8 @@
   "invalid/path-absolute/min.web.run.json": "inputs",
   "invalid/path-dotdot/min.web.run.json": "inputs",
   "invalid/path-duplicate/min.web.run.json": "inputs",
+  "invalid/phases-missing-key/min.web.run.json": "shape",
+  "invalid/phases-negative/min.web.run.json": "shape",
   "invalid/platform/min.web.run.json": "name",
   "invalid/screen/min.web.run.json": "name",
   "invalid/sha-uppercase/min.web.run.json": "shape",
@@ -51,6 +53,7 @@
   "valid/line_arm.android.run.json": "ok",
   "valid/min.web.mutation.json": "ok",
   "valid/min.web.run.json": "ok",
+  "valid/phases.web.run.json": "ok",
   "valid/register.web.mutation.json": "ok",
   "valid/register.web.run.json": "ok"
 }

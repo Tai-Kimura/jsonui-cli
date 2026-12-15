@@ -218,7 +218,8 @@ PLACES = {
     "format": "format", "format-missing": "format", "version-2": "version", "version-string": "version",
     "kind": "name", "screen": "name", "platform": "name",
     "at-not-a-date": "shape:run.at", "duration-float": "shape:run.durationMs",
-    "int-too-large": "shape:run.durationMs", "sha-uppercase": "shape:inputs.files[0].sha256",
+    "int-too-large": "shape:run.durationMs",
+    "phases-negative": "shape:run.phases.buildMs", "phases-missing-key": "shape:run.phases.afterMs", "sha-uppercase": "shape:inputs.files[0].sha256",
     "files-empty": "shape:inputs.files", "missing-tests": "shape:tests", "tests-object": "shape:tests",
     "status": "shape:tests[0].status", "branch-zero": "shape:tests[0].branch",
     "also-number": "shape:tests[0].also", "extent-path": "shape:extents[0].path",
@@ -628,7 +629,7 @@ def _no_tmp(folder: Path) -> bool:
 def test_t10_write_round_trip(tmp_path):
     store = tmp_path / "state" / "s"
     valid = sorted((SAMPLES / "valid").rglob("*.json"))
-    assert len(valid) == 8
+    assert len(valid) == 9
     for path in valid:
         written = vr.write_record(store, json.loads(path.read_text("utf-8")))
         assert written.name == path.name
