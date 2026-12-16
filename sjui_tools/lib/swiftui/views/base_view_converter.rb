@@ -940,9 +940,9 @@ module SjuiTools
           elsif @component['background'] && !@modifier_bag.key?(:background)
             bg_value = @component['background']
             if bg_value.is_a?(String) && bg_value.start_with?('@{')
-              # Binding background - resolve here at the correct position (before margins)
-              bg_expr = SwiftUI::Binding::BindingExpression.swift_value_expr(bg_value[2..-2])
-              @modifier_bag.register(:background, background_line("SwiftJsonUIConfiguration.shared.getColor(for: #{bg_expr}) ?? Color.clear"))
+              # Binding background - resolve here at the correct position (before margins).
+              # The declared class decides the expression, as for every bound colour.
+              @modifier_bag.register(:background, background_line(bound_swiftui_color(bg_value)))
             else
               @modifier_bag.register(:background, background_line(get_swiftui_color(bg_value)))
             end
@@ -2245,8 +2245,7 @@ module SjuiTools
         def border_color_expr(value)
           return get_swiftui_color(value) unless bound_value?(value)
 
-          expr = SjuiTools::SwiftUI::Binding::BindingExpression.swift_value_expr(value[2..-2])
-          "SwiftJsonUIConfiguration.shared.getColor(for: #{expr}) ?? Color.black"
+          bound_swiftui_color(value, fallback: 'Color.black')
         end
 
         # The shape a component draws itself in, which its border, its declared fill and so its

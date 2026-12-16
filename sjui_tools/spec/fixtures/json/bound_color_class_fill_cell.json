@@ -1,0 +1,13 @@
+{
+  "type": "View",
+  "orientation": "horizontal",
+  "child": [
+    { "data": [
+      { "name": "dotColor", "class": "Color" },
+      { "name": "fillColor", "class": "Color" }
+    ] },
+    { "type": "View", "width": 12, "height": 12, "cornerRadius": 2, "borderWidth": 1.5,
+      "borderColor": "@{dotColor}", "background": "@{fillColor}" },
+    { "type": "Label", "text": "a" }
+  ]
+}

@@ -189,15 +189,13 @@ module SjuiTools
           nil
         end
 
-        # Resolve an ALREADY-PARSED binding expression to a Color.
-        #
-        # Kept for the two subclass handlers that call it with a parsed
-        # expression rather than the raw value. It assumes the property is a
-        # String naming a colour; `get_swiftui_color` is the fuller answer
-        # (it reads the data section and passes a `Color`-typed property
-        # through untouched) and is what the cases above use.
-        def resolve_color_binding_expr(binding)
-          "SwiftJsonUIConfiguration.shared.getColor(for: #{binding}) ?? Color.clear"
+        # Resolve a bound colour ('@{...}', the raw value) to a Color, by the
+        # class the data section declares — the same answer as every other
+        # bound colour slot (ColorHelper#bound_swiftui_color). It used to take
+        # an already-parsed expression and assume a String naming a colour,
+        # so a `Color` property was wrapped in `getColor(for:)`.
+        def resolve_color_binding_expr(value)
+          bound_swiftui_color(value)
         end
 
         # Process all bindings for a component

@@ -16,8 +16,7 @@ module SjuiTools
             nil
           when 'fontColor'
             if is_binding?(value)
-              binding = parse_binding(value, read_only: true)
-              color_expr = resolve_color_binding_expr(binding)
+              color_expr = resolve_color_binding_expr(value)
               ".foregroundColor(#{color_expr})"
             end
           when 'fontSize'

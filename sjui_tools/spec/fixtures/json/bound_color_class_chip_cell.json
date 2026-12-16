@@ -1,0 +1,14 @@
+{
+  "type": "View",
+  "orientation": "horizontal",
+  "child": [
+    { "data": [
+      { "name": "chipBackgroundColor", "class": "Color" },
+      { "name": "chipBorderColor", "class": "Color" },
+      { "name": "chipText", "class": "String" }
+    ] },
+    { "type": "View", "cornerRadius": 8, "borderWidth": 1,
+      "borderColor": "@{chipBorderColor}", "background": "@{chipBackgroundColor}",
+      "child": [ { "type": "Label", "text": "@{chipText}" } ] }
+  ]
+}
