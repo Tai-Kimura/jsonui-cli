@@ -117,11 +117,13 @@ module JsonUI
 
       def self.number(raw)
         return raw if raw.is_a?(Numeric) && !raw.is_a?(Complex)
-        # A numeric string is a number - see .boolean for why returning nil
-        # here is worse than it looks.
-        return nil unless raw.is_a?(String)
+        # A decimal string is the number it spells, and nothing else is: the
+        # one pattern of JsonUIShared::NumericString (the cases in
+        # shared/core/numeric_string_vectors.json) - no trimming, exponent,
+        # NaN, leading dot or suffix.
+        return nil unless raw.is_a?(String) && raw.match?(/\A-?[0-9]+(\.[0-9]+)?\z/)
 
-        Float(raw.strip, exception: false)
+        Float(raw)
       end
 
       def self.boolean(raw)

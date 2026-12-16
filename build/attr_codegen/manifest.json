@@ -3,10 +3,10 @@
   "generatedBy": "jui generate attr-bindings --lang all",
   "source": {
     "file": "shared/core/attribute_definitions.json",
-    "sha256": "a2d10472284dadee20eb6bebbad52cdbc998a5ac48380ede1a2b69323422b80e"
+    "sha256": "f7199fe50b94d77842fa6ac72282674965243ff60db19678af54268138619ba5"
   },
   "files": {
-    "kotlin/AttrCodegenSupport.kt": "3f56c8021ab16a32d0ed4a38e7839c27a08237bd095c4469255c800d1600b165",
+    "kotlin/AttrCodegenSupport.kt": "17e3b0d41465815a42bf636b0b8be604520e792e160100ae685ec61b1f0684b0",
     "kotlin/BindPrimaryValue.kt": "57e527947308548ccc7bfb8aaea3ae4204123adcc2f426a6531805cd1d0a33fb",
     "kotlin/BlurAttributes.kt": "66bddbce195d0d186e7e96cd87dda0dea2343470e9a647f7b770779a7f25bcd7",
     "kotlin/ButtonAttributes.kt": "5233efdfbe2398f075f09aceefd89821beee3e552eacdf67aa2f3388ecf0b091",
@@ -40,7 +40,7 @@
     "kotlin/ViewAttributes.kt": "d1e964648357ab628a68fda08b918c9f93ca587da4d04eedfcc4555b9a93a381",
     "kotlin/WebAttributes.kt": "feb013d809dc08f638f15a854cf20f0bea262cd54a0733cc4aa0766959d3ab6d",
     "kotlin/skipped_attributes.json": "91523bae8f1d575dcfc795171b6b7f46dc7b8c7a4068b3ad628742526e1527d0",
-    "ruby/attr_support.rb": "cf3eee88f2985ce2f3ea7c552baa20e070eb0e3bbf5e2bbfc4c86cc5f1da5144",
+    "ruby/attr_support.rb": "2f66352d97f528ecdb748f6ea9996b0cbb07dba74fcea9dc325f37b3c97d7c33",
     "ruby/blur_attributes.rb": "b98c8ff78d513e0c627b373b6736ef74a0ad74de40a911fc3b4f4a1fb778f4c7",
     "ruby/button_attributes.rb": "8cd7bf58f4ae5213fa9dfbccfdd4af71803e4a69ea5d1db1c52264472ddca00e",
     "ruby/check_attributes.rb": "c26fe14764f496f239b0115faaf0f9cb2d47bb1e3f6c5cbe0e5b539cd6714d4c",
@@ -72,7 +72,7 @@
     "ruby/toggle_attributes.rb": "a15f3b378d0e6b0257972e856860f7675278dbe7eee9445441a15c08d3004733",
     "ruby/view_attributes.rb": "ff23189441eb095d178d1f75584bb0b8d0440032fb54475a0e7b169c3869ead7",
     "ruby/web_attributes.rb": "3c2cd6a7289cf1a9b5d14a3323dd5e608719d11d1436c968ed06ead27647d532",
-    "swift/AttrCodegenSupport.swift": "3774292b88eed4a1656faab95c6056272cbc8d69b3c3d92d1261d5a7cbda7277",
+    "swift/AttrCodegenSupport.swift": "b1dc2f00d2695e8abc7c483473d24c3caca9dc8aac52b462502e9497de88be01",
     "swift/BindPrimaryValue.swift": "ed3d6967833246f95a785f733c488bbf91f7761c295033e5b2e70dfc662ebc2c",
     "swift/BlurAttributes.swift": "3ce85fbf13cd920bf4dd0bc277ef32e76234aca72f4e4143b9eccdbb607f8b5a",
     "swift/ButtonAttributes.swift": "e0ce81642b9ece28bf5538495bab7e1ceea5a00042ab25b2864a43894a9ecaa1",

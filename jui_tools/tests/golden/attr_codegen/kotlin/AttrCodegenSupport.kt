@@ -4,6 +4,8 @@
 
 package com.kotlinjsonui.dynamic.generated
 
+import com.kotlinjsonui.dynamic.JsonUINumber
+
 /**
  * Static value or `@{binding}` expression for a binding-capable attribute.
  */
@@ -114,9 +116,11 @@ object AttrCoerce {
 
     fun number(raw: Any?): Double? = when (raw) {
         is Number -> raw.toDouble()
-        // A numeric string is a number — see AttrCoerce.boolean for why
-        // returning null here is worse than it looks.
-        is String -> raw.trim().toDoubleOrNull()
+        // A decimal string is the number it spells, and nothing else is: the
+        // one pattern ^-?[0-9]+(\.[0-9]+)?$ (JsonUINumber, the cases in
+        // jsonui-cli's shared/core/numeric_string_vectors.json) — no trimming,
+        // exponent, NaN, leading dot or suffix.
+        is String -> JsonUINumber.parse(raw)
         else -> null
     }
 
