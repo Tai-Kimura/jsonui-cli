@@ -57,7 +57,8 @@ from .native_results import (  # noqa: F401
 
 #: What a native run writes into <run>/<platform>/<screen>/ (gradle-config.json stays).
 RUN_OUTPUTS = ("vitest.json", "coverage", "jacoco.xml", "jacoco-unavailable.txt", "result.xcresult",
-               "tests.json", "coverage.json", "stdout.log", "stderr.log")
+               "tests.json", "coverage.json", "stdout.log", "stderr.log", "build.xcresult", "build-stdout.log",
+               "build-stderr.log")
 
 
 def clear_common_outputs(out: Path) -> None:
@@ -175,11 +176,12 @@ class ReportRun:
     line: str | None          # 06 §14.4's line from its stdout and stderr (None: the output was empty)
 
 
-def ios_argv(cfg, udid: str, classes: list[str], derived_data: Path, out: Path, coverage: bool,
-             cloned_packages: Path | None = None) -> list[str]:
-    """xcodebuild test … (06 §6.5). cloned_packages: where the Swift packages are kept between runs (P1)."""
+def ios_build_argv(cfg, udid: str, derived_data: Path, out: Path, coverage: bool,
+                   cloned_packages: Path | None = None) -> list[str]:
+    """xcodebuild build-for-testing … (06 §6.5): once per run, for every pair (IosRunner._build). cloned_packages:
+    where the Swift packages are kept between runs (P1). Only the test target is built, as mutate does."""
     raw = cfg.raw
-    argv = ["xcodebuild", "test"]
+    argv = ["xcodebuild", "build-for-testing"]
     if raw.get("project"):
         argv += ["-project", raw["project"]]
     elif raw.get("workspace"):
@@ -188,8 +190,23 @@ def ios_argv(cfg, udid: str, classes: list[str], derived_data: Path, out: Path, 
              "-derivedDataPath", str(derived_data)]
     if cloned_packages is not None:
         argv += ["-clonedSourcePackagesDirPath", str(cloned_packages)]
-    argv += ["-resultBundlePath", str(Path(out) / "result.xcresult"),
-             "-parallel-testing-enabled", "NO"]
+    argv += ["-resultBundlePath", str(Path(out) / BUILD_BUNDLE)]
+    if raw.get("testTarget"):
+        argv += [f"-only-testing:{raw['testTarget']}"]
+    if coverage:
+        argv += ["-enableCodeCoverage", "YES"]
+    argv += list(raw.get("xcodebuildArgs") or [])
+    return argv
+
+
+def ios_argv(cfg, udid: str, xctestrun: Path, classes: list[str], derived_data: Path, out: Path,
+             coverage: bool) -> list[str]:
+    """xcodebuild test-without-building … (06 §6.5): one pair's classes, on what ios_build_argv built. The same
+    -derivedDataPath, so the profile goes to <DerivedData>/Build/ProfileData as before."""
+    raw = cfg.raw
+    argv = ["xcodebuild", "test-without-building", "-xctestrun", str(xctestrun),
+            "-destination", f"platform=iOS Simulator,id={udid}", "-derivedDataPath", str(derived_data),
+            "-resultBundlePath", str(Path(out) / "result.xcresult"), "-parallel-testing-enabled", "NO"]
     if coverage:
         argv += ["-enableCodeCoverage", "YES"]
     argv += ["-test-timeouts-enabled", "YES", "-default-test-execution-time-allowance", "60",
@@ -677,6 +694,44 @@ def remove_kept_derived(path: Path) -> None:
     shutil.rmtree(path)
 
 
+#: build-for-testing's result bundle and logs in the folder of the pair that built (06 §6.5); a failed build's
+#: become the pair's result.xcresult, stdout.log and stderr.log, as with the one `xcodebuild test` before
+BUILD_BUNDLE = "build.xcresult"
+BUILD_STDOUT, BUILD_STDERR = "build-stdout.log", "build-stderr.log"
+
+
+@dataclass
+class IosBuild:
+    """One build-for-testing of a verify run: its argv, result and wall times (run_timings reads them)."""
+    argv: list[str]
+    res: object
+    started: float
+    ended: float
+    xctestrun: Path | None   # None: the build failed, timed out, or left not exactly one .xctestrun
+
+
+def ios_build_inputs(job) -> dict[str, tuple[int, int]]:
+    """What a build-for-testing is built from, as stat_snapshot sees it: the iOS project folder (the app's sources
+    and the test target under it), the source roots, the unit tests' folders, and the generated tests' and harness's folders. A change here
+    after the build means the build is out of date, and the next pair builds again."""
+    from .inputs import stat_snapshot
+    cfg = job.cfg
+    base = Path(getattr(cfg, "app_dir", None) or job.app_dir)
+    roots = [Path(cfg.cwd), *list(getattr(cfg, "source_roots", ()) or ()),
+             *list(getattr(cfg, "unit_test_dirs", ()) or ())]
+    for name in ("generated_dir", "harness_dir"):   # relative to the app directory
+        d = getattr(cfg, name, None)
+        if d:
+            roots.append(base / d)
+    seen, uniq = set(), []
+    for r in roots:
+        key = os.path.realpath(r)
+        if key not in seen and Path(r).is_dir():
+            seen.add(key)
+            uniq.append(Path(r))
+    return stat_snapshot(uniq)
+
+
 class IosRunner(Runner):
     platform, language = "ios", "swift"
 
@@ -685,6 +740,13 @@ class IosRunner(Runner):
         self.derived_data: Path | None = None
         self.xcode: str | None = None      # `xcodebuild -version` of this run, None when it failed
         self.freshened = False             # 06 §6.8 rule 2: once per verify run
+        self._reset_build()
+
+    def _reset_build(self) -> None:
+        """Forget this run's build-for-testing: a new session, or the kept DerivedData started fresh."""
+        self.xctestrun: Path | None = None
+        self._built_for: tuple | None = None          # (DerivedData, coverage) the xctestrun was built with
+        self._built_inputs: dict | None = None        # ios_build_inputs taken just before that build
 
     def _kept(self, job) -> Path:
         """06 §6.8: the kept DerivedData of this app, made (0o700) and checked against the Xcode once per run.
@@ -713,6 +775,7 @@ class IosRunner(Runner):
     def _fresh(self, d: Path) -> None:
         """Remove the kept DerivedData and make it again, with this Xcode written in it (06 §6.8)."""
         from . import proc
+        self._reset_build()
         if d.exists():
             remove_kept_derived(d)
         proc.make_dirs(d)
@@ -749,9 +812,11 @@ class IosRunner(Runner):
                     raise PlatformCannotStart(f"the simulator {udid} did not boot: {(err.strip().splitlines() or [''])[0]}")
                 # the kept DerivedData is found from the first pair (06 §6.8); the Xcode is checked then
                 self.udid, self.derived_data, self.xcode, self.freshened = udid, None, None, False
+                self._reset_build()
                 yield
             finally:
                 self.udid, self.derived_data = None, None
+                self._reset_build()
                 if not was_booted:
                     _shutdown_uninterrupted(udid)
 
@@ -775,6 +840,55 @@ class IosRunner(Runner):
         except PlatformCannotStart as e:
             raise PairCannotStart(e.args[0]) from None
 
+    def _build(self, job, out: Path, packages: Path, coverage: bool, timeout_sec: int) -> IosBuild | None:
+        """06 §6.5: build-for-testing once per verify run. None: what was built is still current (same DerivedData,
+        same coverage, and ios_build_inputs unchanged since that build), so nothing ran. A failed build leaves
+        self.xctestrun None, so the next pair tries again."""
+        from . import proc
+        derived = self._kept(job)
+        inputs = ios_build_inputs(job)
+        key = (derived, bool(coverage))
+        if self.xctestrun is not None and self._built_for == key and self._built_inputs == inputs:
+            return None
+        if self.xctestrun is not None:
+            print(f"verify run: [ios] {job.screen}: the sources changed since the build — building for testing again",
+                  file=sys.stderr)
+        self._reset_build()
+        products = derived / "Build" / "Products"
+        for old in products.glob("*.xctestrun"):   # a previous build's: the one found below is this build's
+            old.unlink()
+        for name in (BUILD_BUNDLE, BUILD_STDOUT, BUILD_STDERR):
+            p = out / name
+            if p.is_dir() and not p.is_symlink():
+                shutil.rmtree(p, ignore_errors=True)
+            elif p.exists():
+                p.unlink()
+        argv = ios_build_argv(job.cfg, self.udid, derived, out, coverage, cloned_packages=packages)
+        started = time.time()
+        res = _run_native(argv, cwd=Path(job.cfg.cwd), env=proc.child_env(), timeout_sec=timeout_sec,
+                          stdout_path=out / BUILD_STDOUT, stderr_path=out / BUILD_STDERR)
+        ended = time.time()
+        found = sorted(products.glob("*.xctestrun"))
+        xctestrun = found[0] if res.exit == 0 and not res.timed_out and len(found) == 1 else None
+        if xctestrun is not None:
+            self.xctestrun, self._built_for, self._built_inputs = xctestrun, key, inputs
+        elif res.exit == 0 and not res.timed_out:
+            print(f"verify run: [ios] {job.screen}: build-for-testing left {len(found)} .xctestrun in {products}",
+                  file=sys.stderr)
+        return IosBuild(argv=list(argv), res=res, started=started, ended=ended, xctestrun=xctestrun)
+
+    def test_argv(self, job, classes: list[str], out: Path, coverage: bool) -> tuple[list[str] | None, IosBuild | None]:
+        """The launch-only run's (ios_launch): building first when the run's build is not current. (None, build):
+        the build failed."""
+        out = Path(out)
+        out.mkdir(parents=True, exist_ok=True)
+        packages = ios_packages_dir(job)
+        packages.mkdir(parents=True, exist_ok=True)
+        build = self._build(job, out, packages, coverage, job.timeout_sec)
+        if self.xctestrun is None:
+            return None, build
+        return ios_argv(job.cfg, self.udid, self.xctestrun, classes, self._kept(job), out, coverage), build
+
     def _execute(self, job):
         from . import proc
         out = Path(job.out)
@@ -787,17 +901,33 @@ class IosRunner(Runner):
                   file=sys.stderr)
         packages.mkdir(parents=True, exist_ok=True)
         derived = self._kept(job)
-        argv = ios_argv(job.cfg, self.udid, classes, derived, out, job.coverage, cloned_packages=packages)
         at = proc.utc_now()
         total_ms = 0
         while True:
-            res = _run_native(argv, cwd=Path(job.cfg.cwd), env=proc.child_env(), timeout_sec=job.timeout_sec,
-                              stdout_path=out / "stdout.log", stderr_path=out / "stderr.log")
-            t0 = time.monotonic()
-            rows = read_xcresult(out / "result.xcresult", out / "stdout.log", out, notes=job.notes)
-            # run.durationMs runs until every native command of the record ended: xcresulttool here, llvm-cov in
-            # read_coverage (06 §14.2)
-            total_ms += res.duration_ms + int((time.monotonic() - t0) * 1000)
+            build = self._build(job, out, packages, job.coverage, job.timeout_sec)
+            left = job.timeout_sec
+            if build is not None:
+                total_ms += build.res.duration_ms
+                left = max(1, job.timeout_sec - int(build.ended - build.started))
+            if self.xctestrun is None:
+                # the build failed: its bundle and logs are the pair's, as `xcodebuild test`'s were (06 §6.5)
+                for src, dst in ((BUILD_BUNDLE, "result.xcresult"), (BUILD_STDOUT, "stdout.log"),
+                                 (BUILD_STDERR, "stderr.log")):
+                    if (out / src).exists():
+                        os.replace(out / src, out / dst)
+                argv, res = build.argv, build.res
+                t0 = time.monotonic()
+                rows = read_xcresult(out / "result.xcresult", out / "stdout.log", out, notes=job.notes)
+                total_ms += int((time.monotonic() - t0) * 1000)
+            else:
+                argv = ios_argv(job.cfg, self.udid, self.xctestrun, classes, derived, out, job.coverage)
+                res = _run_native(argv, cwd=Path(job.cfg.cwd), env=proc.child_env(), timeout_sec=left,
+                                  stdout_path=out / "stdout.log", stderr_path=out / "stderr.log")
+                t0 = time.monotonic()
+                rows = read_xcresult(out / "result.xcresult", out / "stdout.log", out, notes=job.notes)
+                # run.durationMs runs until every native command of the record ended: xcresulttool here, llvm-cov
+                # in read_coverage (06 §14.2)
+                total_ms += res.duration_ms + int((time.monotonic() - t0) * 1000)
             if rows or self.freshened:
                 break
             # 06 §6.8 rule 2: no result — perhaps a broken intermediate; once per run, from a fresh build
@@ -806,8 +936,11 @@ class IosRunner(Runner):
                   f"fresh build", file=sys.stderr)
             self._fresh(derived)
             clear_common_outputs(out)
+        # run_timings: a pair that built has the build's end; a pair that did not, none (its buildMs is 0)
+        state = {"derivedData": derived, "built": build is not None,
+                 "buildEnd": build.ended if build is not None else None}
         return Execution(command=list(argv), exit=res.exit, at=at, duration_ms=total_ms, timed_out=res.timed_out,
-                         results=rows, unit_reasons=reasons, state={"derivedData": derived})
+                         results=rows, unit_reasons=reasons, state=state)
 
 
 #: The runner of each platform; tests replace entries.

@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import ast
 import json
-import os
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -71,11 +70,8 @@ def _local(t: float) -> str:
     return datetime.fromtimestamp(t).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
 
 
-def test_ios_from_the_log_and_the_xctestrun(tmp_path):
-    out, derived = tmp_path / "out", tmp_path / "dd"
-    out.mkdir()
-    products = derived / "Build" / "Products"
-    products.mkdir(parents=True)
+def _ios_log(out: Path) -> None:
+    out.mkdir(exist_ok=True)
     (out / "stdout.log").write_text("\n".join([
         "Test Suite 'Selected tests' started at " + _local(W0 + 9.5),
         "Test Suite 'AppTests.xctest' started at " + _local(W0 + 9.6),
@@ -83,18 +79,35 @@ def test_ios_from_the_log_and_the_xctestrun(tmp_path):
         "Test Suite 'AppTests.xctest' passed at " + _local(W0 + 10.9),
         "Test Suite 'Selected tests' failed at " + _local(W0 + 11.0),
     ]) + "\n", encoding="utf-8")
-    xr = products / "App_iphonesimulator.xctestrun"
-    xr.write_text("x", encoding="utf-8")
-    os.utime(xr, (W0 + 9.1, W0 + 9.1))
-    ex = SimpleNamespace(state={"derivedData": derived})
+
+
+def test_ios_a_pair_that_built_ends_its_build_where_build_for_testing_ended(tmp_path):
+    out = tmp_path / "out"
+    _ios_log(out)
+    ex = SimpleNamespace(state={"derivedData": tmp_path / "dd", "built": True, "buildEnd": W0 + 9.1})
     s = run_timings.split_native("ios", out, ex, None, since=W0)
     assert abs(s.test_start - (W0 + 9.5)) < 0.002 and abs(s.test_end - (W0 + 11.0)) < 0.002
-    assert abs(s.build_end - (W0 + 9.1)) < 0.002
-    # an .xctestrun from an earlier command (more than 2 s before) is not this one's
-    os.utime(xr, (W0 - 3, W0 - 3))
-    assert run_timings.split_native("ios", out, ex, None, since=W0).build_end is None
-    os.utime(xr, (W0 - 1, W0 - 1))
-    assert run_timings.split_native("ios", out, ex, None, since=W0).build_end is not None
+    assert s.build_end == W0 + 9.1
+    c = _clock(split=s)
+    p = phases(c, now=113.3)
+    assert p["buildMs"] == 9100 and 395 <= p["launchMs"] <= 405
+
+
+def test_ios_a_pair_on_the_runs_earlier_build_has_build_0_and_its_launch(tmp_path):
+    out = tmp_path / "out"
+    _ios_log(out)
+    ex = SimpleNamespace(state={"derivedData": tmp_path / "dd", "built": False, "buildEnd": None})
+    s = run_timings.split_native("ios", out, ex, None, since=W0)
+    assert s.build_end == W0
+    p = phases(_clock(split=s), now=113.3)
+    assert p["buildMs"] == 0 and 9495 <= p["launchMs"] <= 9505
+
+
+def test_ios_without_the_runners_build_state_build_and_launch_stay_together(tmp_path):
+    out = tmp_path / "out"
+    _ios_log(out)
+    s = run_timings.split_native("ios", out, SimpleNamespace(state={"derivedData": tmp_path / "dd"}), None, since=W0)
+    assert s.build_end is None
 
 
 def test_ios_without_a_suite_line_has_no_test(tmp_path):

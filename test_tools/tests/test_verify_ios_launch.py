@@ -263,9 +263,17 @@ class World:
         monkeypatch.setattr(runners, "_run_native", self.run_native)
         monkeypatch.setattr(runners, "ios_packages_dir", lambda job: tmp_path / "packages")
         monkeypatch.setattr(coverage, "read_ios", self.read_ios)
-        self.runner = SimpleNamespace(derived_data=self.derived, udid="U1", freshened=False)
+        self.build_exit = None    # an int: the run's build-for-testing failed with it
+        self.runner = SimpleNamespace(derived_data=self.derived, udid="U1", freshened=False, test_argv=self.test_argv)
         self.job = SimpleNamespace(timeout_sec=60, cfg=SimpleNamespace(
             raw={"project": "App.xcodeproj", "scheme": "App", "testTarget": "AppTests"}, cwd=str(tmp_path)))
+
+    def test_argv(self, job, classes, out, coverage):
+        """IosRunner.test_argv: the run's build is current (test_verify_ios_derived covers the build itself)."""
+        if self.build_exit is not None:
+            return None, SimpleNamespace(res=SimpleNamespace(exit=self.build_exit, timed_out=False))
+        xr = self.derived / "Build/Products/App_iphonesimulator.xctestrun"
+        return runners.ios_argv(job.cfg, "U1", xr, classes, self.derived, out, coverage), None
 
     def run_native(self, argv, *, cwd, env, timeout_sec, stdout_path, stderr_path):
         if self.cannot:
@@ -296,7 +304,8 @@ def test_the_launch_only_argv_is_the_pairs_with_its_own_bundle_coverage_and_a_te
     counts, reason = launch.get(w.runner, w.job, None)
     assert reason is None and counts == {str(Path(w.real) / "A.swift"): {(0, 3): 1}}
     argv = w.argvs[0]
-    assert argv[:2] == ["xcodebuild", "test"]
+    assert argv[:2] == ["xcodebuild", "test-without-building"]
+    assert argv[argv.index("-xctestrun") + 1] == str(w.derived / "Build/Products/App_iphonesimulator.xctestrun")
     assert argv[argv.index("-resultBundlePath") + 1] == str(tmp_path / "run" / "ios" / "_launch" / "result.xcresult")
     assert argv[argv.index("-enableCodeCoverage") + 1] == "YES"
     assert [a for a in argv if a.startswith("-only-testing:")] == ["-only-testing:AppTests/JsonUIVerifyLaunchOnly"]
@@ -368,3 +377,11 @@ def test_run_reads_the_files_of_the_classes_left_out_and_keeps_the_implementatio
     assert seen == ["ios/Logger.swift", "ios/RegisterViewModel.swift"]
     assert LAUNCH_LINE.format(n=1, m=1) in notes
     assert [b["path"] for b in branches] == ["ios/RegisterViewModel.swift"]
+
+
+def test_a_failed_build_for_testing_is_the_launch_only_runs_reason(tmp_path, monkeypatch):
+    w = World(tmp_path, monkeypatch)
+    w.build_exit = 65
+    counts, reason = ios_launch.LaunchCoverage(tmp_path / "run").get(w.runner, w.job, None)
+    assert counts is None and reason == "the launch-only run's build-for-testing failed (exit 65)"
+    assert w.argvs == []

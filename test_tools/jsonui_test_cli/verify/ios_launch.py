@@ -74,11 +74,15 @@ class LaunchCoverage:
         if self.out.exists():
             shutil.rmtree(self.out)
         self.out.mkdir(parents=True)
-        argv = runners.ios_argv(job.cfg, runner.udid, [f"{target}/{LAUNCH_ONLY}"], Path(derived), self.out, True,
-                                cloned_packages=runners.ios_packages_dir(job))
         t0 = time.monotonic()
         try:
             try:
+                # the run's build-for-testing, or a new one if it is not current (06 §6.5)
+                argv, build = runner.test_argv(job, [f"{target}/{LAUNCH_ONLY}"], self.out, True)
+                if argv is None:
+                    return None, (f"the launch-only run's build-for-testing timed out after {job.timeout_sec}s"
+                                  if build.res.timed_out else
+                                  f"the launch-only run's build-for-testing failed (exit {build.res.exit})")
                 res = runners._run_native(argv, cwd=Path(job.cfg.cwd), env=proc.child_env(),
                                           timeout_sec=job.timeout_sec, stdout_path=self.out / "stdout.log",
                                           stderr_path=self.out / "stderr.log")

@@ -93,17 +93,25 @@ from jsonui_test_cli.verify import proc, runners  # noqa: E402
 
 
 def test_the_argv():
+    """06 §6.5: one build-for-testing of the test target, then test-without-building for each pair's classes."""
     cfg = SimpleNamespace(raw={"scheme": "VerifyApp", "testTarget": "VerifyAppTests", "xcodebuildArgs": ["-quiet"]})
-    assert runners.ios_argv(cfg, "U1", ["VerifyAppTests/RegisterBranchesTest"], Path("/run/ios/DerivedData"),
+    assert runners.ios_build_argv(cfg, "U1", Path("/run/ios/DerivedData"), Path("/run/ios/register"), True) == [
+        "xcodebuild", "build-for-testing", "-scheme", "VerifyApp", "-destination", "platform=iOS Simulator,id=U1",
+        "-derivedDataPath", "/run/ios/DerivedData", "-resultBundlePath", "/run/ios/register/build.xcresult",
+        "-only-testing:VerifyAppTests", "-enableCodeCoverage", "YES", "-quiet"]
+    xr = Path("/run/ios/DerivedData/Build/Products/VerifyApp_iphonesimulator.xctestrun")
+    assert runners.ios_argv(cfg, "U1", xr, ["VerifyAppTests/RegisterBranchesTest"], Path("/run/ios/DerivedData"),
                             Path("/run/ios/register"), True) == [
-        "xcodebuild", "test", "-scheme", "VerifyApp", "-destination", "platform=iOS Simulator,id=U1",
+        "xcodebuild", "test-without-building", "-xctestrun", str(xr), "-destination", "platform=iOS Simulator,id=U1",
         "-derivedDataPath", "/run/ios/DerivedData", "-resultBundlePath", "/run/ios/register/result.xcresult",
         "-parallel-testing-enabled", "NO", "-enableCodeCoverage", "YES", "-test-timeouts-enabled", "YES",
         "-default-test-execution-time-allowance", "60", "-maximum-test-execution-time-allowance", "120",
         "-only-testing:VerifyAppTests/RegisterBranchesTest", "-quiet"]
     cfg.raw["project"] = "App.xcodeproj"
-    argv = runners.ios_argv(cfg, "U1", [], Path("/d"), Path("/o"), False)
+    argv = runners.ios_build_argv(cfg, "U1", Path("/d"), Path("/o"), False)
     assert argv[2:4] == ["-project", "App.xcodeproj"] and "-enableCodeCoverage" not in argv
+    argv = runners.ios_argv(cfg, "U1", xr, [], Path("/d"), Path("/o"), False)
+    assert "-project" not in argv and "-scheme" not in argv and "-enableCodeCoverage" not in argv
 
 
 def test_the_classes_of_a_pair():
@@ -207,10 +215,10 @@ def test_the_packages_are_kept_in_one_place(tmp_path, monkeypatch):
     """06 §6.5 after the P1 trial: -clonedSourcePackagesDirPath right after -derivedDataPath; the folder is the
     setting's (from cwd), else <base>/<store key>/_ios-packages."""
     cfg = SimpleNamespace(raw={"scheme": "S", "testTarget": "T"}, cwd=tmp_path / "ios")
-    argv = runners.ios_argv(cfg, "U1", [], Path("/d"), Path("/o"), False, cloned_packages=Path("/p"))
+    argv = runners.ios_build_argv(cfg, "U1", Path("/d"), Path("/o"), False, cloned_packages=Path("/p"))
     i = argv.index("-derivedDataPath")
     assert argv[i:i + 4] == ["-derivedDataPath", "/d", "-clonedSourcePackagesDirPath", "/p"]
-    assert "-clonedSourcePackagesDirPath" not in runners.ios_argv(cfg, "U1", [], Path("/d"), Path("/o"), False)
+    assert "-clonedSourcePackagesDirPath" not in runners.ios_build_argv(cfg, "U1", Path("/d"), Path("/o"), False)
     cfg.raw["clonedPackagesDir"] = "~/Library/Caches/pkgs"
     assert runners.ios_packages_dir(SimpleNamespace(cfg=cfg, app_dir=tmp_path)) == Path.home() / "Library/Caches/pkgs"
     cfg.raw["clonedPackagesDir"] = str(tmp_path / "abs")

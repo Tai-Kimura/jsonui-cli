@@ -1,9 +1,9 @@
 """verify run: where a pair's time went (06 §6.9, the record's run.phases, --json's screens[].phases and
 platforms[].sharedMs).
 
-The run side only: run.py takes the clock around its own steps, and the native command's one span is split
-afterwards from what that command left behind (its log, its result files, their times); the runners are not
-changed, so mutate's verdict modules do not reach this file (07 §12.2).
+The run side only: run.py takes the clock around its own steps, and the native commands' span is split afterwards
+from what they left behind (their logs and result files) and, on iOS, the build's end the runner hands back in
+Execution.state; mutate's verdict modules do not reach this file (07 §12.2).
 """
 from __future__ import annotations
 
@@ -24,8 +24,6 @@ SHARED_KEYS = ("launchOnlyMs", "coverageReportMs")
 #: XCTest's suite lines in the xcodebuild log: the time with ms, in this machine's time zone
 _SUITE_STARTED = re.compile(r"^Test Suite '[^']+' started at (\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3})")
 _SUITE_ENDED = re.compile(r"^Test Suite '[^']+' (?:passed|failed) at (\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3})")
-#: §6.9: an .xctestrun written up to 2 s before the command started is still that command's
-XCTESTRUN_SLACK = 2.0
 
 
 @dataclass
@@ -95,7 +93,7 @@ def split_native(platform: str, out_dir, execution, job, since: float) -> Native
     """since: the wall time the native command started. A timing that cannot be read never changes the run."""
     try:
         if platform == "ios":
-            return _split_ios(Path(out_dir), (execution.state or {}).get("derivedData"), since)
+            return _split_ios(Path(out_dir), execution.state or {}, since)
         if platform == "android":
             return _split_android(job, since)
         if platform == "web":
@@ -109,7 +107,11 @@ def _local(stamp: str) -> float:
     return datetime.strptime(stamp, "%Y-%m-%d %H:%M:%S.%f").timestamp()
 
 
-def _split_ios(out: Path, derived, since: float) -> NativeSplit:
+def _split_ios(out: Path, state: dict, since: float) -> NativeSplit:
+    """The suite lines of the test command's stdout.log, and the build's end from the runner (06 §6.5): a pair that
+    ran build-for-testing has its end (state buildEnd); a pair on the run's earlier build ran none, so its build
+    ends where the native command started (buildMs 0, and launchMs is test-without-building's start up to the
+    first suite)."""
     started = ended = None
     try:
         text = (out / "stdout.log").read_text(encoding="utf-8", errors="replace")
@@ -125,11 +127,10 @@ def _split_ios(out: Path, derived, since: float) -> NativeSplit:
         if m:
             ended = _local(m.group(1))
     build_end = None
-    if derived:
-        times = [Path(p).stat().st_mtime for p in glob.glob(str(Path(derived) / "Build" / "Products" / "*.xctestrun"))]
-        times = [t for t in times if t > since - XCTESTRUN_SLACK]
-        if times:
-            build_end = max(times)
+    if isinstance(state.get("buildEnd"), (int, float)):
+        build_end = float(state["buildEnd"])
+    elif state.get("built") is False:
+        build_end = since
     return NativeSplit(build_end=build_end, test_start=started, test_end=ended)
 
 
