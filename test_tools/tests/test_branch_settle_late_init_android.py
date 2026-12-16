@@ -12,6 +12,11 @@ with the pinned jars and run with JUnitCore — the real BranchDeliveries, the r
 process. The only change to the generated file is the Robolectric runner line (the runtime uses no Android class).
 The controls take the class memory out of the runtime, and the request out of the act, and must turn their cases.
 
+Per row the run also reads (a) the quiet the wait before the act ended with (`BranchDeliveries.lastBeforeActQuietMs`,
+read by a JUnit listener when the row ends) and (b) how many `loadFeed` calls the row's window counted
+(`rec.countFor`, read right after the wait after the act by one line added to the compiled copy): a called row must
+count exactly the act's one call, since a start-up request inside the window would leave its `> 0` green.
+
 The fixture's folder is shared with iOS (13 §4.4): spec, API, mocks at the top, `android/` here, `ios/` beside it.
 """
 from __future__ import annotations
@@ -52,6 +57,34 @@ NO_REQUEST = ("        if (data.loading) return\n        Thread { load() }.apply
               "        if (data.loading) return\n")
 
 
+#: JUnitCore's own text output, and per row "ROW <method> <quiet before the act> <window count>".
+_MAIN = """package com.example.branchtests
+
+import org.junit.runner.Description
+import org.junit.runner.JUnitCore
+import org.junit.internal.TextListener
+import org.junit.runner.notification.RunListener
+
+object FixtureProbe { @Volatile var count: Int? = null }
+
+fun main() {
+  val core = JUnitCore()
+  core.addListener(TextListener(System.out))
+  core.addListener(object : RunListener() {
+    override fun testStarted(d: Description) { FixtureProbe.count = null; BranchDeliveries.lastBeforeActQuietMs = null }
+    override fun testFinished(d: Description) {
+      println("ROW " + d.methodName.replace(' ', '_') + " " + BranchDeliveries.lastBeforeActQuietMs + " " + FixtureProbe.count)
+    }
+  })
+  core.run(FeedBranchesTest::class.java)
+  System.exit(0)
+}
+"""
+#: after the wait that follows the act: the window's count, before any assert can end the row
+_AFTER_ACT = re.compile(r'(      h\.invoke\("onRefresh"\)\n[^\n]*\n)')
+_WINDOW = '      FixtureProbe.count = rec.countFor("loadFeed")\n'
+
+
 def _cli(cwd: Path, *args: str) -> subprocess.CompletedProcess:
     env = dict(os.environ, PYTHONPATH=str(ROOT))
     return subprocess.run([sys.executable, "-m", "jsonui_test_cli.cli", *args], cwd=cwd, env=env,
@@ -70,12 +103,15 @@ def _build(work: Path, *, runtime: tuple[str, str] | None = None, vm: tuple[str,
     src.mkdir(parents=True)
     test = (FIXTURE / TESTS / "FeedBranchesTest.kt").read_text(encoding="utf-8")
     test = _replaced(_replaced(test, (RUNNER[0], "")), (RUNNER[1], ""))
+    test, n = _AFTER_ACT.subn(lambda m: m.group(1) + _WINDOW, test)
+    assert n == 4, test
     rt = (FIXTURE / TESTS / "JsonuiBranchRuntime.kt").read_text(encoding="utf-8")
     model = (FIXTURE / VM).read_text(encoding="utf-8")
     files = {"FeedBranchesTest.kt": test,
              "JsonuiBranchRuntime.kt": _replaced(rt, runtime) if runtime else rt,
              "FeedBranchHarness.kt": (FIXTURE / TESTS / "FeedBranchHarness.kt").read_text(encoding="utf-8"),
-             "FeedViewModel.kt": _replaced(model, vm) if vm else model}
+             "FeedViewModel.kt": _replaced(model, vm) if vm else model,
+             "Main.kt": _MAIN}
     for name, text in files.items():
         (src / name).write_text(text, encoding="utf-8")
     out = work / "out"
@@ -87,20 +123,23 @@ def _build(work: Path, *, runtime: tuple[str, str] | None = None, vm: tuple[str,
     return target_cp, out
 
 
-def _junit(built) -> tuple[int, set[str], str]:
-    """(tests run, the rows that failed, JUnit's output) for the class, in one JVM."""
+def _junit(built) -> tuple[int, set[str], dict[str, tuple[str, str]], str]:
+    """(tests run, the rows that failed, {row: (quiet before the act, window count)}, the output) for the class,
+    in one JVM."""
     target_cp, out = built
-    done = subprocess.run([str(tc.JAVA), "-cp", f"{out}:{target_cp}", "org.junit.runner.JUnitCore",
-                           "com.example.branchtests.FeedBranchesTest"], capture_output=True, text=True, timeout=600)
+    done = subprocess.run([str(tc.JAVA), "-cp", f"{out}:{target_cp}", "com.example.branchtests.MainKt"],
+                          capture_output=True, text=True, timeout=600)
     text = done.stdout + done.stderr
+    assert done.returncode == 0, text[-3000:]
+    rows = {m[0].replace("_", " "): (m[1], m[2]) for m in re.findall(r"ROW (\S+) (\S+) (\S+)$", text, re.M)}
     ok = re.search(r"^OK \((\d+) tests?\)", text, re.M)
     if ok:
-        return int(ok.group(1)), set(), text
+        return int(ok.group(1)), set(), rows, text
     run = re.search(r"^Tests run: (\d+),\s+Failures: (\d+)", text, re.M)
     assert run, text[-3000:]
     failed = set(re.findall(r"^\d+\) (onRefresh branch \d+)\(com\.example\.branchtests\.FeedBranchesTest\)", text, re.M))
     assert len(failed) == int(run.group(2)), text[-3000:]
-    return int(run.group(1)), failed, text
+    return int(run.group(1)), failed, rows, text
 
 
 @pytest.fixture(scope="module")
@@ -127,22 +166,43 @@ def test_the_start_up_request_falls_between_the_two_quiets():
 
 
 def test_with_the_class_guard_every_row_is_green(guarded):
-    run, failed, text = _junit(guarded)
+    run, failed, rows, text = _junit(guarded)
     assert (run, failed) == (4, set()), text[-3000:]
 
 
+def test_with_the_class_guard_every_row_waited_the_full_quiet_before_its_act(guarded):
+    """(a) The class's first row saw the start-up request begin, so no row of it took SETUP_QUIET_MS."""
+    _, _, rows, text = _junit(guarded)
+    assert {r: q for r, (q, _) in rows.items()} == {r: "400" for r in CALLED | NOT_CALLED}, text[-3000:]
+
+
+def test_with_the_class_guard_each_window_counts_only_the_acts_own_calls(guarded):
+    """(b) A called row counts its act's one call, a not-called row none: the start-up request is outside."""
+    _, _, rows, text = _junit(guarded)
+    assert {r: n for r, (_, n) in rows.items()} == {**{r: "1" for r in CALLED}, **{r: "0" for r in NOT_CALLED}}, \
+        text[-3000:]
+
+
 def test_with_the_class_guard_an_act_that_sends_nothing_is_red_in_every_called_row(tmp_path):
-    run, failed, text = _junit(_build(tmp_path / "w", vm=NO_REQUEST))
+    run, failed, rows, text = _junit(_build(tmp_path / "w", vm=NO_REQUEST))
     assert (run, failed) == (4, CALLED), text[-3000:]
 
 
-def test_control_without_the_class_memory_the_start_up_request_reddens_a_not_called_row(tmp_path):
-    run, failed, text = _junit(_build(tmp_path / "w", runtime=NO_MEMORY))
-    assert run == 4 and failed and failed <= NOT_CALLED, text[-3000:]
+def test_control_without_the_class_memory_a_and_b_turn_and_a_not_called_row_goes_red(tmp_path):
+    run, failed, rows, text = _junit(_build(tmp_path / "w", runtime=NO_MEMORY))
+    assert run == 4 and len(rows) == 4, text[-3000:]
+    quiets = [q for q, _ in rows.values()]
+    # (a) every row after the class's first took the short wait
+    assert quiets.count("400") == 1 and quiets.count("100") == 3, rows
+    # (b) the start-up request landed in a later row's window: a called row counted 2, its green kept
+    later = {r for r, (q, _) in rows.items() if q == "100"}
+    assert any(rows[r][1] == "2" for r in later & CALLED) and not (failed & CALLED), (rows, failed)
+    assert failed and failed <= NOT_CALLED and all(rows[r][1] == "1" for r in later & NOT_CALLED), (rows, failed)
     assert "api.loadFeed: this row says not-called" in text or "offline" in text, text[-3000:]
 
 
 def test_control_without_the_class_memory_an_act_that_sends_nothing_passes_a_called_row(tmp_path):
     """The false green itself: the start-up request is counted as the act's."""
-    run, failed, text = _junit(_build(tmp_path / "w", runtime=NO_MEMORY, vm=NO_REQUEST))
+    run, failed, rows, text = _junit(_build(tmp_path / "w", runtime=NO_MEMORY, vm=NO_REQUEST))
     assert run == 4 and CALLED - failed, text[-3000:]
+    assert all(rows[r][1] == "1" for r in CALLED - failed), rows
