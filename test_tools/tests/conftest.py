@@ -98,6 +98,16 @@ def _fresh_mock_source():
     _paths_mod.set_path_roots(None)
 
 
+@pytest.fixture(autouse=True)
+def _no_real_caffeinate(monkeypatch):
+    """06 §16.4: verify run and verify mutate start caffeinate on macOS. No test starts a real one — only
+    test_verify_caffeinate.py turns it back on, with Popen replaced."""
+    from jsonui_test_cli.verify import proc as _proc
+    monkeypatch.setattr(_proc, "KEEP_AWAKE", False)
+    monkeypatch.setattr(_proc, "_AWAKE", None)
+    yield
+
+
 # --- 07 §15.4: no test of verify / mutate / the CLI reaches a real kill or simctl delete ---
 
 _NET_WORDS = ("verify", "mutate", "cli")

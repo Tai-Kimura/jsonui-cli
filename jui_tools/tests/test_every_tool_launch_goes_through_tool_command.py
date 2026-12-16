@@ -55,6 +55,8 @@ NOT_A_TOOL = {
     ("test_tools/jsonui_test_cli/verify/proc.py", "run_native", "argv"):
         "verify's one process seam: node <vitest entry>, ./gradlew, xcodebuild, xcrun and git argv built in "
         "verify/runners.py, verify/coverage.py, verify/proc.py and verify/record.py — never bin/<tool>",
+    ("test_tools/jsonui_test_cli/verify/proc.py", "keep_awake", "caffeinate_argv()"):
+        "macOS caffeinate -i -s -w <this pid> while verify run / mutate go (06 section 16.4), stopped by its PID",
     ("test_tools/jsonui_test_cli/mock/server.py", "_run", "command"):
         "the mock server's run target: a shell command the project wrote in its mock config",
     ("document_tools/jsonui_doc_cli/check/runner.py", "run_subprocess", "argv"):

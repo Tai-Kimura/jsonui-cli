@@ -390,6 +390,57 @@ def kill_live() -> None:
         _LIVE.discard(proc)
 
 
+# --- keeping the machine awake while a run goes (06 §16.4) ---
+
+#: False only in this package's tests (tests/conftest.py), so a test of verify run / mutate starts no caffeinate;
+#: test_verify_caffeinate.py turns it back on with Popen replaced.
+KEEP_AWAKE = True
+#: The caffeinate this process started, or None. Held apart from _LIVE: it is not in its own session (kill_live
+#: signals groups), and it is never recorded for the sweep of a stale run (its -w ends it with this process).
+_AWAKE: subprocess.Popen | None = None
+
+
+def caffeinate_argv() -> list[str]:
+    """Exactly this (06 §16.4): -i idle sleep, -s system sleep (on power), -w this process. No -d, no -u."""
+    return ["caffeinate", "-i", "-s", "-w", str(os.getpid())]
+
+
+def keep_awake(command: str) -> None:
+    """Start caffeinate as a child, once, on macOS when it is on PATH. One stderr line and go on when it cannot
+    start; off macOS nothing at all. Nothing of it goes into a record or --json."""
+    global _AWAKE
+    if not KEEP_AWAKE or sys.platform != "darwin" or _AWAKE is not None:
+        return
+    if shutil.which("caffeinate") is None:
+        print(f"{command}: could not keep the machine awake (caffeinate is not on PATH) — going on", file=sys.stderr)
+        return
+    held = hold_interrupts()   # no signal between the start and holding it in _AWAKE (06 §16.1)
+    try:
+        try:
+            _AWAKE = subprocess.Popen(caffeinate_argv(), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                      stderr=subprocess.DEVNULL,
+                                      preexec_fn=_unblock_in_child if held is not None else None)
+        except (OSError, ValueError, subprocess.SubprocessError) as e:
+            print(f"{command}: could not keep the machine awake ({e}) — going on", file=sys.stderr)
+    finally:
+        release_interrupts(held)
+
+
+def stop_awake() -> None:
+    """SIGTERM to that one PID (never a name or a group), and wait; SIGKILL to it after 5 s."""
+    global _AWAKE
+    p, _AWAKE = _AWAKE, None
+    if p is None:
+        return
+    if p.poll() is None:
+        p.send_signal(signal.SIGTERM)
+        try:
+            p.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            p.wait()
+
+
 _HELD = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 
 

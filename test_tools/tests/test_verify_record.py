@@ -343,8 +343,9 @@ def test_unpaired_surrogate_in_a_built_record_is_refused(tmp_path):
 
 
 def test_verify_starts_processes_only_in_proc():
-    """Every verify/*.py through the launch census's own scan: the one start is run_native's
-    Popen in proc.py. Literal-argv starts (subprocess.run(["git", ...])) count too here."""
+    """Every verify/*.py through the launch census's own scan: the starts are run_native's Popen in
+    proc.py and, beside it, keep_awake's caffeinate (06 §16.4). Literal-argv starts
+    (subprocess.run(["git", ...])) count too here."""
     import importlib.util
 
     repo = Path(__file__).resolve().parents[2]
@@ -360,7 +361,9 @@ def test_verify_starts_processes_only_in_proc():
     for path in files:
         sites += census._launch_sites(path, path.read_text("utf-8"))
     found = [(s["file"], s["function"], s["launch"], s["argv"]) for s in sites]
-    assert found == [("test_tools/jsonui_test_cli/verify/proc.py", "run_native", "subprocess.Popen", "argv")]
+    assert sorted(found) == [
+        ("test_tools/jsonui_test_cli/verify/proc.py", "keep_awake", "subprocess.Popen", "caffeinate_argv()"),
+        ("test_tools/jsonui_test_cli/verify/proc.py", "run_native", "subprocess.Popen", "argv")]
 
     # The scan itself sees a literal-argv start, so a stray one could not hide.
     probe = folder / "record.py"

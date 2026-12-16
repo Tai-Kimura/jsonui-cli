@@ -1920,6 +1920,7 @@ def run_mutate(app_dir: Path, options: MutateOptions, progress=None) -> MutateRe
     saved = proc.trap_interrupts()
     try:
         proc.release_interrupts(held)
+        proc.keep_awake("verify mutate")   # 06 §16.4: after the handlers (2.4), before the first pair
         try:
             return runner.main()
         except _CannotStart as e:
@@ -1949,4 +1950,5 @@ def run_mutate(app_dir: Path, options: MutateOptions, progress=None) -> MutateRe
     finally:
         proc.ignore_interrupts(saved)
         proc.kill_live()
+        proc.stop_awake()
         proc.restore_interrupts(saved)

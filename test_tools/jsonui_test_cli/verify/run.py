@@ -192,6 +192,7 @@ def run_verify(app_dir: Path, *, screens, platforms, coverage, timeout, lock_wai
     run_dir: Path | None = None
     try:
         proc.release_interrupts(held)
+        proc.keep_awake(command)   # 06 §16.4: after the handlers, before the first platform
         try:
             proc.sweep_stale(base, command)
             held = proc.hold_interrupts()   # the folder is made and known before a signal lands
@@ -240,6 +241,7 @@ def run_verify(app_dir: Path, *, screens, platforms, coverage, timeout, lock_wai
     finally:
         proc.ignore_interrupts(saved)
         proc.kill_live()
+        proc.stop_awake()
         if run_dir is not None:
             if keep_temp:
                 _err(f"{command}: kept {run_dir}")
