@@ -66,8 +66,8 @@ def _is_generated(path: Path) -> bool:
 
 
 def _spec_files(ctx: InputContext) -> list[Path]:
-    from ..branch_tests import APP_CONTRACTS_SPEC_TYPE, PARENT_SPEC_TYPE
-    from ..branch_tests import _spec_files as all_specs
+    from ..branch_spec import APP_CONTRACTS_SPEC_TYPE, PARENT_SPEC_TYPE
+    from ..branch_spec import _spec_files as all_specs
     if ctx.screen == "_app":
         out = []
         for p in all_specs(ctx.spec_directory):
@@ -106,7 +106,7 @@ def _spec_files(ctx: InputContext) -> list[Path]:
 
 
 def _harness_aux(ctx: InputContext) -> list[Path]:
-    from ..branch_tests import _pascal, _relative_kotlin_paths
+    from ..branch_spec import _pascal, _relative_kotlin_paths
     base = ctx.app_dir / ctx.harness_dir
     if ctx.platform == "android":
         base = base / _relative_kotlin_paths(ctx.package or "")
@@ -133,7 +133,7 @@ def _harness_aux(ctx: InputContext) -> list[Path]:
 
 def known_inputs(ctx: InputContext) -> list[tuple[Path, str]]:
     """The inputs known before the run, as (absolute path, role) (06 §9.1)."""
-    from ..branch_tests import find_mock
+    from ..branch_spec import find_mock
     from ..mock.body_file import body_file_path
     out: list[tuple[Path, str]] = []
     out += [(p, "spec") for p in _spec_files(ctx)]

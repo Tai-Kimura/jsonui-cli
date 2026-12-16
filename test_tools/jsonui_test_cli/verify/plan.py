@@ -41,7 +41,7 @@ class _Plan:
 
 
 def _plan(app_dir: Path, screens, platforms, command: str) -> _Plan:
-    from ..branch_tests import (
+    from ..branch_spec import (
         BranchTestGenerationError,
         _load_spec,
         _parent_of_sub_spec,
@@ -146,7 +146,7 @@ def _plan(app_dir: Path, screens, platforms, command: str) -> _Plan:
 
 
 def _app_rules(app_dir: Path, plan: _Plan):
-    from ..branch_tests import BranchTestGenerationError, _app_rules_for_generation
+    from ..branch_spec import BranchTestGenerationError, _app_rules_for_generation
     if not plan.declaring:
         return None
     try:

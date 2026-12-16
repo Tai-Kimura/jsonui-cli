@@ -43,7 +43,7 @@ import re
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from .branch_tests import (
+from .branch_spec import (
     ALL_PLATFORMS,
     PARENT_SPEC_TYPE,
     Bindings,
@@ -214,7 +214,7 @@ class Project:
 
 def _screen_classifier():
     """`shared/core/spec_types.describes_a_screen`, through jui_cli's loader."""
-    from .branch_tests import _prefer_sibling_jui_cli
+    from .branch_spec import _prefer_sibling_jui_cli
 
     _prefer_sibling_jui_cli()
     try:
@@ -1474,7 +1474,7 @@ def coverage_applicable(root: Path) -> tuple[bool, str]:
     `mock.swagger` AND no spec carries `branchContracts` (design §6.1): with
     either one present, coverage that cannot start is a configuration error,
     not a project without contracts."""
-    from .branch_tests import _spec_files, load_project_config
+    from .branch_spec import _spec_files, load_project_config
 
     config = load_project_config(root)
     if not config:
@@ -1629,7 +1629,7 @@ def _screen_data(spec: dict, platform: str, methods: dict, project: "Project"):
     directory to read (nothing is guessed)."""
     if project.layouts_dir is None:
         return None
-    from .branch_tests import _prefer_sibling_jui_cli
+    from .branch_spec import _prefer_sibling_jui_cli
 
     _prefer_sibling_jui_cli()
     from jui_cli.core.layout_facts import cell_ids_for, include_id_prefix_state, layout_facts

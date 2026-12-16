@@ -297,7 +297,7 @@ class _Session:
     @property
     def mocks(self):
         if self._mocks is None:
-            from ..branch_tests import BranchTestGenerationError, index_mock_files
+            from ..branch_spec import BranchTestGenerationError, index_mock_files
             try:
                 self._mocks = index_mock_files((self.app_dir / self.mocks_dir).resolve())
             except BranchTestGenerationError:
@@ -497,11 +497,11 @@ class _Session:
             settle(self._resume(platform, w), at + i)
 
     def _run_pair(self, platform: str, screen: str, cfg, runner) -> PairSummary:
-        from ..branch_tests import (
+        from ..branch_tests import generate_branch_tests
+        from ..branch_spec import (
             BranchTestGenerationError,
             SpecTextsError,
             _load_spec,
-            generate_branch_tests,
             resolve_spec_path,
         )
         plan = self.plan

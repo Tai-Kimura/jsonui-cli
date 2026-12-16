@@ -91,7 +91,7 @@ def mask(source: str, language: str, *, tsx: bool = False) -> str:
         return _mask_ts(source, tsx)
     if language not in ("kotlin", "swift"):
         raise ValueError(f"not a language: {language!r}")
-    from ..branch_tests import _prefer_sibling_jui_cli
+    from ..branch_spec import _prefer_sibling_jui_cli
     _prefer_sibling_jui_cli()
     from jui_cli.core import class_scope
     flags = class_scope._mask(source, language)
@@ -440,7 +440,7 @@ _KOTLIN_DECL = re.compile(
 
 
 def _kotlin_expression_bodies(source: str, code: str, bodies: list[Block], class_name: str) -> list[Extent]:
-    from ..branch_tests import _prefer_sibling_jui_cli
+    from ..branch_spec import _prefer_sibling_jui_cli
     _prefer_sibling_jui_cli()
     from jui_cli.core import class_scope
     lines = class_scope.member_lines(source, class_name, "kotlin")
@@ -613,7 +613,7 @@ def masked_flags(source: str, language: str) -> list[bool]:
         return _mask_ts_flags(source)
     if language not in ("kotlin", "swift"):
         raise ValueError(f"not a language: {language!r}")
-    from ..branch_tests import _prefer_sibling_jui_cli
+    from ..branch_spec import _prefer_sibling_jui_cli
     _prefer_sibling_jui_cli()
     from jui_cli.core import class_scope
     return list(class_scope._mask(source, language))

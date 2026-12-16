@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from ..branch_tests import (  # noqa: F401  (bind_screen / BoundScreen are re-exported)
+from ..branch_spec import (  # noqa: F401  (bind_screen / BoundScreen are re-exported)
     BoundScreen,
     GenerationReport,
     _pascal,

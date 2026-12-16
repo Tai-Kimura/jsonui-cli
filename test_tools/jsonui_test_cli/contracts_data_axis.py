@@ -30,7 +30,7 @@ BOOL_TYPES = {"bool", "boolean"}
 def layout_dirs(root: Path, config: dict) -> tuple:
     """(layouts, styles) directories the project's config names — the same
     defaults `jui` applies (config_manager.DEFAULT_CONFIG)."""
-    from .branch_tests import _prefer_sibling_jui_cli
+    from .branch_spec import _prefer_sibling_jui_cli
 
     _prefer_sibling_jui_cli()
     from jui_cli.core.config_manager import DEFAULT_CONFIG

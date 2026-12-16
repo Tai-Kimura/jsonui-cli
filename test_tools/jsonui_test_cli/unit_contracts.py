@@ -42,7 +42,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .swift_isolation import TEST_METHOD_ISOLATION, xctest_class_header
-from .branch_tests import (
+from .branch_spec import (
     BranchTestGenerationError,
     _is_sub_spec_of_a_parent,
     _load_spec,

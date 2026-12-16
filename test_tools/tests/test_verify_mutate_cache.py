@@ -132,9 +132,13 @@ def test_an_import_inside_a_function_is_followed(tmp_path, monkeypatch):
 #: 07 §12.2: the verdict modules, each with why it is one. The list is fixed: a module the import walk adds or loses
 #: fails this test until a line with its reason is added here (or removed), or it goes to mutate.VERDICT_EXCLUDED with
 #: one. When unsure, a module stays in (a needless re-run is cheap; a missed one carries an old verdict).
+#: 2.6.20: branch_tests.py left (its spec and mock reading moved to branch_spec.py), and with it the two modules only
+#: it reached — branch_runtime_prose.py (the runtime's text) and mock/headers.py (the headers the generator writes
+#: into the generated tests). Both are the generation's second half: mutate runs the generated files in the app,
+#: whose bytes are in the unit hashes, so a change there re-runs a pair only once the app regenerates.
 VERDICT_MODULES = {
-    "branch_runtime_prose.py": "the branch tests' runtime text the generated tests run on",
-    "branch_tests.py": "generates the branch tests the engines run (imported by plan, expected and mutate)",
+    "branch_spec.py": "reading the specs and mocks, binding a screen's contracts, the rows' order and the "
+                       "tests' names (imported by plan, expected, mutate, unit_contracts and contracts_coverage)",
     "contract_declarations.py": "read by the test generation the engines run",
     "contracts_baseline.py": "imported by contracts_coverage.py, whose exit codes the conclusions use",
     "contracts_coverage.py": "exit codes and coverage composition mutate's conclusions use",
@@ -142,7 +146,6 @@ VERDICT_MODULES = {
     "mock/body_file.py": "the mock server the tests run against",
     "mock/contract.py": "the mock server the tests run against",
     "mock/generate.py": "the mock server the tests run against",
-    "mock/headers.py": "the mock server the tests run against",
     "mock/openapi.py": "the mock server the tests run against",
     "mock/scope.py": "the mock server the tests run against",
     "shared_core.py": "shared helpers of the generation the engines run",
@@ -195,6 +198,34 @@ def test_verify_runs_own_code_is_not_reached():
     assert not NOT_REACHED & set(mt.VERDICT_EXCLUDED)
     root = mt._package_root()
     assert all((root / m).is_file() for m in NOT_REACHED)   # no stale name hiding a rename
+
+
+#: 2.6.20: the generated runtime's text is not a verdict module. What verify needs from the branch-test generation
+#: (reading the specs and mocks, binding, the rows' order and the tests' names) is in branch_spec.py, and
+#: branch_tests.py imports it back; a verdict module that imports branch_tests.py again brings the runtime text
+#: (branch_runtime_prose.py) into verdict_version(), so a change to the runtime would re-run every mutate.
+GENERATION_ONLY = {"branch_tests.py", "branch_runtime_prose.py"}
+
+
+def test_the_runtime_text_is_not_a_verdict_module():
+    got = set(mt.verdict_modules())
+    assert not GENERATION_ONLY & got, (
+        f"a verdict module imports the branch-test generation again: {sorted(GENERATION_ONLY & got)}. Import what "
+        "it needs from branch_spec.py")
+    assert not GENERATION_ONLY & set(mt.VERDICT_EXCLUDED)
+    root = mt._package_root()
+    assert all((root / m).is_file() for m in GENERATION_ONLY)
+    assert "branch_spec.py" in got
+
+
+def test_no_verdict_module_imports_branch_tests():
+    """07 §12.2 (2.6.20): the verdict modules, branch_spec.py and verify/source_scan.py (excluded, but walked through)
+    import what they need from branch_spec.py, never branch_tests.py — inside a function too."""
+    root = mt._package_root()
+    for rel in sorted(set(mt.verdict_modules()) | {"branch_spec.py", "verify/source_scan.py"}):
+        imported = mt._imports_of(root / rel, root)
+        assert "branch_tests.py" not in imported, f"{rel} imports branch_tests; import from branch_spec instead"
+        assert "branch_runtime_prose.py" not in imported, f"{rel} imports branch_runtime_prose"
 
 
 def test_no_verdict_module_imports_runners():

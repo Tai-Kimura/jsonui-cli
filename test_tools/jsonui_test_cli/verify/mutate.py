@@ -981,7 +981,7 @@ class _Run:
         return plan
 
     def _spec(self, screen: str) -> dict:
-        from ..branch_tests import _load_spec, resolve_spec_path
+        from ..branch_spec import _load_spec, resolve_spec_path
         from . import plan as vplan
         if screen == "_app":
             return {"unitContracts": [{"target": t} for t in vplan._app_targets(self.plan)]}
@@ -1116,7 +1116,7 @@ class _Run:
 
     # -- jobs --
     def _job(self, pair: Pair) -> Job:
-        from ..branch_tests import _load_spec, resolve_spec_path
+        from ..branch_spec import _load_spec, resolve_spec_path
         from .expected import bind_screen, expected_tests, expected_units
         from . import plan as vplan
         cfg, screen, platform = pair.cfg, pair.screen, pair.platform
