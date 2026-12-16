@@ -437,20 +437,20 @@ module SjuiTools
             if padding.is_a?(Array)
               case padding.length
               when 1
-                add_modifier_line ".padding(#{padding[0].to_i})"
+                add_modifier_line ".padding(#{padding_value(padding[0])})"
               when 2
                 # Vertical, Horizontal padding
-                add_modifier_line ".padding(.horizontal, #{padding[1].to_i})"
-                add_modifier_line ".padding(.vertical, #{padding[0].to_i})"
+                add_modifier_line ".padding(.horizontal, #{padding_value(padding[1])})"
+                add_modifier_line ".padding(.vertical, #{padding_value(padding[0])})"
               when 4
                 # Top, Right, Bottom, Left
-                add_modifier_line ".padding(.top, #{padding[0].to_i})"
-                add_modifier_line ".padding(.trailing, #{padding[1].to_i})"
-                add_modifier_line ".padding(.bottom, #{padding[2].to_i})"
-                add_modifier_line ".padding(.leading, #{padding[3].to_i})"
+                add_modifier_line ".padding(.top, #{padding_value(padding[0])})"
+                add_modifier_line ".padding(.trailing, #{padding_value(padding[1])})"
+                add_modifier_line ".padding(.bottom, #{padding_value(padding[2])})"
+                add_modifier_line ".padding(.leading, #{padding_value(padding[3])})"
               end
             else
-              add_modifier_line ".padding(#{padding.to_i})"
+              add_modifier_line ".padding(#{padding_value(padding)})"
             end
           elsif @component['paddingTop'] || @component['paddingBottom'] ||
                 @component['paddingLeft'] || @component['paddingRight']

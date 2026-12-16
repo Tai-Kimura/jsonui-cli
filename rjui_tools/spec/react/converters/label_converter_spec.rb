@@ -488,6 +488,16 @@ RSpec.describe RjuiTools::React::Converters::LabelConverter do
         result = converter.send(:build_style_attr)
         expect(result).to include("padding: '0.625rem 1.25rem 1.875rem 2.5rem'")
       end
+
+      # A fraction keeps it: it was `.to_i` (ticket sjui-padding-value-truncates-fractions).
+      it 'keeps a fraction, a single value and a pipe-separated one' do
+        converter = create_converter({ 'type' => 'Label', 'text' => 'Test', 'edgeInset' => 1.5 })
+        converter.send(:build_class_name)
+        expect(converter.send(:build_style_attr)).to include("padding: '0.09375rem'")
+        converter = create_converter({ 'type' => 'Label', 'text' => 'Test', 'edgeInset' => '1.5|2' })
+        converter.send(:build_class_name)
+        expect(converter.send(:build_style_attr)).to include("padding: '0.09375rem 0.125rem'")
+      end
     end
 
     context 'with disabled state' do

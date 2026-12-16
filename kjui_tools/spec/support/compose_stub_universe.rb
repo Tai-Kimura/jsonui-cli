@@ -308,10 +308,10 @@ module ComposeStubUniverse
       fun JsonUIDivider(modifier: Modifier = Modifier, thickness: Dp = 1.dp, color: Color = Color()) {}
       fun SelectBox(value: String, onValueChange: (String) -> Unit, resolvedFont: Any? = null, options: List<String>, modifier: Modifier = Modifier,
                     enabled: Boolean = true, backgroundColor: Color? = null, borderColor: Color? = null,
-                    cornerRadius: Int? = null, contentPadding: PaddingValues? = null, fontSize: Int = 16) {}
+                    cornerRadius: Number? = null, contentPadding: PaddingValues? = null, fontSize: Number = 16) {}
       fun DateSelectBox(value: String, onValueChange: (String) -> Unit, resolvedFont: Any? = null, modifier: Modifier = Modifier,
                         datePickerMode: String = "date", minuteInterval: Int = 1, enabled: Boolean = true,
-                        cornerRadius: Int? = null, fontSize: Int = 16) {}
+                        cornerRadius: Number? = null, fontSize: Number = 16) {}
       fun Segment(selectedTabIndex: Int, modifier: Modifier = Modifier, enabled: Boolean = true,
                   containerColor: Color? = null, contentColor: Color? = null, selectedContentColor: Color? = null,
                   indicatorColor: Color? = null, cornerRadius: Dp? = null, content: () -> Unit) {}

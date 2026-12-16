@@ -163,27 +163,27 @@ module SjuiTools
             if padding.is_a?(Array)
               case padding.length
               when 1
-                parent_padding_top = parent_padding_right = parent_padding_bottom = parent_padding_left = padding[0].to_i
+                parent_padding_top = parent_padding_right = parent_padding_bottom = parent_padding_left = literal_number(padding[0])
               when 2
                 # 縦横のパディング
-                parent_padding_top = parent_padding_bottom = padding[0].to_i
-                parent_padding_left = parent_padding_right = padding[1].to_i
+                parent_padding_top = parent_padding_bottom = literal_number(padding[0])
+                parent_padding_left = parent_padding_right = literal_number(padding[1])
               when 4
                 # 上、右、下、左の順
-                parent_padding_top = padding[0].to_i
-                parent_padding_right = padding[1].to_i
-                parent_padding_bottom = padding[2].to_i
-                parent_padding_left = padding[3].to_i
+                parent_padding_top = literal_number(padding[0])
+                parent_padding_right = literal_number(padding[1])
+                parent_padding_bottom = literal_number(padding[2])
+                parent_padding_left = literal_number(padding[3])
               end
             else
-              parent_padding_top = parent_padding_right = parent_padding_bottom = parent_padding_left = padding.to_i
+              parent_padding_top = parent_padding_right = parent_padding_bottom = parent_padding_left = literal_number(padding)
             end
           else
             # 個別のパディング設定（UIKitに合わせてpaddingTop形式に統一）
-            parent_padding_top = (@component['paddingTop'] || 0).to_i
-            parent_padding_right = (@component['paddingRight'] || 0).to_i
-            parent_padding_bottom = (@component['paddingBottom'] || 0).to_i
-            parent_padding_left = (@component['paddingLeft'] || 0).to_i
+            parent_padding_top = literal_number(@component['paddingTop'] || 0)
+            parent_padding_right = literal_number(@component['paddingRight'] || 0)
+            parent_padding_bottom = literal_number(@component['paddingBottom'] || 0)
+            parent_padding_left = literal_number(@component['paddingLeft'] || 0)
           end
           
           add_line "RelativePositionContainer("

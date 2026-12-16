@@ -368,7 +368,7 @@ module SjuiTools
 
           # Apply cornerRadius
           if @component['cornerRadius']
-            @modifier_bag.register(:corner_radius, ".cornerRadius(#{@component['cornerRadius'].to_i})")
+            @modifier_bag.register(:corner_radius, ".cornerRadius(#{padding_value(@component['cornerRadius'])})")
           end
 
           # Apply border (after cornerRadius, before margins)

@@ -304,16 +304,16 @@ module KjuiTools
           end
           
           if json_data['cornerRadius']
-            # SelectBox takes its radius as an Int; a bound one is an
-            # expression (BoundValue.int) — `@{r}` was written into the
-            # Kotlin as `cornerRadius = @{r}` (B8).
-            code += "\n" + indent("cornerRadius = #{Helpers::BoundValue.int(json_data['cornerRadius'])},", depth + 1)
+            # SelectBox takes its radius as a Number (KotlinJsonUI 2.68.0; an
+            # Int before, which drew 1.5 as 1); a bound one is an expression —
+            # `@{r}` was written into the Kotlin as `cornerRadius = @{r}` (B8).
+            code += "\n" + indent("cornerRadius = #{Helpers::BoundValue.number(json_data['cornerRadius'])},", depth + 1)
           end
 
           # Font styling
           label_font_size = label_attrs['fontSize'] || json_data['fontSize']
           if label_font_size
-            code += "\n" + indent("fontSize = #{Helpers::BoundValue.int_arg(label_font_size, fallback: 16)},", depth + 1)
+            code += "\n" + indent("fontSize = #{Helpers::BoundValue.number(label_font_size, fallback: 16)},", depth + 1)
           end
           # fontScaling / maxFontScale: SelectBox / DateSelectBox draw their text by the text size rule with them
           # (KotlinJsonUI's FontScaling); undeclared, the app's defaults.
@@ -364,7 +364,7 @@ module KjuiTools
           modifiers.concat(Helpers::ModifierBuilder.build_test_tag(json_data, required_imports))
           modifiers.concat(Helpers::ModifierBuilder.build_alpha(json_data, required_imports))
           # Cast in the outline the SelectBox draws: its cornerRadius, which the
-          # library defaults to 8 (`cornerRadius: Int = 8`, KotlinJsonUI
+          # library defaults to 8 (`cornerRadius: Number = 8`, KotlinJsonUI
           # SelectBox.kt) — not a RectangleShape behind the rounded box.
           shadow_outline = json_data['cornerRadius'] ? nil : 'RoundedCornerShape(8.dp)'
           modifiers.concat(Helpers::ModifierBuilder.build_shadow(json_data, required_imports, shape: shadow_outline))
@@ -425,8 +425,9 @@ module KjuiTools
         # then draws its own caret with every default (where the default arrow
         # sits: an absent rightMargin is the select's trailing padding).
         # `src` resolves as a drawable name exactly as Image's `src` does.
-        # Numbers land as dp Ints on the library surface (cornerRadius is the
-        # precedent); a key of the wrong type is left out, not emitted as 0.
+        # Numbers land as dp Ints on the caret's library surface (cornerRadius
+        # and fontSize were Ints too until KotlinJsonUI 2.68.0, a Number now); a
+        # key of the wrong type is left out, not emitted as 0.
         # The pick written back to the bound variable: the item for a bound
         # selectedItem / selectedValue / selectedDate, its INDEX for a bound
         # selectedIndex. Only the handler path converted; without a handler the

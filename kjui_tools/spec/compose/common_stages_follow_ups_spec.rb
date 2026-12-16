@@ -216,7 +216,7 @@ RSpec.describe 'kjui codegen: the common stages, follow-ups' do
   # --- B8 ------------------------------------------------------------------
   # The `shape =` argument and the corner clips wrote the layout's spelling:
   # a bound cornerRadius came out as `RoundedCornerShape(@{r}.dp)`.
-  # SelectBox takes the radius as an Int argument (`cornerRadius = @{r}`).
+  # SelectBox takes the radius as a Number argument (`cornerRadius = @{r}`).
   # The Dp form is `data.r.dp`, or `(data.r?.dp ?: 0.dp)` where the property
   # may be null (BoundValue.dp).
   corner_types = %w[Button TextField TextView WebView Blur GradientView]

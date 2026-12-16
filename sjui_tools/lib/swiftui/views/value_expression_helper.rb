@@ -50,6 +50,20 @@ module SjuiTools
           Binding::BindingExpression.binding?(value)
         end
 
+        # A written number as the Swift literal: a fraction stays a fraction
+        # (1.5), a whole number is written as an integer (1, 1.0 -> 1), so a
+        # layout without a fraction generates the text it always did. Only a
+        # JSON number is read this way; anything else keeps `.to_i`, its old
+        # reading (what a numeric string means is a separate decision).
+        # Tickets sjui-padding-value-truncates-fractions and
+        # sjui-border-width-fraction-truncated: `.to_i` drew 1.5 as 1, while
+        # the Dynamic runtime, Compose and the web keep 1.5.
+        def literal_number(value)
+          return value.to_i unless value.is_a?(Numeric) && value.finite?
+
+          value == value.to_i ? value.to_i : value
+        end
+
         # The inner of `@{...}`. Callers must have checked `bound_value?`.
         def binding_inner(value)
           value[2..-2]

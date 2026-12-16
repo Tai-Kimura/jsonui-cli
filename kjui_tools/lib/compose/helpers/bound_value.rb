@@ -136,6 +136,19 @@ module KjuiTools
           value.to_f > 0
         end
 
+        # A `Number` argument (KotlinJsonUI 2.68.0's SelectBox cornerRadius /
+        # fontSize), or nil when the value is absent: a written number as the
+        # literal — a fraction kept (1.5), a whole number as an integer (1,
+        # 1.0 -> 1) — and a bound one as `int` reads it (the property's own
+        # type passes as a Number).
+        def number(value, fallback: 0)
+          return nil if value.nil? || value == ''
+          return int(value, fallback: fallback) if bound?(value)
+          return value.to_i.to_s unless value.is_a?(Numeric) && value.finite?
+
+          value == value.to_i ? value.to_i.to_s : value.to_s
+        end
+
         # Kotlin `Int` expression, or nil when the value is absent.
         def int(value, fallback: 0)
           return nil if value.nil? || value == ''

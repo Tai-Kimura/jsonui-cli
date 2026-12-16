@@ -663,10 +663,12 @@ module RjuiTools
             elsif has_binding?(edge_inset)
               @dynamic_styles['padding'] = rem_shorthand(edge_inset)
             elsif edge_inset.is_a?(String) && edge_inset.include?('|')
-              parts = edge_inset.split('|').map(&:to_i)
+              # Each part a number as written: '1.5' keeps its fraction (it was `.to_i`).
+              parts = edge_inset.split('|').map { |part| Float(part.strip, exception: false) || part.to_i }
               @dynamic_styles['padding'] = "'#{parts.map { |p| TailwindMapper.rem(p) }.join(' ')}'"
             else
-              @dynamic_styles['padding'] = "'#{TailwindMapper.rem(edge_inset.to_i)}'"
+              # A number keeps its fraction (1.5 -> 0.09375rem); it was `.to_i`.
+              @dynamic_styles['padding'] = "'#{TailwindMapper.rem(edge_inset.is_a?(Numeric) ? edge_inset : edge_inset.to_i)}'"
             end
           end
 

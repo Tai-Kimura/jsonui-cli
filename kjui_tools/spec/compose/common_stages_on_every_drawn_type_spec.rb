@@ -311,7 +311,7 @@ RSpec.describe 'kjui codegen: the common stages reach every type it draws' do
   # own when no cornerRadius is declared — Button its `shape =` argument and
   # CustomTextField `shape ?: RoundedCornerShape(0.dp)`, both square (the
   # requester's ruling 2026-11-15, ticket jui-button-default-corner-radius-
-  # differs); SelectBox `cornerRadius: Int = 8` (KotlinJsonUI library). With
+  # differs); SelectBox `cornerRadius: Number = 8` (KotlinJsonUI 2.68.0). With
   # cornerRadius declared, the drawn shape is the declared one.
   outlines = {
     'CircleImage' => %w[CircleShape CircleShape],

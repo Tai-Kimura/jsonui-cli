@@ -252,6 +252,24 @@ RSpec.describe KjuiTools::Compose::Components::SelectBoxComponent do
         expect(result).to include('cornerRadius = 8')
       end
 
+      # KotlinJsonUI 2.68.0 takes cornerRadius / fontSize as a Number: a
+      # fraction is written as it is (it was BoundValue.int, 1.5 -> 1), a whole
+      # number as an integer, as before (ticket sjui-padding-value-truncates-fractions).
+      it 'writes a fractional cornerRadius and fontSize as they are; a whole one as an integer' do
+        result = described_class.generate({ 'type' => 'SelectBox', 'cornerRadius' => 1.5, 'fontSize' => 13.5 }, 0, required_imports)
+        expect(result).to include('cornerRadius = 1.5,')
+        expect(result).to include('fontSize = 13.5,')
+        whole = described_class.generate({ 'type' => 'SelectBox', 'cornerRadius' => 8.0, 'fontSize' => 16.0 }, 0, required_imports)
+        expect(whole).to include('cornerRadius = 8,')
+        expect(whole).to include('fontSize = 16,')
+      end
+
+      it 'writes the same for a date SelectBox' do
+        result = described_class.generate({ 'type' => 'SelectBox', 'selectItemType' => 'Date', 'cornerRadius' => 1.5 }, 0, required_imports)
+        expect(result).to include('DateSelectBox(')
+        expect(result).to include('cornerRadius = 1.5,')
+      end
+
       it 'generates SelectBox with cancelButtonBackgroundColor' do
         json_data = {
           'type' => 'SelectBox',

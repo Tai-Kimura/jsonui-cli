@@ -2939,12 +2939,12 @@ module SjuiTools
           return nil unless insets || inset_v || inset_h
           top, left, bottom, right = insets || [0, 0, 0, 0]
           if inset_v
-            top += inset_v.to_i
-            bottom += inset_v.to_i
+            top += literal_number(inset_v)
+            bottom += literal_number(inset_v)
           end
           if inset_h
-            left += inset_h.to_i
-            right += inset_h.to_i
+            left += literal_number(inset_h)
+            right += literal_number(inset_h)
           end
           "EdgeInsets(top: #{top}, leading: #{left}, bottom: #{bottom}, trailing: #{right})"
         end

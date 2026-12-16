@@ -388,7 +388,8 @@ module SjuiTools
               end
             elsif edge_inset.is_a?(String) && edge_inset.include?('|')
               # パイプ区切り形式もサポート (UIKit互換)
-              parts = edge_inset.split('|').map(&:to_i)
+              # Each part a number as written: '1.5' keeps its fraction.
+              parts = edge_inset.split('|').map { |part| literal_number(Float(part.strip, exception: false) || part) }
               case parts.length
               when 1
                 @modifier_bag.append(:padding, ".padding(#{parts[0]})")
@@ -449,7 +450,7 @@ module SjuiTools
           @modifier_bag.register(:background, line) if line
 
           if @component['cornerRadius']
-            @modifier_bag.register(:corner_radius, ".cornerRadius(#{@component['cornerRadius'].to_i})")
+            @modifier_bag.register(:corner_radius, ".cornerRadius(#{padding_value(@component['cornerRadius'])})")
           end
 
           # ボーダー（cornerRadiusの直後、marginsの前に適用）

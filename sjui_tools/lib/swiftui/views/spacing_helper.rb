@@ -8,11 +8,11 @@ module SjuiTools
 
         # One padding edge as Swift. `.to_i` on a binding is 0, which is how
         # every bound padding froze to `.padding(.top, 0)` — the declaration
-        # compiled, ran, and inset nothing (plan 49, 6 findings). Numbers keep
-        # `.to_i` exactly, so a numeric declaration emits the bytes it always
-        # did.
+        # compiled, ran, and inset nothing (plan 49, 6 findings). A written
+        # number is `literal_number`: a whole number emits the bytes it always
+        # did, a fraction keeps its fraction (it was `.to_i`).
         def padding_value(value)
-          bound_number(value) || value.to_i
+          bound_number(value) || literal_number(value)
         end
 
         # パディングを適用（UIKitに合わせてpaddingsに統一）
@@ -273,7 +273,7 @@ module SjuiTools
         # and the offset path already uses it, so the two spellings of one
         # margin now go through one emitter.
         def margin_value(value)
-          is_margin_binding?(value) ? margin_operand(value) : value.to_i
+          is_margin_binding?(value) ? margin_operand(value) : literal_number(value)
         end
 
         # バインディング式かどうかを判定
@@ -308,7 +308,7 @@ module SjuiTools
 
           # insetHorizontal プロパティ
           if @component['insetHorizontal']
-            @modifier_bag.append(:padding, ".padding(.horizontal, #{@component['insetHorizontal'].to_i})")
+            @modifier_bag.append(:padding, ".padding(.horizontal, #{padding_value(@component['insetHorizontal'])})")
           end
         end
       end
