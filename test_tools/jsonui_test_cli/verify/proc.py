@@ -405,11 +405,16 @@ def caffeinate_argv() -> list[str]:
     return ["caffeinate", "-i", "-s", "-w", str(os.getpid())]
 
 
+def _on_macos() -> bool:
+    """Where caffeinate exists. A test replaces this, not sys.platform (which other code reads)."""
+    return sys.platform == "darwin"
+
+
 def keep_awake(command: str) -> None:
     """Start caffeinate as a child, once, on macOS when it is on PATH. One stderr line and go on when it cannot
     start; off macOS nothing at all. Nothing of it goes into a record or --json."""
     global _AWAKE
-    if not KEEP_AWAKE or sys.platform != "darwin" or _AWAKE is not None:
+    if not KEEP_AWAKE or not _on_macos() or _AWAKE is not None:
         return
     if shutil.which("caffeinate") is None:
         print(f"{command}: could not keep the machine awake (caffeinate is not on PATH) — going on", file=sys.stderr)

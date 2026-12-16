@@ -132,6 +132,7 @@ class H(val fields: Map<String, Any?>) {
   fun settle() {}
   fun readField(name: String): Any? = fields[name]
 }
+fun settleBeforeAct(h: H) = h.settle()
 fun assertEquals(message: String, expected: Any?, actual: Any?) {
   if (expected != actual) throw AssertionError(message)
 }

@@ -762,7 +762,7 @@ def test_kotlin_emits_the_window_in_order(tmp_path):
         config_platforms=["web", "android"])
     text = report.test_file.read_text(encoding="utf-8")
     order = _body_order(text, "fun `submit branch 1`()", [
-        "h.settle()", "h.setState(", "rec.mark()", 'h.invoke("submit")',
+        "settleBeforeAct(h)", "h.setState(", "rec.mark()", 'h.invoke("submit")',
         # In place of the act's h.settle(): the row expects submitOrder.
         "h.invoke(\"submit\")\n      settleUntilAnswered(h, rec, listOf(\"submitOrder\"))\n      assert",
         "rec.unexpectedOps(setOf<String>(\"submitOrder\"))"])
@@ -778,7 +778,7 @@ def test_swift_emits_the_window_in_order(tmp_path):
         config_platforms=["ios"])
     text = report.test_file.read_text(encoding="utf-8")
     order = _body_order(text, "func test_submit_branch_1()", [
-        "h.settle()", "h.setState(", "rec.mark()", 'h.invoke("submit"',
+        "settleBeforeAct(h)", "h.setState(", "rec.mark()", 'h.invoke("submit"',
         # In place of the act's h.settle(): the row expects submitOrder.
         'h.invoke("submit", args: [])\n      settleUntilAnswered(h, rec, ["submitOrder"])\n      XCT',
         'rec.unexpectedOps(["submitOrder"])'])

@@ -12,7 +12,6 @@ import random
 import shutil
 import signal
 import subprocess
-import sys
 from types import SimpleNamespace
 
 import pytest
@@ -62,7 +61,7 @@ def started(monkeypatch):
     monkeypatch.setattr(proc.subprocess, "Popen", popen)
     monkeypatch.setattr(proc.shutil, "which", lambda name, *a, **kw: "/usr/bin/caffeinate" if name == "caffeinate"
                         else REAL_WHICH(name, *a, **kw))
-    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(proc, "_on_macos", lambda: True)
     return made
 
 
@@ -125,7 +124,7 @@ def test_b_one_that_ended_by_itself_is_not_signalled(app, started):
 # --- (c) off macOS: nothing ---
 
 def test_c_off_macos_nothing_starts_and_nothing_is_said(app, started, monkeypatch, capsys):
-    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(proc, "_on_macos", lambda: False)
     assert _verify(app).exit == 0
     assert started == [] and LINE not in capsys.readouterr().err
 
