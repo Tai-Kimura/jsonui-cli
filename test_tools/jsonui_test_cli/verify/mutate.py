@@ -1446,7 +1446,8 @@ class _Run:
         base_timeout = max(300.0, 20 * ((run.get("run") or {}).get("durationMs") or 0) / 1000)
 
         # 07 §9.3: every engine run of the pair (both baselines, the mutant runs, their reruns) spans no sleep
-        guard = SleepGuard(lambda text: self.line(pair, text))
+        # its line is 9.3 step 5's: "verify mutate: [<platform>] <screen>: …"
+        guard = SleepGuard(lambda text: self.say(f"verify mutate: [{rep.platform}] {rep.screen}: {text}"))
         # 07 §8 the first baseline (with the web's recovery of switched sources that do not load)
         res = self._first_baseline(engine, job, board, base_timeout, guard)
         dropped = set(getattr(engine, "dropped", None) or ())

@@ -86,7 +86,11 @@ def _found(state) -> dict:
 
 
 def _slept(lines):
-    return [x.split("] ", 1)[1] for x in lines if "slept" in x]
+    """07 §9.3 step 5's line, whole: "verify mutate: [<platform>] <screen>: …"."""
+    pre = "verify mutate: [web] s: "
+    got = [x for x in lines if "slept" in x]
+    assert all(x.startswith(pre) for x in got), got
+    return [x[len(pre):] for x in got]
 
 
 # -- (a) (g) (i) a mutant run --
