@@ -17,6 +17,7 @@ require_relative '../nested_taps'
 # The one escaper for an author's text in the generated TS/TSX.
 require_relative '../../core/string_literals'
 require_relative '../../core/bind_fold'
+require_relative '../../core/numeric_string'
 require_relative '../tailwind_mapper'
 require 'json'
 require 'stringio'
@@ -2767,7 +2768,7 @@ module RjuiTools
           return extension.new(resolved_child, config) if extension
 
           drawn = JsonUIShared::ComponentAliases.resolve(JsonUIShared::TypeSynonyms.canonicalize(resolved_child))
-          drawn = JsonUIShared::BindFold.fold(drawn, drawn['type'])
+          drawn = JsonUIShared::NumericString.fold(JsonUIShared::BindFold.fold(drawn, drawn['type']), drawn['type'])
           converter_class = built_in_converter_class(drawn['type'])
           return converter_class.new(drawn, config) if converter_class
 

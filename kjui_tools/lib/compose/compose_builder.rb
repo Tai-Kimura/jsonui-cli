@@ -14,6 +14,7 @@ require_relative '../core/layout_validator'
 require_relative '../core/image_accessibility'
 require_relative '../core/tap_accessibility'
 require_relative '../core/bind_fold'
+require_relative '../core/numeric_string'
 require_relative '../core/layout_path'
 require_relative '../core/normalization'
 require_relative '../core/layout_variant'
@@ -1040,8 +1041,10 @@ module KjuiTools
       # written, before this fold. The layout normalizer leaves a node with a
       # style or responsive overrides to this fold: folded before the style
       # merge, a layout `bind` beside a style's own value was drawn bound.
+      # On the same node, a decimal string on a number-typed attribute is
+      # drawn as the number it spells (JsonUIShared::NumericString).
       def fold_bind(json_data, component_type)
-        JsonUIShared::BindFold.fold(json_data, component_type)
+        JsonUIShared::NumericString.fold(JsonUIShared::BindFold.fold(json_data, component_type), component_type)
       end
 
       # The app's component class registered under `component_type` as

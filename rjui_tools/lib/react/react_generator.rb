@@ -4,6 +4,7 @@ require 'set'
 require_relative '../core/type_synonyms'
 require_relative '../core/type_converter'
 require_relative '../core/bind_fold'
+require_relative '../core/numeric_string'
 require_relative '../core/logger'
 require_relative '../core/attribute_validator'
 require_relative '../core/generated_marker'
@@ -274,7 +275,7 @@ module RjuiTools
         unless converter_class
           json = JsonUIShared::ComponentAliases.resolve(JsonUIShared::TypeSynonyms.canonicalize(json))
           type = json['type'] || 'View'
-          json = JsonUIShared::BindFold.fold(json, type)
+          json = JsonUIShared::NumericString.fold(JsonUIShared::BindFold.fold(json, type), type)
           converter_class = CONVERTERS[type]
         end
         unless converter_class

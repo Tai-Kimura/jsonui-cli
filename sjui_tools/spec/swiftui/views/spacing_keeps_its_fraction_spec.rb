@@ -75,8 +75,10 @@ RSpec.describe 'sjui codegen: spacing and radius keep their fraction' do
     expect(emit(view('paddingTop' => '@{p}'))).to include('.padding(.top, CGFloat(data.p')
   end
 
-  it 'a numeric string keeps its old reading (a separate decision)' do
-    expect(emit(view('paddingTop' => '1.5'))).to include('.padding(.top, 1)')
+  # A decimal string is drawn as its number since 2.6.18 (ticket
+  # jui-string-number-attributes-read-as-numbers; decimal_string_reads_as_number_spec).
+  it 'a decimal string is drawn as its number' do
+    expect(emit(view('paddingTop' => '1.5'))).to include('.padding(.top, 1.5)')
   end
 
   it 'the View cases compile' do

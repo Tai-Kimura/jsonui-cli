@@ -3,6 +3,7 @@
 require 'bigdecimal'
 require_relative '../core/logger'
 require_relative '../core/enum_spelling'
+require_relative '../core/numeric_string'
 
 module RjuiTools
   module React
@@ -91,7 +92,7 @@ module RjuiTools
 
       class << self
         def map_padding(padding)
-          case padding
+          case (padding = as_number(padding))
           when Numeric
             "p-#{spacing_value(padding)}"
           when Array
@@ -129,7 +130,7 @@ module RjuiTools
         end
 
         def map_margin(margin)
-          case margin
+          case (margin = as_number(margin))
           when Numeric
             "m-#{spacing_value(margin)}"
           when Array
@@ -217,6 +218,7 @@ module RjuiTools
         end
 
         def map_corner_radius(radius)
+          radius = as_number(radius)
           RADIUS_MAP[radius] || "rounded-[#{radius}px]"
         end
 
@@ -275,7 +277,7 @@ module RjuiTools
         end
 
         def map_width(width)
-          case width
+          case (width = as_number(width))
           when 'matchParent'
             'w-full'
           when 'wrapContent'
@@ -290,7 +292,7 @@ module RjuiTools
         end
 
         def map_height(height)
-          case height
+          case (height = as_number(height))
           when 'matchParent'
             'h-full'
           when 'wrapContent'
@@ -709,7 +711,7 @@ module RjuiTools
         # Min/Max Width/Height constraints
         def map_min_width(value)
           return '' unless value
-          case value
+          case (value = as_number(value))
           when 'matchParent' then 'min-w-full'
           when Numeric then "min-w-[#{value}px]"
           when String then css_arbitrary(value, 'min-w')
@@ -719,7 +721,7 @@ module RjuiTools
 
         def map_max_width(value)
           return '' unless value
-          case value
+          case (value = as_number(value))
           when 'matchParent' then 'max-w-full'
           when Numeric then "max-w-[#{value}px]"
           when String then css_arbitrary(value, 'max-w')
@@ -729,7 +731,7 @@ module RjuiTools
 
         def map_min_height(value)
           return '' unless value
-          case value
+          case (value = as_number(value))
           when 'matchParent' then 'min-h-full'
           when Numeric then "min-h-[#{value}px]"
           when String then css_arbitrary(value, 'min-h')
@@ -739,7 +741,7 @@ module RjuiTools
 
         def map_max_height(value)
           return '' unless value
-          case value
+          case (value = as_number(value))
           when 'matchParent' then 'max-h-full'
           when Numeric then "max-h-[#{value}px]"
           when String then css_arbitrary(value, 'max-h')
@@ -777,10 +779,12 @@ module RjuiTools
         # scale); 1.9.14 wrote the exact length in px, which stopped spacing
         # following the browser's font size (ticket
         # rjui-spacing-px-does-not-follow-the-browser-font-size); 1.9.15
-        # writes the exact length in rem. A non-number passes through as
-        # written.
+        # writes the exact length in rem. A decimal string reads as its number
+        # (as_number, 2.6.18); any other non-number passes through as written.
         def spacing_value(value)
           return '[0rem]' if value.nil?
+
+          value = as_number(value)
           return value.to_s unless value.is_a?(Numeric)
 
           "[#{rem(value)}]"
@@ -795,6 +799,19 @@ module RjuiTools
           return "#{value}px" if number.nil?
 
           "#{(BigDecimal(number.to_s) / 16).to_s('F').sub(/\.0\z/, '')}rem"
+        end
+
+        # A decimal string is the number it spells (JsonUIShared::NumericString,
+        # ticket jui-string-number-attributes-read-as-numbers): "1.5" is 1.5px
+        # of spacing, not the Tailwind scale step pt-1.5 (6px) it was read as
+        # until 2.6.18. The codegen entry already reads a node's strings
+        # (ReactGenerator / BaseConverter, next to BindFold); a mapper called
+        # with a value from elsewhere reads it the same way. Anything else is
+        # returned as given.
+        def as_number(value)
+          return value unless value.is_a?(String)
+
+          JsonUIShared::NumericString.read(value) || value
         end
 
         # Insets (alternative padding format - same as padding array)

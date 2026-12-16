@@ -30,6 +30,7 @@ require_relative 'views/embed_converter'
 require_relative 'view_registry'
 
 require_relative '../core/bind_fold'
+require_relative '../core/numeric_string'
 require_relative '../core/logger'
 require_relative '../core/attribute_validator'
 module SjuiTools
@@ -203,6 +204,9 @@ module SjuiTools
         # written. The layout normalizer leaves a node with a style or
         # responsive overrides to this fold.
         component = JsonUIShared::BindFold.fold(component, component_type)
+        # A decimal string on a number-typed attribute drawn as the number it
+        # spells (JsonUIShared::NumericString), on the same node.
+        component = JsonUIShared::NumericString.fold(component, component_type)
 
         # A node whose converter does not draw its `responsive` overrides is
         # drawn per size class (ResponsiveLeafConverter). Checked after an
