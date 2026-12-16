@@ -256,12 +256,57 @@ class Budget:
         return True
 
 
+SLEEP_GAP_S = 30   # 07 §9.3: a run whose wall time and monotonic time differ by more than this spanned a sleep
+
+
+def _wall_clock() -> float:
+    """time.time(), looked up at each call (07 §9.3's tests move it apart from the monotonic clock)."""
+    return time.time()
+
+
+class SleepCut(Exception):
+    """07 §9.3 step 4: a run dropped for a sleep, and the budget has no room to do it again."""
+
+
+class SleepGuard:
+    """07 §9.3. Each engine run goes through `run`: the wall clock and the monotonic clock are read before and after,
+    and a run whose two differ by more than SLEEP_GAP_S (the machine slept, or the wall clock was moved) is dropped —
+    its result is never returned — and done again at once. `dropped` keeps {at, gapS} of each, in order, for the state
+    file (6a); nothing of it goes into the record."""
+
+    def __init__(self, say=None, wall=None, mono=None):
+        self.say = say
+        self.wall = wall if wall is not None else (lambda: _wall_clock())
+        self.mono = mono if mono is not None else (lambda: time.monotonic())
+        self.dropped: list[dict] = []
+
+    def run(self, call, may_again=None, undo=None):
+        """call() once, again for as long as its run spans a sleep. may_again(): there is room for one more (False
+        raises SleepCut). undo(): puts back what a dropped run changed in the engine."""
+        while True:
+            w0, m0 = self.wall(), self.mono()
+            res = call()
+            gap = (self.wall() - w0) - (self.mono() - m0)
+            if abs(gap) <= SLEEP_GAP_S:
+                return res
+            n = int(round(gap))
+            self.dropped.append({"at": _utc_now(), "gapS": n})
+            if self.say is not None:
+                self.say(f"the machine slept for about {n}s during a run — its results are dropped and the run "
+                         "is done again")
+            if undo is not None:
+                undo()
+            if may_again is not None and not may_again():
+                raise SleepCut()
+
+
 class Strategy:
     """07 §10 over one pair. `engine.run(job, tests, k, reach=False, timeout_s)` is the only side effect."""
 
     def __init__(self, engine, job, items: list[Item], cands: list[Cand], b: dict, S: float, budget: Budget,
-                 closing_s: float, selected: set | None = None, out=None):
+                 closing_s: float, selected: set | None = None, out=None, guard: SleepGuard | None = None):
         self.engine, self.job = engine, job
+        self.guard = guard if guard is not None else SleepGuard()   # 07 §9.3
         self.items = items
         self.cands = cands
         self.b, self.S = b, S
@@ -323,12 +368,17 @@ class Strategy:
         return BUDGET_RUN_FACTOR * max(w * max(1.0, size / s if s > 0 else 1.0) for w, s in recent) + BUDGET_RUN_PAD_S
 
     def _engine_run(self, refs, k: int) -> RunResult:
-        """One mutant run, its wall time kept for R(T) unless the 9.1 timeout stopped it."""
+        """One mutant run, its wall time kept for R(T) unless the 9.1 timeout stopped it. A run that spans a sleep is
+        done again first (07 §9.3, before the timeout is looked at), while the budget allows; else SleepCut."""
         clock = getattr(self.budget, "clock", time.monotonic)
-        t0 = clock()
-        res = self.engine.run(self.job, refs, k, False, run_timeout(self.S, self.b, refs))
+
+        def once():
+            t0 = clock()
+            got = self.engine.run(self.job, refs, k, False, run_timeout(self.S, self.b, refs))
+            return got, clock() - t0
+        res, wall = self.guard.run(once, lambda: self.budget.allows(self.need(refs), self.closing_s))
         if res.process != "timeout":
-            self.done_runs.append((clock() - t0, self.size(refs)))
+            self.done_runs.append((wall, self.size(refs)))
         return res
 
     # -- running --
@@ -385,7 +435,11 @@ class Strategy:
             if not self.budget.allows(self.need(refs), self.closing_s):
                 self.cut = True
                 return
-            got = self._run(m, T)
+            try:
+                got = self._run(m, T)
+            except SleepCut:                # 07 §9.3 step 4: nothing of the dropped run is kept
+                self.cut = True
+                return
             for it in T:
                 if got[it.key] == "killed":
                     self.killer.setdefault(it.key, m.id)
@@ -407,7 +461,11 @@ class Strategy:
                 if not self.budget.allows(self.need(refs), self.closing_s):
                     self.cut = True
                     return
-                got = self._run(c, chunk, in_a=False)
+                try:
+                    got = self._run(c, chunk, in_a=False)
+                except SleepCut:            # 07 §9.3 step 4
+                    self.cut = True
+                    return
                 self._kept()
                 if "killed" in got.values():
                     killed = True
@@ -734,6 +792,16 @@ def screen_budget_skip(pair_min: float, state_wall_s: float | None, run_duration
         return (f"not started — the last verify run took about {e / 60:.1f} min (verify run), longer than the "
                 f"screen budget ({pair_min:g} min)")
     return None
+
+
+def _sleep_dropped_of(state: dict) -> list[dict]:
+    """07 §9.3 6a: the state's sleepDropped, its well-formed entries only; none without the key."""
+    got = state.get("sleepDropped")
+    if not isinstance(got, list):
+        return []
+    return [{"at": d["at"], "gapS": d["gapS"]} for d in got
+            if isinstance(d, dict) and isinstance(d.get("at"), str) and isinstance(d.get("gapS"), int)
+            and not isinstance(d.get("gapS"), bool)]
 
 
 def _state_shape_ok(doc: dict) -> bool:
@@ -1377,8 +1445,10 @@ class _Run:
         budget.pair_started = t0
         base_timeout = max(300.0, 20 * ((run.get("run") or {}).get("durationMs") or 0) / 1000)
 
+        # 07 §9.3: every engine run of the pair (both baselines, the mutant runs, their reruns) spans no sleep
+        guard = SleepGuard(lambda text: self.line(pair, text))
         # 07 §8 the first baseline (with the web's recovery of switched sources that do not load)
-        res = self._first_baseline(engine, job, board, base_timeout)
+        res = self._first_baseline(engine, job, board, base_timeout, guard)
         dropped = set(getattr(engine, "dropped", None) or ())
 
         items, units_refs = self._items(job, res, engine, platform)
@@ -1422,7 +1492,7 @@ class _Run:
                 status = "build_error"
             cands.append(Cand(m.id, k, dict(m.units), m.operator, m.path, m.site.start, status, i))
         selected = self._selected()
-        strat = Strategy(engine, job, items, cands, b, S, budget, res.wall_s, selected)
+        strat = Strategy(engine, job, items, cands, b, S, budget, res.wall_s, selected, guard=guard)
         strat.keys = {m.id: mutant_key(m.site, board.files[m.path].source) for m in pm.mutants}   # 07 §12.2 rule 1
         for c in cands:
             if c.status is None and not strat.reaches(c):
@@ -1455,7 +1525,7 @@ class _Run:
         C = [it for it in items if it.eligible and it.key in strat.killed_here]
         if C:
             c_refs = [r for it in C for r in it.refs]
-            closing = engine.run(job, c_refs, 0, False, run_timeout(S, b, c_refs))
+            closing = guard.run(lambda: engine.run(job, c_refs, 0, False, run_timeout(S, b, c_refs)))
             bad = [it for it in C if any(
                 (closing.verdicts.get(r) is None or closing.verdicts[r].status != "passed") for r in it.refs)]
         else:
@@ -1504,11 +1574,19 @@ class _Run:
                         f"skipped_equivalent {mc['skipped_equivalent']} — {state}")
         self.line(pair, f"wrote {path.name}")
 
-    def _first_baseline(self, engine, job, board, timeout) -> RunResult:
+    def _first_baseline(self, engine, job, board, timeout, guard: SleepGuard | None = None) -> RunResult:
         attempt = 0
         retried = False
+        guard = guard if guard is not None else SleepGuard()
         while True:
-            res = engine.run(job, list(job.rows), 0, True, timeout)
+            # a dropped baseline's test durations (iOS keeps them for the allowance) are put back: they hold the sleep
+            kept = dict(engine.durations) if isinstance(getattr(engine, "durations", None), dict) else None
+
+            def undo():
+                if kept is not None:
+                    engine.durations.clear()
+                    engine.durations.update(kept)
+            res = guard.run(lambda: engine.run(job, list(job.rows), 0, True, timeout), undo=undo)
             if res.process == "build_error" and hasattr(engine, "apply_dropped"):
                 outside = next((e for e in res.errors if e.path is None), None)
                 if outside is not None:
@@ -1660,6 +1738,8 @@ class _Run:
                 strat.killer[key] = killer["id"]
         # 07 §2.3 / §12.4.10: the results picked up from a run that was stopped
         self._picked_up = picked if state.get("partial") is True else 0
+        if state.get("partial") is True:   # 07 §9.3 6a: the stopped run's drops come first, this run's after them
+            strat.guard.dropped[:0] = _sleep_dropped_of(state)
         return carry
 
     def _changed_after(self, run: dict, engine) -> list[str]:
@@ -1773,7 +1853,8 @@ class _Run:
                "inputsHash": pair.run["inputs"]["hash"], "partial": partial,
                "rowsDone": rows_done, "units": {u: {"unitHash": h} for u, h in sorted(hashes.items())},
                "tests": tests, "mutants": mutants, "baselineUnstable": closing_failed,
-               "baselineWallS": round(strat.closing_s, 3)}       # 07 §13: the first baseline's wall_s
+               "baselineWallS": round(strat.closing_s, 3),       # 07 §13: the first baseline's wall_s
+               "sleepDropped": [dict(d) for d in strat.guard.dropped]}   # 07 §9.3 6a: for a look only, never a key
         return doc
 
     def _write_empty(self, pair: Pair, job: Job, plan) -> None:
