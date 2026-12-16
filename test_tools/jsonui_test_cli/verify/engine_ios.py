@@ -436,7 +436,8 @@ class IosEngine:
                 if r.status == "passed":
                     return "passed"
                 if r.status == "failed":
-                    return "timeout" if (r.failure or "").startswith(TIMEOUT_MARK) else "failed"
+                    said = r.messages or (r.failure or "",)   # any of them: an assertion may come first (07 §9.2)
+                    return "timeout" if any(m.startswith(TIMEOUT_MARK) for m in said) else "failed"
                 return "none"
             r, status = worst_hit(hits, status_of)
             verdicts[t] = Verdict(status, max((r.duration_ms or 0) / 1000, 0.0), (r.failure or "")[:500])

@@ -161,6 +161,11 @@ for o in only:
         if k == 3 and n.endswith("_1"):
             node.update(result="Failed", children=[{"nodeType": "Failure Message",
                                                     "name": "Test exceeded execution time allowance of 2 minutes"}])
+        if k == 4 and n.endswith("_1"):   # an assertion failed first, then the allowance ran out
+            node.update(result="Failed", children=[
+                {"nodeType": "Failure Message", "name": "XCTAssertTrue failed"},
+                {"nodeType": "Repetition", "name": "First Run", "children": [
+                    {"nodeType": "Failure Message", "name": "Test exceeded execution time allowance of 2 minutes"}]}])
         cases.append({"nodeType": "Test Suite", "name": parts[1], "children": [node]})
 if k == 7:
     sys.exit(70)   # no result bundle at all
@@ -266,6 +271,8 @@ def test_one_build_then_runs_on_its_own_simulator(world):
     assert e.run(w.job, [w.rows[0]], 2, False, 60).verdicts[w.rows[0]].status == "failed"
     slow = e.run(w.job, [w.rows[0]], 3, False, 60)
     assert slow.verdicts[w.rows[0]].status == "timeout" and slow.process == "ok"
+    late = e.run(w.job, [w.rows[0]], 4, False, 60)   # the timeout is any of the messages, not only the first
+    assert late.verdicts[w.rows[0]].status == "timeout" and late.verdicts[w.rows[0]].message.startswith("XCTAssertTrue")
     assert "-only-testing:AppTests/ABranchesTest/test_onSubmit_branch_1" in w.log.read_text()
     stopped = e.run(w.job, [w.rows[0]], 9, False, 1)
     assert stopped.process == "timeout" and stopped.verdicts[w.rows[0]].status == "none"

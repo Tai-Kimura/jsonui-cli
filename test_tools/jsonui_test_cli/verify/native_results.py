@@ -38,6 +38,9 @@ class RawResult:
     #: web: every ancestor describe title, then the it title (07 §1.1, L2); () elsewhere. `verify mutate` matches
     #: tests by it; nothing of it is written into the run record.
     titles: tuple[str, ...] = ()
+    #: ios: every Failure Message of the Test Case, in the result's order (`failure` is the first of them); () elsewhere.
+    #: `verify mutate` looks for its timeout among them (07 §9.2); nothing of it is written into the run record.
+    messages: tuple[str, ...] = ()
 
 
 def failure_message(text) -> str:
@@ -174,14 +177,14 @@ def xcresult_results(data) -> list[RawResult]:
     """The Test Case nodes of `xcresulttool get test-results tests` (06 §7.1 iOS 2-3)."""
     rows: list[RawResult] = []
 
-    def first_failure(node):
+    def failures(node, found):
+        """Every Failure Message under node, depth first in the result's order."""
         for c in node.get("children") or []:
             if c.get("nodeType") == "Failure Message":
-                return c.get("name") or ""
-            got = first_failure(c)
-            if got is not None:
-                return got
-        return None
+                found.append(c.get("name") or "")
+            else:
+                failures(c, found)
+        return found
 
     def walk(node, suite):
         kind = node.get("nodeType")
@@ -196,15 +199,17 @@ def xcresult_results(data) -> list[RawResult]:
                 m = _DURATION.match(str(node.get("duration") or ""))
                 ms = duration_ms(float(m.group(1)), 1000) if m else None
             result = node.get("result")
+            messages: tuple[str, ...] = ()
             if result in ("Passed", "Expected Failure"):
                 status, failure = "passed", None
             elif result == "Failed":
-                status, failure = "failed", failure_message(first_failure(node) or "")
+                messages = tuple(failure_message(m) for m in failures(node, []))
+                status, failure = "failed", (messages[0] if messages else "")
             elif result == "Skipped":
                 status, failure = "skipped", None
             else:
                 status, failure = "failed", failure_message(f"unrecognised result: {result}")
-            rows.append(RawResult(None, suite or "", name, reported, status, ms, failure))
+            rows.append(RawResult(None, suite or "", name, reported, status, ms, failure, messages=messages))
             return
         for c in node.get("children") or []:
             walk(c, suite)
