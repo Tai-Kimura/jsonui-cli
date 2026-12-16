@@ -295,7 +295,7 @@ def test_ios_the_delay_decides_the_order_and_settle_waits(swift_binary, slow, or
 
 def _swift_without_the_wait(runtime: str) -> str:
     """settle returning after its first slice, whatever is still in flight."""
-    quiet = "      if deliveries.pending == 0 && quietFor >= deliveries.quietMs { return }\n"
+    quiet = "      if deliveries.pending == 0 && quietFor >= deliveries.currentQuietMs { return }\n"
     assert runtime.count(quiet) == 1
     return runtime.replace(quiet, "      if true { return }\n")
 

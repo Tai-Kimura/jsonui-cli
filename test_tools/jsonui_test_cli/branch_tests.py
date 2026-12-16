@@ -3649,19 +3649,60 @@ nonisolated final class BranchDeliveries {
   /// (EXPECT_MS); its source is a consumer harness that waits on a
   /// condition and fails at 10 s, 20 of 20 at load average 118-854.
   let expectMs = 10000
+  /// The quiet `settleBeforeAct` waits for before the act when no request
+  /// has begun since the test started (SETUP_QUIET_MS) — and only in a test
+  /// class whose first row saw none begin while it waited the full
+  /// `quietMs`. The window after the act stays `quietMs`.
+  let setupQuietMs = 100
   private let lock = NSLock()
   private var epoch = 0
   private var count = 0
+  private var begunSinceReset = 0
   private var lastActivityAt = Date.distantPast
+  private var overrideMs: Int? = nil
+  private var fastPathByClass: [String: Bool] = [:]
+  private var beforeActQuietMs: Int? = nil
   /// A new test: an earlier test's requests do not count, even if one of
   /// them finishes late.
   func reset() {
-    lock.lock(); epoch += 1; count = 0; lastActivityAt = Date(); lock.unlock()
+    lock.lock(); epoch += 1; count = 0; begunSinceReset = 0; lastActivityAt = Date(); lock.unlock()
   }
   /// A request arrived; hand the ticket back to `end` when it is answered.
   func begin() -> Int {
     lock.lock(); defer { lock.unlock() }
-    count += 1; lastActivityAt = Date(); return epoch
+    count += 1; begunSinceReset += 1; lastActivityAt = Date(); return epoch
+  }
+  /// How many requests began since the test started (`reset`).
+  var begun: Int { lock.lock(); defer { lock.unlock() }; return begunSinceReset }
+  /// A shorter quiet for `settle()` to wait for, set by `settleBeforeAct`
+  /// only for the length of its `h.settle()` and put back after it.
+  var quietOverrideMs: Int? {
+    get { lock.lock(); defer { lock.unlock() }; return overrideMs }
+    set { lock.lock(); defer { lock.unlock() }; overrideMs = newValue }
+  }
+  /// The quiet `settle()` waits for now: the override while no request has
+  /// begun since the test started, else `quietMs` — from the moment one
+  /// begins, so an initialisation that sends its requests one after another
+  /// is waited for link by link, as before.
+  var currentQuietMs: Int {
+    lock.lock(); defer { lock.unlock() }
+    if let o = overrideMs, begunSinceReset == 0, count == 0 { return o }
+    return quietMs
+  }
+  /// Per test class, for this process: nil before its first row; true when
+  /// that row waited `quietMs` before the act and no request began; false
+  /// from the first row that saw one begin, for the rest of the process.
+  func fastPath(_ testClass: String) -> Bool? {
+    lock.lock(); defer { lock.unlock() }; return fastPathByClass[testClass]
+  }
+  func setFastPath(_ testClass: String, _ allowed: Bool) {
+    lock.lock(); defer { lock.unlock() }; fastPathByClass[testClass] = allowed
+  }
+  /// How long the last `settleBeforeAct` waited for quiet (ms): `quietMs`
+  /// or `setupQuietMs`. Read by the runtime's own tests; nothing else.
+  var lastBeforeActQuietMs: Int? {
+    get { lock.lock(); defer { lock.unlock() }; return beforeActQuietMs }
+    set { lock.lock(); defer { lock.unlock() }; beforeActQuietMs = newValue }
   }
   func end(ticket: Int) {
     lock.lock(); defer { lock.unlock() }
@@ -4396,7 +4437,7 @@ class BaseBranchHarness: BranchHarness {
       RunLoop.main.run(until: Date().addingTimeInterval(0.005))
       let now = Date()
       let quietFor = Int(now.timeIntervalSince(max(deliveries.lastActivity, started)) * 1000)
-      if deliveries.pending == 0 && quietFor >= deliveries.quietMs { return }
+      if deliveries.pending == 0 && quietFor >= deliveries.currentQuietMs { return }
       let waited = Int(now.timeIntervalSince(started) * 1000)
       if waited >= deliveries.settleBudgetMs {
         XCTFail("settle: still busy after \\(waited) ms — \\(deliveries.pending) request(s) in flight "
@@ -4406,6 +4447,32 @@ class BaseBranchHarness: BranchHarness {
         return
       }
     }
+  }
+}
+
+/// Before the act, in place of `h.settle()`: settle through `h.settle()`
+/// (a harness's own override of it runs too), with a shorter quiet when
+/// nothing has asked for a longer one. A row whose test has seen no request
+/// begin waits `setupQuietMs` instead of `quietMs` — but only in a test
+/// class whose first row in this process waited the full `quietMs` here and
+/// saw none begin. A request that begins while it waits brings back
+/// `quietMs` from that moment, and a row that saw one begin puts its class
+/// back on `quietMs` for the rest of the process: a screen whose view model
+/// sends a request while it starts is always waited for in full, however
+/// late a busy machine makes that request. The class is the file that calls
+/// this (`#fileID`): a generated file holds one test class.
+func settleBeforeAct(_ h: BranchHarness, _ testClass: String = #fileID) {
+  let deliveries = BranchDeliveries.shared
+  let fast = deliveries.fastPath(testClass)
+  if fast == true { deliveries.quietOverrideMs = deliveries.setupQuietMs }
+  defer { deliveries.quietOverrideMs = nil }
+  h.settle()
+  let none = deliveries.begun == 0
+  deliveries.lastBeforeActQuietMs = (fast == true && none) ? deliveries.setupQuietMs : deliveries.quietMs
+  if fast == nil {
+    deliveries.setFastPath(testClass, none)
+  } else if !none {
+    deliveries.setFastPath(testClass, false)
   }
 }
 

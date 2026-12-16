@@ -1817,6 +1817,7 @@ class TestTheSwiftRuntimeSurvivesTheTargetsDefaultIsolation:
             "BranchHarness", "BaseBranchHarness",     # a consumer subclasses these
             "runBranchTest",                          # the @MainActor test calls it
             "settleUntilAnswered",                    # takes a harness, calls its settle()
+            "settleBeforeAct",                        # ditto (13 §4.2)
             "withBranchRoutes", "seedState",          # take a harness
             "assertFieldEquals", "resolveString",     # ditto
         }

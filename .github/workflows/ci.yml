@@ -444,6 +444,7 @@ jobs:
             --ignore=tests/test_branch_seed_readback_wire_form.py \
             --ignore=tests/test_branch_seed_readback_wire_android.py \
             --ignore=tests/test_branch_settle_quiescence.py \
+            --ignore=tests/test_branch_settle_before_act_ios.py \
             --ignore=tests/test_branch_settle_quiescence_android.py \
             --ignore=tests/test_branch_harness_release_ios.py \
             --ignore=tests/test_branch_earlier_row_calls.py \
@@ -480,7 +481,7 @@ jobs:
       # likewise: they run the Kotlin runtime compiled whole, whose jars only a
       # Gradle cache has (test_branch_scenario_headers_android.py and _body_file_android.py too).
       # test_branch_scenario_delay.py, test_branch_scenario_headers.py, test_branch_scenario_body_file.py and
-      # test_branch_settle_quiescence.py, test_branch_earlier_row_calls.py and
+      # test_branch_settle_quiescence.py, test_branch_settle_before_act_ios.py, test_branch_earlier_row_calls.py and
       # test_branch_seed_readback_wire_form.py
       # (node + swiftc + the pinned vitest) run with the compilers below;
       # test_branch_harness_teardown.py (node + swiftc) runs with the compilers too, and
@@ -608,6 +609,7 @@ jobs:
             tests/test_branch_scenario_headers.py \
             tests/test_branch_scenario_body_file.py \
             tests/test_branch_settle_quiescence.py \
+            tests/test_branch_settle_before_act_ios.py \
             tests/test_branch_earlier_row_calls.py \
             tests/test_branch_harness_teardown.py \
             tests/test_branch_seed_readback_wire_form.py \
