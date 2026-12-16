@@ -52,6 +52,8 @@ module ProcessStateGuard
     'JsonUIShared::EnumSpelling.@definitions' => 'lib/core/attribute_definitions.json',
     'JsonUIShared::BindFold.@definitions' => 'lib/core/attribute_definitions.json',
     'JsonUIShared::BindFold.@synonyms' => 'lib/core/type_synonyms.json',
+    'JsonUIShared::NumericString.@definitions' => 'lib/core/attribute_definitions.json',
+    'JsonUIShared::NumericString.@synonyms' => 'lib/core/type_synonyms.json',
     'JsonUIShared::TypeSynonyms.@entries' => 'lib/core/type_synonyms.json, keyed by its path',
     'JsonUIShared::TypeSynonyms.@app_types' => "the tool's own extension converters (lib/compose/components/extensions)",
     'KjuiTools::Core::TypeConverter.@type_mapping' => "lib's type_mapping.json",

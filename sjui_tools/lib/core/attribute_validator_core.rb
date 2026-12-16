@@ -6,6 +6,7 @@ require_relative 'tap_accessibility'
 require_relative 'control_accessibility'
 require_relative 'enum_spelling'
 require_relative 'type_synonyms'
+require_relative 'numeric_string'
 
 module JsonUIShared
   # Validates JSON component attributes against the SSoT definitions
@@ -795,6 +796,28 @@ module JsonUIShared
         return
       end
 
+      # A decimal string on a number-typed attribute is the number it spells
+      # (JsonUIShared::NumericString, ticket
+      # jui-string-number-attributes-read-as-numbers): every renderer draws
+      # "1.5" as 1.5, and the author is told to write the number. Any other
+      # string where only a number reads is named as what it is — never
+      # dropped without a word. `stringIsLiteral: true` (fontWeight) keeps
+      # its strings as names.
+      if JsonUIShared::NumericString.in_scope?(definition)
+        read = read_numeric_strings(value, current_path, component_type)
+        return if read.equal?(NUMERIC_STRING_UNREADABLE)
+
+        value = read
+        actual_type = get_value_type(value)
+        if value.is_a?(String) && (definition['stringIsLiteral'] == false ||
+                                   !type_matches?(actual_type, expected_types, value, definition))
+          add_warning("Attribute '#{current_path}' in '#{component_type}' expects #{format_expected_types(expected_types)}, " \
+                      "got string #{value.inspect}, which does not read as a number (only a decimal such as \"1.5\" " \
+                      'reads — " 2 ", "1e3", ".5", "1.5px" do not)')
+          return
+        end
+      end
+
       unless type_matches?(actual_type, expected_types, value, definition)
         # Edge-inset style attributes (padding / margin) also accept
         # numeric arrays of length 1/2/4 regardless of declared type —
@@ -840,6 +863,34 @@ module JsonUIShared
 
     # True when the attribute is a padding/margin-style key and the value is
     # a numeric array of length 1/2/4 (all | vertical,horizontal | t,r,b,l).
+    NUMERIC_STRING_UNREADABLE = Object.new.freeze
+
+    # The value with its decimal strings read as numbers — a single value or
+    # the items of an array — each one named in a warning to write the number.
+    def read_numeric_strings(value, current_path, component_type)
+      if value.is_a?(String)
+        number = JsonUIShared::NumericString.read(value)
+        return value if number.nil?
+
+        add_warning(numeric_string_sentence(current_path, component_type, value, number))
+        return number
+      end
+      return value unless value.is_a?(Array) && value.any? { |item| item.is_a?(String) }
+
+      value.each_with_index.map do |item, index|
+        number = JsonUIShared::NumericString.read(item)
+        next item if number.nil?
+
+        add_warning(numeric_string_sentence("#{current_path}[#{index}]", component_type, item, number))
+        number
+      end
+    end
+
+    def numeric_string_sentence(path, component_type, string, number)
+      "Attribute '#{path}' in '#{component_type}' is the string #{string.inspect}: it is read as the number " \
+        "#{number} — write it as a number (#{number})"
+    end
+
     def edge_inset_array?(attr_name, value)
       return false unless value.is_a?(Array)
       return false unless EDGE_INSET_ATTRIBUTES.include?(attr_name)

@@ -203,6 +203,7 @@
         "string",
         "binding"
       ],
+      "stringIsLiteral": false,
       "description": "Shorthand for widthWeight (binding supported)"
     },
     "background": {
@@ -1649,6 +1650,7 @@
         "string",
         "number"
       ],
+      "stringIsLiteral": true,
       "description": "Font weight (e.g., 'bold', 'semibold', '500', 600)"
     },
     "disabledFontColor": {
@@ -2611,6 +2613,7 @@
         "number",
         "binding"
       ],
+      "stringIsLiteral": true,
       "description": "Font weight (e.g., 'bold', 'semibold', '500', 600, or binding)"
     },
     "fontFamily": {
@@ -4854,6 +4857,7 @@
         "string",
         "number"
       ],
+      "stringIsLiteral": true,
       "description": "Font weight (e.g., 'bold', 'semibold', '500', 600). Canonical name matches Label and Button; the legacy `fontStyle` spelling folds here. Declared from the implementation, which already read it: sjui checkbox_converter.rb:74-76, which reads `fontStyle` and emits `fontWeight:` (plan 51-E).",
       "aliases": [
         "fontStyle"
@@ -5153,6 +5157,7 @@
     },
     "fontWeight": {
       "type": ["string", "number"],
+      "stringIsLiteral": true,
       "description": "Weight of the label's text (kjui iconlabel_component, rjui icon_label_converter).",
       "platform": ["kotlin", "react"],
       "warn_outside_mode": true
@@ -5423,6 +5428,7 @@
               "number",
               "binding"
             ],
+            "stringIsLiteral": true,
             "description": "Badge value (number or text, can be binding)"
           },
           "view": {
