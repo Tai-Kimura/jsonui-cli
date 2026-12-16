@@ -515,6 +515,21 @@ else
   say "   SKIPPED — no swift on PATH (this leg needs a toolchain, not a checkout)"
 fi
 
+# 13 §4.4's watch for a false green on iOS: the fixture settle-late-init's
+# generated class, its runtime, harness and view model built as a local Swift
+# package (tools 6.2, MainActor default isolation) and RUN with `swift test` on
+# this Mac — no simulator. CI's compiler job answers swiftc 6.1.2, which has no
+# .defaultIsolation, so this runner owns the arm; CI=1 makes a missing swift FAIL.
+say "== branch runtime, iOS late-start fixture EXECUTED (swift test, swift 6 + defaultIsolation MainActor)"
+_x="$(mktemp -t late-init-ios).xml"
+out=$( cd "$C/test_tools" && CI=1 python3 -m pytest -q -p no:cacheprovider \
+         tests/test_branch_settle_late_init_ios.py --junitxml="$_x" 2>&1 )
+rc=$?
+say "   $(python3 "$C/dev-guide/ci/executed-or-skipped.py" "$_x" 2>&1 | tail -1)"
+say "   exit=$rc"
+[ "$rc" = 0 ] || bad "branch runtime (iOS late-start fixture): exit $rc — $(printf '%s' "$out" | grep -E '^(FAILED|ERROR)' | head -3 | tr '\n' ' ')(full log: $(keep_out late-init-ios "$out"))"
+rm -f "$_x"
+
 # The unit stub's iOS declaration, TYPECHECKED under both default isolations.
 # `-default-isolation` is swiftc 6.2+, and CI's compiler job answers 6.1.2, so
 # this runner owns the arm (as it owns the executed branch runtime above).

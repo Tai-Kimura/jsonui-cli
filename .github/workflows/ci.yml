@@ -448,6 +448,7 @@ jobs:
             --ignore=tests/test_branch_settle_quiescence_android.py \
             --ignore=tests/test_branch_settle_before_act_android.py \
             --ignore=tests/test_branch_settle_late_init_android.py \
+            --ignore=tests/test_branch_settle_late_init_ios.py \
             --ignore=tests/test_branch_harness_release_ios.py \
             --ignore=tests/test_branch_earlier_row_calls.py \
             --ignore=tests/test_branch_earlier_row_calls_android.py \
@@ -474,6 +475,8 @@ jobs:
       # test_branch_runtime_warning_free_android.py compiles the emitted
       # Android runtime under -Werror with the newest Kotlin compiler in a
       # Gradle cache; this job has none, and run-suites.sh's Android leg owns it.
+      # test_branch_settle_late_init_ios.py (the fixture settle-late-init on iOS) is in no job here either: it
+      # builds a Swift package at tools 6.2 with .defaultIsolation; run-suites.sh owns it as its own leg.
       # ⚠️ test_unit_stubs_ios_typecheck.py is in no job here: it needs swiftc
       # 6.2+ for `-default-isolation`, and the compiler job's image answers
       # 6.1.2 (run 36051178116). run-suites.sh's test_tools leg owns it, as it
