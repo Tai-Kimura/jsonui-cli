@@ -83,7 +83,11 @@ def test_register(app, device, tmp_path):
     print("phases (ios):", phases, run.to_json(summary)["platforms"][0]["sharedMs"])
     assert VM in [r["path"] for r in doc["scope"]["real"]]
     assert doc["unexecuted"]["measured"] is True
-    assert "-clonedSourcePackagesDirPath" in doc["run"]["command"]   # no remote package: an empty folder is fine
+    # 06 §6.5: the record names the pair's test-without-building (the packages folder is on the build's argv,
+    # test_verify_coverage_ios); its -derivedDataPath is the kept one, so the profile stays where it was (§6.8)
+    command = doc["run"]["command"]
+    assert command[:3] == ["xcodebuild", "test-without-building", "-xctestrun"], command
+    assert command[command.index("-derivedDataPath") + 1] == str(runners.kept_derived_dir(app)), command
     assert list((tmp_path / "base" / "_tmp").iterdir()) == []
     assert _state(device) == "Shutdown"           # it was not booted before the run, so the run stopped it
     assert _status(app) == []
