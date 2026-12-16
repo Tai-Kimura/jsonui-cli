@@ -261,6 +261,27 @@ def test_a_source_changed_after_the_build_builds_again_with_one_line(w, tmp_path
         "verify run: [ios] c: the sources changed since the build — building for testing again"]
 
 
+def test_a_files_content_rewritten_at_the_same_size_builds_again(w, tmp_path, capsys):
+    """Each file's (size, mtime_ns) is compared, not the folders': an edit inside an existing file, the same size
+    and no file added, removed or renamed, still builds again."""
+    app = _app(tmp_path)
+    src = app / "Sources" / "Feature"
+    src.mkdir(parents=True)
+    f = src / "A.swift"
+    f.write_text("let a = 1\n")
+    os.utime(f, ns=(1_700_000_000_000_000_000, 1_700_000_000_000_000_000))
+    folder_mtime = (src.stat().st_mtime_ns, app.stat().st_mtime_ns)
+    with w.session():
+        w.pair(app, "a")
+        f.write_text("let a = 2\n")            # same size
+        os.utime(f, ns=(1_700_000_000_500_000_000, 1_700_000_000_500_000_000))
+        assert (src.stat().st_mtime_ns, app.stat().st_mtime_ns) == folder_mtime   # the folders did not change
+        e = w.pair(app, "b")
+    assert [a for a, _, _ in w.actions] == ["build-for-testing", "test-without-building",
+                                             "build-for-testing", "test-without-building"]
+    assert e.state["built"] is True
+
+
 def test_a_new_session_builds_again(w, tmp_path):
     app = _app(tmp_path)
     with w.session():
