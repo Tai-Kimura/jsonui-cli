@@ -123,7 +123,7 @@ RSpec.describe 'sjui codegen: a bound colour reads the declared class' do
       expect(code).not_to include(BOUND_COLOR_GET), name
     end
     expect(emit_fixture(BOUND_COLOR_FIXTURES['fill_cell'])).to include('.fill(data.fillColor ?? Color.clear)')
-      .and include('.stroke(data.dotColor ?? Color.black, lineWidth: 1)')
+      .and include(".stroke(data.dotColor ?? Color.black, lineWidth: 1.5)")
     expect(emit_fixture(BOUND_COLOR_FIXTURES['chip_cell'])).to include('.background(data.chipBackgroundColor ?? Color.clear)')
       .and include('.stroke(data.chipBorderColor ?? Color.black, lineWidth: 1)')
   end

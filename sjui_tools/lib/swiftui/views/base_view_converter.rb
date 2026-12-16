@@ -2009,7 +2009,24 @@ module SjuiTools
         # The stroke width. A bound one is an expression — `.to_i` on a
         # binding is 0, which drew a zero-width border for every bound pair.
         def border_width_operand(width)
-          bound_number(width) || width.to_i
+          bound_number(width) || literal_stroke_width(width)
+        end
+
+        # A literal stroke width as the Swift literal: 1.5 stays 1.5, as the
+        # Dynamic runtime, Compose (`1.5.dp`) and the web (`1.5px`) draw it.
+        # It was `.to_i`, which drew 1.5 as 1 (ticket
+        # sjui-border-width-fraction-truncated). A whole number — 1, 1.0,
+        # "1" — is written 1, as before, so a layout without a fraction
+        # generates the same text. A value that is not a number keeps the
+        # old `.to_i`.
+        def literal_stroke_width(width)
+          number = case width
+                   when Numeric then width
+                   when String then Float(width.strip, exception: false)
+                   end
+          return width.to_i if number.nil? || !number.finite?
+
+          number == number.to_i ? number.to_i : number
         end
 
         # The stroke colour. A binding resolves through the same colour

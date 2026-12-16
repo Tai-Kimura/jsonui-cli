@@ -248,7 +248,7 @@ module SjuiTools
               add_line "cornerRadius: #{padding_value(@component['cornerRadius'])},"
             end
             if @component['borderWidth']
-              add_line "borderWidth: #{padding_value(@component['borderWidth'])},"
+              add_line "borderWidth: #{border_width_operand(@component['borderWidth'])},"
             end
             if @component['borderColor']
               add_line "borderColor: #{get_swiftui_color(@component['borderColor'])},"
