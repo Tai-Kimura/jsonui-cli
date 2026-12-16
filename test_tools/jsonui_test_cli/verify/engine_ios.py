@@ -52,11 +52,13 @@ def test_argv(xctestrun: Path, udid: str, allowance: int, bundle: Path, only: li
               derived_data: Path) -> list[str]:
     """xcodebuild test-without-building … (07 §7.5.2 step 2). derived_data: the build's, inside the work folder —
     without -derivedDataPath xcodebuild writes its logs to the default DerivedData, in a folder named after the
-    copy's project path, which changes with every run and is never removed."""
+    copy's project path, which changes with every run and is never removed. -collect-test-diagnostics never: no
+    sysdiagnose on a failure or a timeout; mutate reads only the result and its messages."""
     return ["xcodebuild", "test-without-building", "-xctestrun", str(xctestrun), "-derivedDataPath", str(derived_data),
             "-destination", f"platform=iOS Simulator,id={udid}", "-parallel-testing-enabled", "NO",
             "-test-timeouts-enabled", "YES", "-default-test-execution-time-allowance", str(allowance),
-            "-maximum-test-execution-time-allowance", str(allowance), "-resultBundlePath", str(bundle),
+            "-maximum-test-execution-time-allowance", str(allowance), "-collect-test-diagnostics", "never",
+            "-resultBundlePath", str(bundle),
             *[f"-only-testing:{o}" for o in only]]
 
 

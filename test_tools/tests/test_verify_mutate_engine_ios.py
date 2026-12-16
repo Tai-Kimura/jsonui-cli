@@ -41,6 +41,7 @@ def test_the_argv():
                      "/w/ios/DerivedData"]
     assert "-default-test-execution-time-allowance" in t and t[t.index("-maximum-test-execution-time-allowance") + 1] \
         == "120" and t[-1] == "-only-testing:T/C/test_a"
+    assert t[t.index("-collect-test-diagnostics") + 1] == "never"   # no sysdiagnose on a failure (07 §7.5.2)
     assert ei.allowance([]) == 120 and ei.allowance([0.5, 2]) == 120 and ei.allowance([20]) == 180
 
 

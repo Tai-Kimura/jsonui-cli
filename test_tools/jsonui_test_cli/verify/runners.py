@@ -210,7 +210,7 @@ def ios_argv(cfg, udid: str, xctestrun: Path, classes: list[str], derived_data: 
     if coverage:
         argv += ["-enableCodeCoverage", "YES"]
     argv += ["-test-timeouts-enabled", "YES", "-default-test-execution-time-allowance", "60",
-             "-maximum-test-execution-time-allowance", "120"]
+             "-maximum-test-execution-time-allowance", "120", "-collect-test-diagnostics", "never"]
     argv += [f"-only-testing:{c}" for c in classes]
     argv += list(raw.get("xcodebuildArgs") or [])
     return argv

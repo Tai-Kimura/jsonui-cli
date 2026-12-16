@@ -106,7 +106,7 @@ def test_the_argv():
         "-derivedDataPath", "/run/ios/DerivedData", "-resultBundlePath", "/run/ios/register/result.xcresult",
         "-parallel-testing-enabled", "NO", "-enableCodeCoverage", "YES", "-test-timeouts-enabled", "YES",
         "-default-test-execution-time-allowance", "60", "-maximum-test-execution-time-allowance", "120",
-        "-only-testing:VerifyAppTests/RegisterBranchesTest", "-quiet"]
+        "-collect-test-diagnostics", "never", "-only-testing:VerifyAppTests/RegisterBranchesTest", "-quiet"]
     cfg.raw["project"] = "App.xcodeproj"
     argv = runners.ios_build_argv(cfg, "U1", Path("/d"), Path("/o"), False)
     assert argv[2:4] == ["-project", "App.xcodeproj"] and "-enableCodeCoverage" not in argv
