@@ -76,14 +76,44 @@ object BranchDeliveries {
    * consumer harness that waits on a condition and fails at 10 s, 20 of 20
    * at load average 118-854. */
   const val EXPECT_MS = 10000L
+  /** How long `settleBeforeAct` waits before the act when the test has seen
+   * no request at all since `reset` and none is due: the setup's quiet, on a
+   * class that has earned it (`fastPath`). Measured, not guessed: no row of
+   * the measured screens had a request or a state change after 100 ms before
+   * its act. Any request switches the wait back to QUIET_MS. */
+  const val SETUP_QUIET_MS = 100L
   private class Delivery(val arrived: Long, val due: Long)
   private val deliveries = mutableListOf<Delivery>()
+  private var begunCount = 0
+  /** Set by `settleBeforeAct` around its `h.settle()` only: the quiet a test
+   * that has seen no request may settle for. Null everywhere else. */
+  @Volatile var quietOverrideMs: Long? = null
+  /** How the last `settleBeforeAct` ended: SETUP_QUIET_MS or QUIET_MS. For
+   * tests of the runtime to read; nothing in a row reads it. */
+  @Volatile var lastBeforeActQuietMs: Long? = null
+  private val fastPaths = mutableMapOf<String, Boolean>()
   /** A new test's server: an earlier test's requests do not count. */
-  @Synchronized fun reset() { deliveries.clear() }
+  @Synchronized fun reset() { deliveries.clear(); begunCount = 0 }
   @Synchronized fun schedule(delayMs: Long) {
     val now = System.currentTimeMillis()
     deliveries.add(Delivery(now, now + delayMs))
+    begunCount += 1
   }
+  /** Requests that reached the server since `reset` (the view model's
+   * construction included). */
+  @Synchronized fun begun(): Int = begunCount
+  /** The quiet `settle()` waits for now: `quietOverrideMs` while no request
+   * has begun since `reset` and none is due, QUIET_MS otherwise — so a
+   * request that starts during a short wait turns it into the long one. */
+  @Synchronized fun currentQuietMs(now: Long): Long {
+    val override = quietOverrideMs
+    return if (override != null && begunCount == 0 && deliveries.none { it.due > now }) override else QUIET_MS
+  }
+  /** A test class's standing for the short wait, for this process: null
+   * before its first `settleBeforeAct`; true when that one waited QUIET_MS
+   * and saw no request; false, for good, once any of its waits saw one. */
+  @Synchronized fun fastPath(testClass: String): Boolean? = fastPaths[testClass]
+  @Synchronized fun setFastPath(testClass: String, value: Boolean) { fastPaths[testClass] = value }
   @Synchronized fun pending(now: Long): Int = deliveries.count { it.due > now }
   /** When a request last arrived or a response last came due, up to now. */
   @Synchronized fun lastActivity(now: Long): Long =
@@ -687,6 +717,47 @@ fun reportEarlierRowCalls(calls: List<String>, row: String = "") {
     "instead, where it is counted")
 }
 
+/** In place of `h.settle()` before the act (13 §4.2): `h.settle()`, so a
+ * harness's own override of it runs too, with the quiet shortened to
+ * SETUP_QUIET_MS when the row's test class has earned it and the test has
+ * seen no request since `reset`. A request that begins during the wait
+ * turns it back into QUIET_MS (`currentQuietMs`), so a construction that
+ * fetches is waited for, link by link, as before.
+ *
+ * The guard, per test class and process: a class's first row waits
+ * QUIET_MS; only if no request began during it may the class's later rows
+ * take the short wait, and the first of them that sees a request sends the
+ * class back to QUIET_MS for the rest of the process — a screen whose
+ * construction fetches, delayed by a busy machine past the short wait, does
+ * not fall through it. The class is the caller's (the generated test file,
+ * one class each). */
+fun settleBeforeAct(h: BranchHarness, testClass: String = callerTestClass()) {
+  val fast = BranchDeliveries.fastPath(testClass) == true
+  BranchDeliveries.quietOverrideMs = if (fast) BranchDeliveries.SETUP_QUIET_MS else null
+  try {
+    h.settle()
+  } finally {
+    BranchDeliveries.quietOverrideMs = null
+  }
+  val sawRequest = BranchDeliveries.begun() > 0
+  BranchDeliveries.lastBeforeActQuietMs =
+    if (fast && !sawRequest) BranchDeliveries.SETUP_QUIET_MS else BranchDeliveries.QUIET_MS
+  when (BranchDeliveries.fastPath(testClass)) {
+    null -> BranchDeliveries.setFastPath(testClass, !sawRequest)
+    true -> if (sawRequest) BranchDeliveries.setFastPath(testClass, false)
+    false -> {}
+  }
+}
+
+/** The class of the code that called `settleBeforeAct`: the first frame
+ * outside this file, less any `$`-suffix of a lambda inside it. */
+private fun callerTestClass(): String {
+  val frames = Throwable().stackTrace
+  val here = frames.firstOrNull()?.className ?: return ""
+  val caller = frames.firstOrNull { it.className != here && !it.className.startsWith(here + "$") }
+  return caller?.className?.substringBefore('$') ?: ""
+}
+
 /** In place of `h.settle()` after the act, for a row that expects ops (its
  * `when` routes, its `called`, its `.request`): settle — through
  * `h.settle()`, so a harness's own override of it runs too — until `rec` has
@@ -755,7 +826,7 @@ abstract class BaseBranchHarness(
       dispatcher.scheduler.advanceUntilIdle()
       val now = System.currentTimeMillis()
       val quietFor = now - maxOf(BranchDeliveries.lastActivity(now), started)
-      if (BranchDeliveries.pending(now) == 0 && quietFor >= BranchDeliveries.QUIET_MS) return
+      if (BranchDeliveries.pending(now) == 0 && quietFor >= BranchDeliveries.currentQuietMs(now)) return
       val waited = now - started
       if (waited >= BranchDeliveries.SETTLE_BUDGET_MS) {
         throw AssertionError(

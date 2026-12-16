@@ -27,7 +27,7 @@ nonisolated final class RegisterBranchesTest: XCTestCase {
       arrangeCondition("session", "present")
       return createRegisterBranchHarness()
     }) { h, rec in
-      h.settle()
+      settleBeforeAct(h)
       h.setState(["email": ""])
       rec.mark()
       h.invoke("onSubmit", args: [])
@@ -49,7 +49,7 @@ nonisolated final class RegisterBranchesTest: XCTestCase {
       arrangeCondition("session", "present")
       return createRegisterBranchHarness()
     }) { h, rec in
-      h.settle()
+      settleBeforeAct(h)
       rec.mark()
       h.invoke("onSubmit", args: [])
       settleUntilAnswered(h, rec, ["createUser"])
@@ -70,7 +70,7 @@ nonisolated final class RegisterBranchesTest: XCTestCase {
       arrangeCondition("session", "present")
       return createRegisterBranchHarness()
     }) { h, rec in
-      h.settle()
+      settleBeforeAct(h)
       rec.mark()
       h.invoke("onSubmit", args: [])
       settleUntilAnswered(h, rec, ["createUser"])
@@ -91,7 +91,7 @@ nonisolated final class RegisterBranchesTest: XCTestCase {
       arrangeCondition("session", "present")
       return createRegisterBranchHarness()
     }) { h, rec in
-      h.settle()
+      settleBeforeAct(h)
       rec.mark()
       h.invoke("onSubmit", args: [])
       settleUntilAnswered(h, rec, ["createUser"])
@@ -112,7 +112,7 @@ nonisolated final class RegisterBranchesTest: XCTestCase {
       arrangeCondition("session", "present")
       return createRegisterBranchHarness()
     }) { h, rec in
-      h.settle()
+      settleBeforeAct(h)
       rec.mark()
       h.invoke("onSubmit", args: [])
       settleUntilAnswered(h, rec, ["createUser"])
@@ -133,7 +133,7 @@ nonisolated final class RegisterBranchesTest: XCTestCase {
       arrangeCondition("session", "absent")
       return createRegisterBranchHarness()
     }) { h, rec in
-      h.settle()
+      settleBeforeAct(h)
       h.setState(["email": "x"])
       rec.mark()
       h.invoke("onSubmit", args: [])
@@ -154,7 +154,7 @@ nonisolated final class RegisterBranchesTest: XCTestCase {
       arrangeCondition("session", "present")
       return createRegisterBranchHarness()
     }) { h, rec in
-      h.settle()
+      settleBeforeAct(h)
       h.setState(["email": "x"])
       rec.mark()
       self.controlIssues = 0

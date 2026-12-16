@@ -1,0 +1,22 @@
+{
+  "$schema": "./.mock.schema.json",
+  "source": {
+    "swagger": "docs/api/openapi.json",
+    "operationId": "loadFeed",
+    "method": "GET",
+    "path": "/feed"
+  },
+  "activeScenario": "default",
+  "scenarios": {
+    "default": {
+      "status": 200,
+      "body": {}
+    },
+    "error_500": {
+      "status": 500,
+      "body": {
+        "detail": "HTTP 500"
+      }
+    }
+  }
+}

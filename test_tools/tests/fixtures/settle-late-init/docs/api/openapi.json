@@ -1,0 +1,3 @@
+{"openapi": "3.0.3", "info": {"title": "settle-late-init", "version": "1.0.0"},
+ "paths": {"/feed": {"get": {"operationId": "loadFeed", "tags": ["feed"],
+   "responses": {"200": {"description": "the feed"}, "500": {"description": "a server error"}}}}}}

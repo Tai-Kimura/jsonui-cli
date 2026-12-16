@@ -1358,3 +1358,43 @@ def test_web_a_generated_row_whose_view_model_finishes_from_a_timer_closes_after
     _ticker(tmp_path / "p")
     [(state, ms)] = _row_ms(tmp_path / "p")
     assert state == "passed" and LATE_MS <= ms < LATE_MS + bt.QUIET_MS, (state, ms)
+
+
+# ---------------------------------------------------------------------------
+# 13 §4.1 (2.6.20): the mobile rows' wait before the act is the runtime's
+# settleBeforeAct(h); the wait after the act is unchanged.
+# ---------------------------------------------------------------------------
+
+_BEFORE_ACT = "      settleBeforeAct(h)\n"
+
+
+def _mobile_rows(tmp_path, platform: str) -> list[str]:
+    """Each generated row of the shared register fixture, from its block's opening line to its act's wait."""
+    import re
+
+    from tests import test_verify_expected as tv
+    app = tv._with_controls(tmp_path / platform)
+    report = bt.generate_branch_tests("register", app, platform=platform, package=tv.PACKAGE, module=tv.MODULE,
+                                      config_platforms=tv.ALL, condition_controls=True)
+    text = report.test_file.read_text(encoding="utf-8")
+    opener = r"\{ h, rec ->\n" if platform == "android" else r"\{ h, rec in\n"
+    return re.findall(opener + r"(.*?      h\.invoke\([^\n]*\n[^\n]*\n)", text, re.S)
+
+
+@pytest.mark.parametrize("platform", ["android", "ios"])
+def test_mobile_rows_settle_before_the_act_with_settle_before_act(tmp_path, platform):
+    rows = _mobile_rows(tmp_path, platform)
+    assert len(rows) >= 5, rows
+    listing = "listOf(" if platform == "android" else "["
+    after = 0
+    for row in rows:
+        # 1: the first line of the block, before any arrangement and before rec.mark()
+        assert row.startswith(_BEFORE_ACT), row
+        assert row.count(_BEFORE_ACT) == 1 and "      h.settle()\n      rec.mark()" not in row, row
+        head, act = row.split("      h.invoke(", 1)
+        assert head.endswith("      rec.mark()\n") or "      rec.mark()\n" in head, row
+        wait = act.split("\n", 1)[1].strip()      # a row that holds its act in a try is indented deeper
+        # 2 and 3: after the act, unchanged — settleUntilAnswered for a row that expects ops, h.settle() otherwise
+        assert wait == "h.settle()" or wait.startswith(f"settleUntilAnswered(h, rec, {listing}"), row
+        after += wait.startswith("settleUntilAnswered(")
+    assert 0 < after < len(rows), rows      # both kinds of wait after the act are among the rows

@@ -20,7 +20,7 @@ nonisolated final class RegisterBranchesTest: XCTestCase {
   @MainActor func test_onSubmit_branch_1() {
     runBranchTest(routes: routes, overrides: [:],
                       harnessFactory: createRegisterBranchHarness) { h, rec in
-      h.settle()
+      settleBeforeAct(h)
       h.setState(["email": ""])
       rec.mark()
       h.invoke("onSubmit", args: [])
@@ -39,7 +39,7 @@ nonisolated final class RegisterBranchesTest: XCTestCase {
   @MainActor func test_onSubmit_branch_2() {
     runBranchTest(routes: routes, overrides: [:],
                       harnessFactory: createRegisterBranchHarness) { h, rec in
-      h.settle()
+      settleBeforeAct(h)
       h.setState(["passwordStrength": "weak"])
       rec.mark()
       h.invoke("onSubmit", args: [])
@@ -58,7 +58,7 @@ nonisolated final class RegisterBranchesTest: XCTestCase {
   @MainActor func test_onSubmit_branch_3() {
     runBranchTest(routes: routes, overrides: [:],
                       harnessFactory: createRegisterBranchHarness) { h, rec in
-      h.settle()
+      settleBeforeAct(h)
       h.setState(["isSubmitting": true])
       rec.mark()
       h.invoke("onSubmit", args: [])
@@ -76,7 +76,7 @@ nonisolated final class RegisterBranchesTest: XCTestCase {
   @MainActor func test_onSubmit_branch_4() {
     runBranchTest(routes: routes, overrides: ["createUser": "default"],
                       harnessFactory: createRegisterBranchHarness) { h, rec in
-      h.settle()
+      settleBeforeAct(h)
       rec.mark()
       h.invoke("onSubmit", args: [])
       settleUntilAnswered(h, rec, ["createUser"])
@@ -94,7 +94,7 @@ nonisolated final class RegisterBranchesTest: XCTestCase {
   @MainActor func test_onSubmit_branch_5() {
     runBranchTest(routes: routes, overrides: ["createUser": "error_409"],
                       harnessFactory: createRegisterBranchHarness) { h, rec in
-      h.settle()
+      settleBeforeAct(h)
       rec.mark()
       let ref_email = h.readField("email")
       h.invoke("onSubmit", args: [])
@@ -114,7 +114,7 @@ nonisolated final class RegisterBranchesTest: XCTestCase {
   @MainActor func test_onSubmit_branch_6() {
     runBranchTest(routes: routes, overrides: ["createUser": "error_422"],
                       harnessFactory: createRegisterBranchHarness) { h, rec in
-      h.settle()
+      settleBeforeAct(h)
       rec.mark()
       h.invoke("onSubmit", args: [])
       settleUntilAnswered(h, rec, ["createUser"])
@@ -132,7 +132,7 @@ nonisolated final class RegisterBranchesTest: XCTestCase {
   @MainActor func test_onSubmit_branch_7() {
     runBranchTest(routes: routes, overrides: ["createUser": "error_503"],
                       harnessFactory: createRegisterBranchHarness) { h, rec in
-      h.settle()
+      settleBeforeAct(h)
       rec.mark()
       h.invoke("onSubmit", args: [])
       settleUntilAnswered(h, rec, ["createUser"])
@@ -153,7 +153,7 @@ nonisolated final class RegisterBranchesTest: XCTestCase {
   @MainActor func test_onEmailChanged_branch_1() {
     runBranchTest(routes: routes, overrides: [:],
                       harnessFactory: createRegisterBranchHarness) { h, rec in
-      h.settle()
+      settleBeforeAct(h)
       rec.mark()
       h.invoke("onEmailChanged", args: [""])
       h.settle()
@@ -171,7 +171,7 @@ nonisolated final class RegisterBranchesTest: XCTestCase {
   @MainActor func test_onEmailChanged_branch_2() {
     runBranchTest(routes: routes, overrides: [:],
                       harnessFactory: createRegisterBranchHarness) { h, rec in
-      h.settle()
+      settleBeforeAct(h)
       rec.mark()
       h.invoke("onEmailChanged", args: ["abc"])
       h.settle()
@@ -189,7 +189,7 @@ nonisolated final class RegisterBranchesTest: XCTestCase {
   @MainActor func test_onEmailChanged_branch_3() {
     runBranchTest(routes: routes, overrides: [:],
                       harnessFactory: createRegisterBranchHarness) { h, rec in
-      h.settle()
+      settleBeforeAct(h)
       rec.mark()
       h.invoke("onEmailChanged", args: ["abc@example.com"])
       h.settle()
@@ -207,7 +207,7 @@ nonisolated final class RegisterBranchesTest: XCTestCase {
   @MainActor func test_onEmailChanged_branch_4() {
     runBranchTest(routes: routes, overrides: [:],
                       harnessFactory: createRegisterBranchHarness) { h, rec in
-      h.settle()
+      settleBeforeAct(h)
       rec.mark()
       h.invoke("onEmailChanged", args: ["ａｂｃ@example.com"])
       h.settle()
@@ -227,7 +227,7 @@ nonisolated final class RegisterBranchesTest: XCTestCase {
   @MainActor func test_onPasswordChanged_branch_1() {
     runBranchTest(routes: routes, overrides: [:],
                       harnessFactory: createRegisterBranchHarness) { h, rec in
-      h.settle()
+      settleBeforeAct(h)
       rec.mark()
       h.invoke("onPasswordChanged", args: ["abcdefgh"])
       h.settle()
@@ -245,7 +245,7 @@ nonisolated final class RegisterBranchesTest: XCTestCase {
   @MainActor func test_onPasswordChanged_branch_2() {
     runBranchTest(routes: routes, overrides: [:],
                       harnessFactory: createRegisterBranchHarness) { h, rec in
-      h.settle()
+      settleBeforeAct(h)
       rec.mark()
       h.invoke("onPasswordChanged", args: ["abc12345"])
       h.settle()
@@ -263,7 +263,7 @@ nonisolated final class RegisterBranchesTest: XCTestCase {
   @MainActor func test_onPasswordChanged_branch_3() {
     runBranchTest(routes: routes, overrides: [:],
                       harnessFactory: createRegisterBranchHarness) { h, rec in
-      h.settle()
+      settleBeforeAct(h)
       rec.mark()
       h.invoke("onPasswordChanged", args: ["abc123!?wxyz"])
       h.settle()

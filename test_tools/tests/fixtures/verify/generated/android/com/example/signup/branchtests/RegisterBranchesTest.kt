@@ -26,7 +26,7 @@ class RegisterBranchesTest {
       arrangeCondition("session", "present")
       createRegisterBranchHarness(baseUrl, dispatcher)
     }) { h, rec ->
-      h.settle()
+      settleBeforeAct(h)
       h.setState(mapOf<String, Any?>("email" to ""))
       rec.mark()
       h.invoke("onSubmit")
@@ -45,7 +45,7 @@ class RegisterBranchesTest {
       arrangeCondition("session", "present")
       createRegisterBranchHarness(baseUrl, dispatcher)
     }) { h, rec ->
-      h.settle()
+      settleBeforeAct(h)
       rec.mark()
       h.invoke("onSubmit")
       settleUntilAnswered(h, rec, listOf("createUser"))
@@ -63,7 +63,7 @@ class RegisterBranchesTest {
       arrangeCondition("session", "present")
       createRegisterBranchHarness(baseUrl, dispatcher)
     }) { h, rec ->
-      h.settle()
+      settleBeforeAct(h)
       rec.mark()
       h.invoke("onSubmit")
       settleUntilAnswered(h, rec, listOf("createUser"))
@@ -81,7 +81,7 @@ class RegisterBranchesTest {
       arrangeCondition("session", "present")
       createRegisterBranchHarness(baseUrl, dispatcher)
     }) { h, rec ->
-      h.settle()
+      settleBeforeAct(h)
       rec.mark()
       h.invoke("onSubmit")
       settleUntilAnswered(h, rec, listOf("createUser"))
@@ -99,7 +99,7 @@ class RegisterBranchesTest {
       arrangeCondition("session", "present")
       createRegisterBranchHarness(baseUrl, dispatcher)
     }) { h, rec ->
-      h.settle()
+      settleBeforeAct(h)
       rec.mark()
       h.invoke("onSubmit")
       settleUntilAnswered(h, rec, listOf("createUser"))
@@ -117,7 +117,7 @@ class RegisterBranchesTest {
       arrangeCondition("session", "absent")
       createRegisterBranchHarness(baseUrl, dispatcher)
     }) { h, rec ->
-      h.settle()
+      settleBeforeAct(h)
       h.setState(mapOf<String, Any?>("email" to "x"))
       rec.mark()
       h.invoke("onSubmit")
@@ -135,7 +135,7 @@ class RegisterBranchesTest {
       arrangeCondition("session", "present")
       createRegisterBranchHarness(baseUrl, dispatcher)
     }) { h, rec ->
-      h.settle()
+      settleBeforeAct(h)
       h.setState(mapOf<String, Any?>("email" to "x"))
       rec.mark()
       val holds = try {

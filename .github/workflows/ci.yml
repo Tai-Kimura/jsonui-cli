@@ -446,6 +446,8 @@ jobs:
             --ignore=tests/test_branch_settle_quiescence.py \
             --ignore=tests/test_branch_settle_before_act_ios.py \
             --ignore=tests/test_branch_settle_quiescence_android.py \
+            --ignore=tests/test_branch_settle_before_act_android.py \
+            --ignore=tests/test_branch_settle_late_init_android.py \
             --ignore=tests/test_branch_harness_release_ios.py \
             --ignore=tests/test_branch_earlier_row_calls.py \
             --ignore=tests/test_branch_earlier_row_calls_android.py \
@@ -477,7 +479,8 @@ jobs:
       # 6.1.2 (run 36051178116). run-suites.sh's test_tools leg owns it, as it
       # owns the executed branch runtime. test_branch_scenario_delay_android.py,
       # test_branch_seed_state_android.py, test_branch_seed_readback_wire_android.py (kotlinx's
-      # serialization plugin too) and test_branch_settle_quiescence_android.py
+      # serialization plugin too), test_branch_settle_quiescence_android.py,
+      # test_branch_settle_before_act_android.py and test_branch_settle_late_init_android.py (the fixture settle-late-init)
       # likewise: they run the Kotlin runtime compiled whole, whose jars only a
       # Gradle cache has (test_branch_scenario_headers_android.py and _body_file_android.py too).
       # test_branch_scenario_delay.py, test_branch_scenario_headers.py, test_branch_scenario_body_file.py and

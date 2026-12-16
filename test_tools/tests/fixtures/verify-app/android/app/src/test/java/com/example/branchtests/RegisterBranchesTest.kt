@@ -23,7 +23,7 @@ class RegisterBranchesTest {
   // branch 1: data.email=""
   @Test fun `onSubmit branch 1`() {
     runBranchTest(routes, mapOf<String, Any?>(), ::createRegisterBranchHarness) { h, rec ->
-      h.settle()
+      settleBeforeAct(h)
       h.setState(mapOf<String, Any?>("email" to ""))
       rec.mark()
       h.invoke("onSubmit")
@@ -39,7 +39,7 @@ class RegisterBranchesTest {
   // branch 2: data.passwordStrength="weak"
   @Test fun `onSubmit branch 2`() {
     runBranchTest(routes, mapOf<String, Any?>(), ::createRegisterBranchHarness) { h, rec ->
-      h.settle()
+      settleBeforeAct(h)
       h.setState(mapOf<String, Any?>("passwordStrength" to "weak"))
       rec.mark()
       h.invoke("onSubmit")
@@ -55,7 +55,7 @@ class RegisterBranchesTest {
   // branch 3: data.isSubmitting=true
   @Test fun `onSubmit branch 3`() {
     runBranchTest(routes, mapOf<String, Any?>(), ::createRegisterBranchHarness) { h, rec ->
-      h.settle()
+      settleBeforeAct(h)
       h.setState(mapOf<String, Any?>("isSubmitting" to true))
       rec.mark()
       h.invoke("onSubmit")
@@ -70,7 +70,7 @@ class RegisterBranchesTest {
   // branch 4: api.createUser="default"
   @Test fun `onSubmit branch 4`() {
     runBranchTest(routes, mapOf<String, Any?>("createUser" to "default"), ::createRegisterBranchHarness) { h, rec ->
-      h.settle()
+      settleBeforeAct(h)
       rec.mark()
       h.invoke("onSubmit")
       settleUntilAnswered(h, rec, listOf("createUser"))
@@ -85,7 +85,7 @@ class RegisterBranchesTest {
   // branch 5: api.createUser="error_409"
   @Test fun `onSubmit branch 5`() {
     runBranchTest(routes, mapOf<String, Any?>("createUser" to "error_409"), ::createRegisterBranchHarness) { h, rec ->
-      h.settle()
+      settleBeforeAct(h)
       rec.mark()
       val ref_email = h.readField("email")
       h.invoke("onSubmit")
@@ -102,7 +102,7 @@ class RegisterBranchesTest {
   // branch 6: api.createUser="error_422"
   @Test fun `onSubmit branch 6`() {
     runBranchTest(routes, mapOf<String, Any?>("createUser" to "error_422"), ::createRegisterBranchHarness) { h, rec ->
-      h.settle()
+      settleBeforeAct(h)
       rec.mark()
       h.invoke("onSubmit")
       settleUntilAnswered(h, rec, listOf("createUser"))
@@ -117,7 +117,7 @@ class RegisterBranchesTest {
   // branch 7: api.createUser="error_503"
   @Test fun `onSubmit branch 7`() {
     runBranchTest(routes, mapOf<String, Any?>("createUser" to "error_503"), ::createRegisterBranchHarness) { h, rec ->
-      h.settle()
+      settleBeforeAct(h)
       rec.mark()
       h.invoke("onSubmit")
       settleUntilAnswered(h, rec, listOf("createUser"))
@@ -135,7 +135,7 @@ class RegisterBranchesTest {
   // branch 1: arg.value=""
   @Test fun `onEmailChanged branch 1`() {
     runBranchTest(routes, mapOf<String, Any?>(), ::createRegisterBranchHarness) { h, rec ->
-      h.settle()
+      settleBeforeAct(h)
       rec.mark()
       h.invoke("onEmailChanged", "")
       h.settle()
@@ -150,7 +150,7 @@ class RegisterBranchesTest {
   // branch 2: arg.value="abc"
   @Test fun `onEmailChanged branch 2`() {
     runBranchTest(routes, mapOf<String, Any?>(), ::createRegisterBranchHarness) { h, rec ->
-      h.settle()
+      settleBeforeAct(h)
       rec.mark()
       h.invoke("onEmailChanged", "abc")
       h.settle()
@@ -165,7 +165,7 @@ class RegisterBranchesTest {
   // branch 3: arg.value="abc@example.com"
   @Test fun `onEmailChanged branch 3`() {
     runBranchTest(routes, mapOf<String, Any?>(), ::createRegisterBranchHarness) { h, rec ->
-      h.settle()
+      settleBeforeAct(h)
       rec.mark()
       h.invoke("onEmailChanged", "abc@example.com")
       h.settle()
@@ -180,7 +180,7 @@ class RegisterBranchesTest {
   // branch 4: arg.value="ａｂｃ@example.com"
   @Test fun `onEmailChanged branch 4`() {
     runBranchTest(routes, mapOf<String, Any?>(), ::createRegisterBranchHarness) { h, rec ->
-      h.settle()
+      settleBeforeAct(h)
       rec.mark()
       h.invoke("onEmailChanged", "ａｂｃ@example.com")
       h.settle()
@@ -197,7 +197,7 @@ class RegisterBranchesTest {
   // branch 1: arg.value="abcdefgh"
   @Test fun `onPasswordChanged branch 1`() {
     runBranchTest(routes, mapOf<String, Any?>(), ::createRegisterBranchHarness) { h, rec ->
-      h.settle()
+      settleBeforeAct(h)
       rec.mark()
       h.invoke("onPasswordChanged", "abcdefgh")
       h.settle()
@@ -212,7 +212,7 @@ class RegisterBranchesTest {
   // branch 2: arg.value="abc12345"
   @Test fun `onPasswordChanged branch 2`() {
     runBranchTest(routes, mapOf<String, Any?>(), ::createRegisterBranchHarness) { h, rec ->
-      h.settle()
+      settleBeforeAct(h)
       rec.mark()
       h.invoke("onPasswordChanged", "abc12345")
       h.settle()
@@ -227,7 +227,7 @@ class RegisterBranchesTest {
   // branch 3: arg.value="abc123!?wxyz"
   @Test fun `onPasswordChanged branch 3`() {
     runBranchTest(routes, mapOf<String, Any?>(), ::createRegisterBranchHarness) { h, rec ->
-      h.settle()
+      settleBeforeAct(h)
       rec.mark()
       h.invoke("onPasswordChanged", "abc123!?wxyz")
       h.settle()

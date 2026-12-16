@@ -1,0 +1,34 @@
+{
+  "type": "screen_spec",
+  "version": "1.0",
+  "metadata": {
+    "name": "Feed",
+    "displayName": "Feed",
+    "description": "A screen whose view model loads the feed once by itself, about 250 ms after it is made (past SETUP_QUIET_MS, before QUIET_MS), with the same request onRefresh sends."
+  },
+  "structure": {
+    "components": [{ "type": "Label", "id": "status_label", "description": "the load's status" }],
+    "layout": { "root": "feed_root", "children": ["status_label"] }
+  },
+  "dataFlow": {
+    "viewModel": {
+      "methods": [{ "name": "onRefresh", "description": "Loads the feed again, unless offline or already loading." }]
+    },
+    "repositories": [
+      { "name": "FeedRepository", "description": "the feed", "methods": [{ "name": "loadFeed", "endpoint": "GET /feed" }] }
+    ],
+    "apiEndpoints": [{ "method": "GET", "path": "/feed", "notes": "the feed" }]
+  },
+  "branchContracts": {
+    "methods": {
+      "onRefresh": {
+        "branches": [
+          { "when": {"api.loadFeed": "default"}, "then": {"api.loadFeed": "called", "data.status": "ready"} },
+          { "when": {"data.offline": true}, "then": {"api.loadFeed": "not-called", "data.status": "offline"} },
+          { "when": {"api.loadFeed": "error_500"}, "then": {"api.loadFeed": "called", "data.status": "failed"} },
+          { "when": {"data.loading": true}, "then": {"api.loadFeed": "not-called"} }
+        ]
+      }
+    }
+  }
+}

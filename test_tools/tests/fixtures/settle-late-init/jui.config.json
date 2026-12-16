@@ -1,0 +1,9 @@
+{
+  "spec_directory": "docs/screens/json",
+  "api_directory": "docs/api",
+  "platforms": {
+    "ios":     { "root": "ios" },
+    "android": { "root": "android" }
+  },
+  "mock": { "mockDir": "tests/mocks", "swagger": ["docs/api/openapi.json"] }
+}
