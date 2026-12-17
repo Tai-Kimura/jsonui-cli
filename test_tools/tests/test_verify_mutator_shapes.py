@@ -161,6 +161,103 @@ def test_same_file_callees():
     assert _callees(kt, "kotlin", "a") == [("b", 1, 6)]
 
 
+SWIFT_TYPED_CALLS = """final class FormViewModel {
+    func onSend() {
+        Task { @MainActor [weak self] in
+            let outcome = await Self.sendWith(mark: "m")
+            self?.show(outcome)
+        }
+        let label = Labels.title(for: 1)
+        Outside.check(label)
+        Outside.sendWith(mark: "x")
+    }
+    func show(_ value: Int) {
+    }
+    private static func sendWith(mark: String) async -> Int {
+        do {
+            return try verdict(of: 1)
+        } catch {
+            if case Failure.server(404, _) = error { return 1 }
+            return 0
+        }
+    }
+    private static func verdict(of code: Int) throws -> Int {
+        if code == 404 { return 1 }
+        return 0
+    }
+    func check(_ value: String) {
+    }
+}
+enum Labels {
+    static func title(for n: Int) -> String {
+        return "t"
+    }
+}
+struct Sibling {
+    static func sendWith(mark: String) -> Int {
+        return 0
+    }
+}
+"""
+
+KOTLIN_TYPED_CALLS = """class FormViewModel {
+    fun onSend() {
+        val m = Companion.markOf(1)
+        val t = Labels.title(m)
+        val o = FormViewModel.ownerMade()
+        Elsewhere.check(t)
+    }
+    fun check(t: String) {
+    }
+    companion object {
+        fun markOf(n: Int): String {
+            return "m"
+        }
+        fun ownerMade(): Int {
+            return 0
+        }
+    }
+}
+object Labels {
+    fun title(m: String): String {
+        return m
+    }
+}
+class Sibling {
+    companion object {
+        fun markOf(n: Int): String {
+            return ""
+        }
+    }
+}
+"""
+
+
+def test_same_file_callees_through_a_type_take_that_types_functions():
+    # Self.f / T.f (Swift) and Companion.f / T.f (Kotlin, T an object or a class with a companion) are calls into
+    # this file: only the functions of the type the receiver names. A type not declared here (Outside, Elsewhere)
+    # makes no callee even where the name is one of this file's functions (check, sendWith).
+    assert _callees(SWIFT_TYPED_CALLS, "swift", "onSend") == [
+        ("show", 1, 11), ("sendWith", 1, 13), ("title", 1, 29), ("verdict", 2, 21)]
+    assert _callees(KOTLIN_TYPED_CALLS, "kotlin", "onSend") == [
+        ("markOf", 1, 11), ("ownerMade", 1, 14), ("title", 1, 20)]
+
+
+def test_a_literal_in_a_static_helper_called_through_self_has_the_method_unit():
+    path = "Sources/X/FormViewModel.swift"
+    spec = {"metadata": {"name": "Form"}, "branchContracts": {"methods": {"onSend": {}}},
+            "unitContracts": [{"target": "FormViewModel"}]}
+    plan = _plan("ios", {path: SWIFT_TYPED_CALLS}, spec, [path])
+    sf = plan.files[path]
+    sites = M.find_sites(sf, [(s.body_open, s.body_close) for s in plan[path]])
+    # the 404 in the catch of the static helper onSend reaches through Self.sendWith: onSend's rows are chosen for it
+    literal = [s for s in sites if s.operator == "literal" and s.before == "404"]
+    assert [sf.line_of(s.start) for s in literal] == [17]
+    assert M.site_units(literal[0], plan[path]) == {"method:onSend": 1, "helper:FormViewModel": 0}
+    deeper = [s for s in sites if s.operator == "cond_negate" and s.before == "code == 404"]
+    assert M.site_units(deeper[0], plan[path]) == {"method:onSend": 2, "helper:FormViewModel": 0}
+
+
 # --- item 12: scopes that cannot be made ---
 
 def _plan(platform, sources, spec, paths, method_extents=None):

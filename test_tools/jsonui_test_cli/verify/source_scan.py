@@ -737,29 +737,94 @@ def class_extent(blocks: list[Block], class_name: str, language: str) -> list[tu
 
 
 _SAME_FILE_CALL = re.compile(r"(?<![\w.$#])(?:(?:self|this)\??\.)?([A-Za-z_]\w*)\s*\(")
+#: Kotlin / Swift: a call through a type: `Self.f(`, `Companion.f(`, `T.f(`, `Outer.Inner.f(` (the receivers, then the
+#: name). Only a receiver that names a type of the same file (or Self / Companion) makes a callee (07 §1.2).
+_TYPE_CALL = re.compile(r"(?<![\w.$#])((?:[A-Za-z_]\w*[?!]?\.)+)([A-Za-z_]\w*)\s*\(")
+
+
+def _type_of(blocks: list[Block], i: int | None) -> int | None:
+    """The index of the nearest block of kind "type" that encloses block i (i itself excluded)."""
+    p = blocks[i].parent if i is not None else None
+    while p is not None and blocks[p].kind != "type":
+        p = blocks[p].parent
+    return p
+
+
+def _is_companion(code: str, blocks: list[Block], i: int) -> bool:
+    return blocks[i].kind == "type" and _COMPANION.search(code[blocks[i].head_start:blocks[i].open]) is not None
+
+
+def _receiver_types(code: str, blocks: list[Block], language: str, caller: int, receivers: list[str]) -> set[int]:
+    """The type blocks a call's receivers name, seen from the caller's block: Self is the caller's type (every body of
+    that name: a Swift extension adds one), Companion the companion object of a type around the caller, T every type
+    of that name in the file (after a receiver, only those directly inside it). A Kotlin T also brings its companion
+    (`T.f()` calls the companion's f). Empty when a receiver is not one of these: the call is not into this file."""
+    types = [i for i, b in enumerate(blocks) if b.kind == "type"]
+    found: set[int] | None = None
+    for n, name in enumerate(receivers):
+        if name == "Self" and n == 0 and language == "swift":
+            t = _type_of(blocks, caller)
+            found = {i for i in types if t is not None and blocks[i].name == blocks[t].name}
+        elif name == "Companion" and language == "kotlin":
+            if n == 0:
+                around, t = set(), _type_of(blocks, caller)
+                while t is not None:
+                    around.add(t)
+                    t = _type_of(blocks, t)
+            else:
+                around = found or set()
+            found = {i for i in types if _is_companion(code, blocks, i) and _type_of(blocks, i) in around}
+        elif name[:1].isupper():
+            found = {i for i in types if blocks[i].name == name and (n == 0 or _type_of(blocks, i) in (found or ()))}
+            if language == "kotlin" and n == len(receivers) - 1:
+                found |= {i for i in types if _is_companion(code, blocks, i) and _type_of(blocks, i) in found}
+        else:
+            return set()
+        if not found:
+            return set()
+    return found or set()
 
 
 def same_file_callees(source: str, code: str, blocks: list[Block], language: str,
                       roots: list[FunctionExtent]) -> list[tuple[FunctionExtent, int]]:
     """The functions of the same file the roots call, breadth first, with their depth (07 §1.2): the roots are depth
-    0 and are not returned; a function is visited once (recursion stops); order (depth, body_open)."""
+    0 and are not returned; a function is visited once (recursion stops); order (depth, body_open).
+
+    A bare call or one through self / this takes every function of that name. In Kotlin and Swift a call through a
+    type (`Self.f(`, `Companion.f(`, `T.f(` with T a type of this file) takes only the functions of that name whose
+    nearest enclosing type is the one named (_receiver_types); a receiver that names no type of the file takes none."""
     by_name: dict[str, list[FunctionExtent]] = {}
     for f in function_extents(source, code, blocks, language):
         by_name.setdefault(f.name, []).append(f)
+    block_at = {b.open: i for i, b in enumerate(blocks)}
     seen = {(f.decl_start, f.body_open) for f in roots}
     queue: list[tuple[FunctionExtent, int]] = [(f, 0) for f in roots]
     found: list[tuple[FunctionExtent, int]] = []
     head = 0
+
+    def take(g: FunctionExtent, depth: int) -> None:
+        key = (g.decl_start, g.body_open)
+        if key in seen:
+            return
+        seen.add(key)
+        queue.append((g, depth + 1))
+        found.append((g, depth + 1))
+
     while head < len(queue):
         f, depth = queue[head]
         head += 1
         for m in _SAME_FILE_CALL.finditer(code, f.body_open + 1, f.body_close):
             for g in by_name.get(m.group(1), ()):
-                key = (g.decl_start, g.body_open)
-                if key in seen:
-                    continue
-                seen.add(key)
-                queue.append((g, depth + 1))
-                found.append((g, depth + 1))
+                take(g, depth)
+        if language not in ("kotlin", "swift"):
+            continue
+        for m in _TYPE_CALL.finditer(code, f.body_open + 1, f.body_close):
+            receivers = [r.rstrip("?!") for r in m.group(1).split(".")[:-1]]
+            if receivers in (["self"], ["this"]) or m.group(2) not in by_name:
+                continue
+            targets = _receiver_types(code, blocks, language, block_at.get(f.body_open), receivers)
+            for g in by_name[m.group(2)]:
+                if _type_of(blocks, block_at.get(g.body_open)) in targets:
+                    take(g, depth)
     found.sort(key=lambda item: (item[1], item[0].body_open))
     return found
