@@ -208,11 +208,13 @@ def kotlin_row_watch(record_path: str, nested_name: str) -> str:
     """The rule a unit test class gets (07 §6.5): it sets the mark when each test starts — before @Before — to
     "<simple name of the running class>#<method name>" and clears it when the test has finished (after @After). The
     mark does not depend on the test's body, so a backticked name, an expression body (`= runTest { }`, or with no
-    braces at all) is marked as a plain one. Named per class as kotlin_row_clear (juiMutantRowClear_<8 hex>)."""
+    braces at all) is marked as a plain one. The method name is cut at its first "[": a Parameterized runner (and
+    Robolectric with several SDKs) reports "name[0]", where the run's results drop the suffix and the mark must match
+    them; a JVM name holds no "[", backticked or not. Named per class as kotlin_row_clear (juiMutantRowClear_<8 hex>)."""
     tag = hashlib.sha1(f"{record_path}#{nested_name}".encode("utf-8")).hexdigest()[:8]
     return (f' @get:org.junit.Rule val juiMutantRowClear_{tag} = object : org.junit.rules.TestWatcher() {{'
             ' override fun starting(description: org.junit.runner.Description) { System.setProperty("jui.mutant.row",'
-            ' (description.testClass?.simpleName ?: "") + "#" + description.methodName) }'
+            ' (description.testClass?.simpleName ?: "") + "#" + description.methodName.substringBefore("[")) }'
             ' override fun finished(description: org.junit.runner.Description) {'
             ' System.clearProperty("jui.mutant.row") } };')
 

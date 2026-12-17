@@ -401,6 +401,56 @@ def test_kotlin_unit_tests_of_every_head_shape_are_marked(tmp_path):
         assert reached[refs[n]].entries == {10, k}, (n, reached[refs[n]])   # its own call and its @Before
 
 
+KOTLIN_PARAMETERIZED = """package probe
+
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.junit.runners.Parameterized
+
+@RunWith(Parameterized::class)
+class TableTest(private val k: Int) {
+  companion object {
+    @JvmStatic @Parameterized.Parameters fun data(): List<Array<Any>> = listOf(arrayOf<Any>(21), arrayOf<Any>(22))
+  }
+  @Test fun row() {
+    Code.f(k)
+  }
+}
+"""
+
+
+def test_kotlin_parameterized_tests_are_marked_by_their_declared_name(tmp_path):
+    """Parameterized names its tests "row[0]", "row[1]"; the run's results drop the "[n]", so the mark is "TableTest#row"
+    and the reach holds both rows' calls (not an empty reach, which would read as reaching nothing)."""
+    from tests import _android_runtime as ar
+    from tests import _toolchain as tc
+    compiler_cp, target_cp = ar.classpath()
+    tests, got = ms.mark_unit_tests(KOTLIN_PARAMETERIZED, "kotlin")
+    assert got == {("TableTest", "row")}
+    tag = ms.file_tag("app/src/main/java/probe/Code.kt")
+    code = ("package probe\n\nobject Code {\n"
+            f"    fun f(k: Int): Int {{ JuiMutant_{tag}.on(-k); return k }}\n}}\n\n"
+            "fun main() {\n"
+            "    val r = org.junit.runner.JUnitCore.runClasses(TableTest::class.java)\n"
+            '    println("RUN " + r.runCount + " FAIL " + r.failureCount)\n}\n' + ms.kotlin_switch(tag, tmp_path, set()))
+    (tmp_path / "Code.kt").write_text(code, encoding="utf-8")
+    (tmp_path / "Tests.kt").write_text(tests, encoding="utf-8")
+    out = tmp_path / "out"
+    done = subprocess.run([str(tc.JAVA), "-cp", compiler_cp, "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler", "-Werror",
+                           "-no-stdlib", "-cp", target_cp, "-d", str(out), str(tmp_path / "Code.kt"),
+                           str(tmp_path / "Tests.kt")], capture_output=True, text=True, timeout=900)
+    assert done.returncode == 0, (done.stdout + done.stderr)[-3000:]
+    reach = tmp_path / "reach.tsv"
+    reach.write_text("", encoding="utf-8")
+    ms.write_control(tmp_path, 0, reach)
+    r = subprocess.run([str(tc.JAVA), "-cp", f"{out}:{target_cp}", "probe.CodeKt"], capture_output=True, text=True,
+                       timeout=300)
+    assert "RUN 2 FAIL 0" in r.stdout, r.stdout + r.stderr[-2000:]
+    assert {"TableTest#row\t-21", "TableTest#row\t-22"} <= set(reach.read_text(encoding="utf-8").splitlines())
+    ref = T(container="probe.TableTest", name="row")
+    assert ms.read_reach(reach, [ref], "android")[ref].entries == {21, 22}
+
+
 SWIFT_TWO_CLASSES = """import XCTest
 @testable import Lib
 
