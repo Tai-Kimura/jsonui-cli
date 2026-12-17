@@ -71,6 +71,7 @@ class Context:
     #: the talk probes report skipped.
     transcripts: Path | None = None
     _talk: dict | None = None
+    _receipts: list | None = None
 
 
 def _help_options(text: str) -> set[str]:
@@ -224,6 +225,13 @@ TALK_FILES = 80
 TALK_BYTES = 256 * 1_048_576
 TALK_FILE_BYTES = 16 * 1_048_576
 TALK_KEEP = 40
+#: The pairing (talk_msg_id's both_sides): each msg_id sent in the window is looked for among the receiver records of
+#: the last PAIR_DAYS days, every file whole (12-17: 2300 files, 9.3 GB, 9 s with this needle). A receipt within PAIR_S
+#: seconds of a send is a candidate for its other side (measured 12-01..14: 2816 of 2816 pairs, the receipt 0.2 s
+#: before the sender's result): candidates with no msg_id in common are false (the key changed, red); no candidate at
+#: all is "unseen" (no evidence: 12-14..17 no session sent one, and the window read only the senders' files).
+PAIR_DAYS = 14
+PAIR_S = 120
 #: the kinds read from every file of the window (_week_needle picks their lines). The coordinator's records (the
 #: parent's send to a subagent) are only in subagents' files, which sort after the large main transcripts: the byte
 #: budget ran out before them and read as "unseen" (ticket 2026-11-09-cc-dependency-watch-red: 41 records on 11-08,
@@ -244,8 +252,8 @@ _ENVELOPE = re.compile(r'^<cross-session-message\b[^>]*\bfrom-name="[^"]*"[^>]*>
 
 
 def _kinds() -> dict:
-    return {"sends": [], "results": [], "peer": [], "queued": [], "child": [], "coordinator": [], "enqueue": [],
-            "agent_msg": [], "denied": [], "skills": [], "skill_results": []}
+    return {"sends": [], "results": [], "result_at": [], "peer": [], "queued": [], "child": [], "coordinator": [],
+            "enqueue": [], "agent_msg": [], "denied": [], "skills": [], "skill_results": []}
 
 
 def _take(r: dict, got: dict, sends: set, skills: set) -> None:
@@ -264,6 +272,9 @@ def _take(r: dict, got: dict, sends: set, skills: set) -> None:
         for b in content if isinstance(content, list) else []:
             if isinstance(b, dict) and b.get("type") == "tool_result" and b.get("tool_use_id") in sends:
                 got["results"].append(r.get("toolUseResult"))
+                mid = (r.get("toolUseResult") or {}).get("msg_id") if isinstance(r.get("toolUseResult"), dict) else None
+                if isinstance(mid, str):
+                    got["result_at"].append((mid, _epoch(r.get("timestamp"))))
             if isinstance(b, dict) and b.get("type") == "tool_result" and b.get("tool_use_id") in skills:
                 got["skill_results"].append(r.get("toolUseResult"))
             if isinstance(b, dict) and b.get("type") == "tool_result":   # an auto mode denial (viz/denials.py)
@@ -290,6 +301,59 @@ def _take(r: dict, got: dict, sends: set, skills: set) -> None:
             got["enqueue"].append(c)
         elif c.startswith("<agent-message"):
             got["agent_msg"].append(c)
+
+
+def _epoch(ts) -> float | None:
+    """A record's ISO timestamp ("2026-12-14T03:43:57.068Z") as epoch seconds; None when absent or not a time."""
+    if not isinstance(ts, str):
+        return None
+    import datetime as dt
+    try:
+        return dt.datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def _receipt_needle(line: bytes) -> bool:
+    return b'"msg_id"' in line and b'"origin"' in line
+
+
+def _receipts_scan(ctx: Context) -> list:
+    """Every receiver record of the last PAIR_DAYS days, whole files: (origin.msg_id, epoch of the record) of a peer
+    message read (an isMeta user record's origin or a queued_command attachment's; not a subagent's; the bridge's
+    carry no msg_id).
+    The other side of a send is another session's file, often past the talk window's newest files: the pairing looks
+    for each sent msg_id here (ticket 2026-12-17-cc-dependency-watch-red)."""
+    if ctx._receipts is not None:
+        return ctx._receipts
+    import os
+    import time
+    root, since = Path(ctx.transcripts), time.time() - PAIR_DAYS * 86_400
+    got: list = []
+    for pattern in ("*/*.jsonl", "*/*/subagents/**/agent-*.jsonl"):
+        for f in root.glob(pattern):
+            try:
+                if f.is_symlink() or f.lstat().st_mtime < since:
+                    continue
+                fd = os.open(f, os.O_RDONLY | os.O_NOFOLLOW)
+                with os.fdopen(fd, "rb") as fh:
+                    for line in fh:
+                        if not _receipt_needle(line):
+                            continue
+                        try:
+                            r = json.loads(line)
+                        except ValueError:
+                            continue
+                        o = r.get("origin") if r.get("type") == "user" else None
+                        if r.get("type") == "attachment" and (r.get("attachment") or {}).get("type") == "queued_command":
+                            o = r["attachment"].get("origin")
+                        if (isinstance(o, dict) and o.get("kind") == "peer" and not o.get("senderTaskId")
+                                and isinstance(o.get("msg_id"), str)):
+                            got.append((o["msg_id"], _epoch(r.get("timestamp"))))
+            except OSError:
+                continue
+    ctx._receipts = got
+    return got
 
 
 def _week_needle(line: bytes) -> bool:
@@ -353,6 +417,7 @@ def _talk_scan(ctx: Context) -> dict | None:
     # the pairing reads every msg_id of the window: the newest 40 sent and the newest 40 received are mostly not the
     # same messages (the other side of a send is another session's file)
     talk["sent_ids"] = {r["msg_id"] for r in every["results"] if isinstance(r, dict) and isinstance(r.get("msg_id"), str)}
+    talk["sent_at"] = dict(every["result_at"])
     talk["seen_ids"] = {o.get("msg_id") for o in every["peer"] + [a["origin"] for a in every["queued"]
                                                                   if a["origin"].get("kind") == "peer"]
                         if isinstance(o.get("msg_id"), str)}
@@ -418,7 +483,25 @@ def talk_msg_id(ctx: Context):
     seen = {o.get("msg_id") for o in origins if isinstance(o.get("msg_id"), str)}
     return {"result_has_msg_id": bool(sent), "origin_has_msg_id": bool(seen),
             "uuid_like": _all_any(sorted(sent | seen), lambda v: re.fullmatch(r"[0-9a-f-]{36}", v) is not None),
-            "both_sides": bool(ctx._talk["sent_ids"] & ctx._talk["seen_ids"]) if sent and seen else "unseen"}
+            "both_sides": _both_sides(ctx) if sent else "unseen"}
+
+
+def _both_sides(ctx: Context):
+    """True: a msg_id sent in the window is on a receiver record of the last PAIR_DAYS days. False: receipts within
+    PAIR_S of a send, none with its msg_id. "unseen": no receipt near any send (no evidence either way)."""
+    sent_at = ctx._talk["sent_at"]
+    receipts = _receipts_scan(ctx)
+    if set(sent_at) & ({m for m, _ in receipts} | ctx._talk["seen_ids"]):
+        return True
+    sends = sorted(t for t in sent_at.values() if t is not None)
+    import bisect
+    for _m, t in receipts:
+        if t is None:
+            continue
+        i = bisect.bisect_left(sends, t - PAIR_S)
+        if i < len(sends) and sends[i] <= t + PAIR_S:
+            return False
+    return "unseen"
 
 
 #: The blocks a queued prompt holds when it is not a string, and viz reads (history.py: the words and the pictures).

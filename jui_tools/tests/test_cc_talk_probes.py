@@ -33,7 +33,7 @@ MID = "0b7c1f2a-1111-4222-8333-444455556666"
 
 
 def records():
-    return {
+    return _stamped({
         "send": {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "toolu_1", "name": "SendMessage",
                                                                "input": {"to": "peer-b", "message": "本文", "summary": "要約"}}]}},
         "result": {"type": "user", "toolUseResult": {"success": True, "msg_id": MID},
@@ -48,7 +48,18 @@ def records():
         "enqueue": {"type": "queue-operation", "operation": "enqueue",
                     "content": '<cross-session-message from="uds:/tmp/s/1.sock" from-name="peer-a">\n本文\n</cross-session-message>'},
         "agent_msg": {"type": "queue-operation", "operation": "enqueue", "content": '<agent-message from="a1b2c3">\n報告\n</agent-message>'},
-    }
+    })
+
+
+#: every record carries the CLI's ISO timestamp; the receipt is read 0.2 s before the sender's result (measured 12-01..14)
+AT = "2026-12-14T03:43:57.068Z"
+RECEIPT_AT = "2026-12-14T03:43:56.898Z"
+
+
+def _stamped(recs: dict) -> dict:
+    for kind, r in recs.items():
+        r["timestamp"] = RECEIPT_AT if kind in ("peer", "queued") else AT
+    return recs
 
 
 def folder(tmp_path, recs) -> Path:
@@ -284,3 +295,44 @@ def test_a_prompt_with_no_origin_is_not_read_whatever_it_holds():
     """The scan keeps only records with an origin; this says so of the test on its own."""
     assert P._queued_prompt_is_read({"prompt": "x"}) is False
     assert P._queued_prompt_is_read({"prompt": "x", "origin": "human"}) is False
+
+
+# ---- the pairing past the window (ticket 2026-12-17-cc-dependency-watch-red: 61 sent and 61 read in the window, none of
+# them the same message — the other sides were in older files; no session had sent one since 12-14) -----------------
+OTHER = "ffffffff-1111-4222-8333-444455556666"
+
+
+def test_a_match_only_past_the_window_is_both_sides(tmp_path, monkeypatch):
+    """(a) The window reads the newest file only (the sender's); the receipt is in an older session's file: true."""
+    monkeypatch.setattr(P, "TALK_FILES", 1)
+    r = records()
+    projects = _files(tmp_path, [[r["peer"]], [r["send"], r["result"]]])
+    ctx = _ctx(projects)
+    got = P.talk_msg_id(ctx)
+    assert not (ctx._talk["sent_ids"] & ctx._talk["seen_ids"])      # the window alone has no pair
+    assert got["both_sides"] is True
+
+
+def test_msg_ids_that_really_differ_are_false_and_red(tmp_path):
+    """(b) The receipt of the send (read 0.2 s before its result) carries another msg_id: false, a move the watcher
+    files."""
+    r = records()
+    r["peer"]["origin"]["msg_id"] = OTHER
+    projects = _files(tmp_path, [[r["peer"]], [r["send"], r["result"]]])
+    got = P.talk_msg_id(_ctx(projects))
+    assert got["both_sides"] is False
+    assert W.worse(GREEN["talk_msg_id"], got)
+
+
+def test_no_receipt_near_any_send_is_unseen_not_red(tmp_path):
+    """(c) Receipts of other messages only, hours from every send (or none at all): no evidence either way — unseen,
+    which the watcher does not file (the other keys keep their own rules: no receipt at all is origin_has_msg_id
+    false, as before)."""
+    r = records()
+    far = json.loads(json.dumps(r["peer"]))
+    far["origin"]["msg_id"] = OTHER
+    far["timestamp"] = "2026-12-14T09:00:00.000Z"
+    for name, recs in (("far", [[far], [r["send"], r["result"]]]), ("none", [[r["send"], r["result"]]])):
+        got = P.talk_msg_id(_ctx(_files(tmp_path / name, recs)))
+        assert got["both_sides"] == "unseen", name
+        assert not W.worse(GREEN["talk_msg_id"]["both_sides"], got["both_sides"]), name
