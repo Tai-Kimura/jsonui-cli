@@ -181,12 +181,23 @@ module ComposeStubUniverse
           onClick: () -> Unit
       ): Modifier = this
       enum class PointerEventPass { Initial, Main, Final }
-      class PointerInputChange { fun consume() {}; val pressed: Boolean = false }
+      class PointerId
+      // AwaitPointerEventScope.size / extendedTouchPadding (IntSize / Size in Compose): own names, so a spec that
+      // declares its own IntSize next to this universe does not redeclare it.
+      class PointerScopeSize
+      class PointerTouchPadding
+      class PointerInputChange {
+          fun consume() {}; val pressed: Boolean = false; val isConsumed: Boolean = false
+          val id: PointerId = PointerId(); val position: Offset = Offset(0f, 0f)
+      }
+      fun PointerInputChange.isOutOfBounds(size: PointerScopeSize, extendedTouchPadding: PointerTouchPadding): Boolean = false
       class PointerEvent(val changes: List<PointerInputChange>)
       fun PointerEvent.calculateZoom(): Float = 1f
-      interface ViewConfiguration { val longPressTimeoutMillis: Long }
+      interface ViewConfiguration { val longPressTimeoutMillis: Long; val touchSlop: Float }
       interface AwaitPointerEventScope {
           val viewConfiguration: ViewConfiguration
+          val size: PointerScopeSize
+          val extendedTouchPadding: PointerTouchPadding
           suspend fun awaitPointerEvent(pass: PointerEventPass = PointerEventPass.Main): PointerEvent
           suspend fun <T> withTimeout(timeMillis: Long, block: suspend AwaitPointerEventScope.() -> T): T
       }
@@ -198,6 +209,8 @@ module ComposeStubUniverse
       suspend fun AwaitPointerEventScope.waitForUpOrCancellation(pass: PointerEventPass = PointerEventPass.Main): PointerInputChange? = null
       class Offset(val x: Float, val y: Float) {
           operator fun plus(other: Offset): Offset = this
+          operator fun minus(other: Offset): Offset = this
+          fun getDistance(): Float = 0f
           companion object { val Zero = Offset(0f, 0f) }
       }
       // KotlinJsonUI's jsonUIPanGesture (>= 2.65.0): onPan is emitted as this, never as a bare detectDragGestures.

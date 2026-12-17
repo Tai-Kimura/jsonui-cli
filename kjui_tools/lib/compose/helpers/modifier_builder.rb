@@ -1489,6 +1489,17 @@ module KjuiTools
           # (measured, API 35 emulator, conformance-host
           # InteractionGateProbeTest). gesture_gate: `false` emits no long
           # press; a binding gates it where it fires.
+          #
+          # The wait is cancelled — no long press — by the rules
+          # detectTapGestures and combinedClickable keep: the finger that went
+          # down lifts or goes away, moves past the touch slop from where it
+          # went down, leaves the node, or the event is consumed by someone
+          # else (read in the Final pass: a scrolling parent consumes in the
+          # Main pass, after Initial). Without them a slow scroll over the node
+          # fired the press on time alone and the consume after it stopped the
+          # scroll (ticket kjui-long-press-fires-during-scroll; measured, API 35
+          # emulator, conformance-host LongPressScrollProbeTest). The Dynamic
+          # twin is ModifierBuilder.applyLongPressable.
           interaction = gesture_gate(json_data)
           return [] if interaction == 'false'
 
@@ -1503,13 +1514,17 @@ module KjuiTools
           gesture = <<~KOTLIN.rstrip
             .pointerInput(data) {
                 awaitEachGesture {
-                    awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                     val longPressed = try {
                         withTimeout(viewConfiguration.longPressTimeoutMillis) {
-                            var event: PointerEvent
-                            do {
-                                event = awaitPointerEvent(PointerEventPass.Initial)
-                            } while (event.changes.any { it.pressed })
+                            while (true) {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                if (!change.pressed) break
+                                if ((change.position - down.position).getDistance() > viewConfiguration.touchSlop) break
+                                if (change.isOutOfBounds(size, extendedTouchPadding)) break
+                                if (awaitPointerEvent(PointerEventPass.Final).changes.any { it.isConsumed }) break
+                            }
                         }
                         false
                     } catch (_: PointerEventTimeoutCancellationException) {

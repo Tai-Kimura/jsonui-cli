@@ -137,6 +137,7 @@ module KjuiTools
                                  "import androidx.compose.ui.input.pointer.PointerEvent",
                                  "import androidx.compose.ui.input.pointer.PointerEventPass",
                                  "import androidx.compose.ui.input.pointer.PointerEventTimeoutCancellationException",
+                                 "import androidx.compose.ui.input.pointer.isOutOfBounds",
                                  "import androidx.compose.ui.input.pointer.pointerInput"],
             # tapBackground on a node with a click: the watched press
             # (ModifierBuilder.background_stage).

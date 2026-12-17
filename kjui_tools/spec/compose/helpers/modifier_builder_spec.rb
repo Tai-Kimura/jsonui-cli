@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'compose/helpers/modifier_builder'
+require 'compose/helpers/import_manager'
 require 'compose/helpers/resource_resolver'
 require 'set'
 require_relative '../../support/kotlin_compiler'
@@ -949,6 +950,29 @@ RSpec.describe KjuiTools::Compose::Helpers::ModifierBuilder do
       # Remaining events consumed so the inner onClick does not also fire
       expect(gesture).to include('it.consume()')
       expect(imports).to include(:long_press_gesture)
+    end
+
+    # ticket kjui-long-press-fires-during-scroll: the wait only watched for
+    # the finger to lift, so a slow scroll fired the press on time alone and
+    # the consume after it stopped the scroll. The rules detectTapGestures
+    # and combinedClickable keep end the wait with no press (measured, API 35
+    # emulator, KotlinJsonUI conformance-host LongPressScrollProbeTest).
+    it 'ends the wait with no press on a lift, a lost finger, the slop, leaving the node or a consume' do
+      imports = Set.new
+      gesture = described_class.build_long_pressable({ 'onLongPress' => '@{onHold}' }, imports).first
+      wait = gesture[/withTimeout\(viewConfiguration\.longPressTimeoutMillis\) \{(.*?)\} catch/m, 1]
+
+      expect(gesture).to include('val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)')
+      expect(wait).to include('val change = event.changes.firstOrNull { it.id == down.id } ?: break')
+      expect(wait).to include('if (!change.pressed) break')
+      expect(wait).to include('if ((change.position - down.position).getDistance() > viewConfiguration.touchSlop) break')
+      expect(wait).to include('if (change.isOutOfBounds(size, extendedTouchPadding)) break')
+      # a scrolling parent consumes in the Main pass, after Initial
+      expect(wait).to include('if (awaitPointerEvent(PointerEventPass.Final).changes.any { it.isConsumed }) break')
+      expect(wait).not_to include('while (event.changes.any { it.pressed })')
+      expect(imports).to include(:long_press_gesture)
+      expect(KjuiTools::Compose::Helpers::ImportManager.get_imports_map[:long_press_gesture])
+        .to include('import androidx.compose.ui.input.pointer.isOutOfBounds')
     end
 
     it 'returns no modifiers without onLongPress' do
