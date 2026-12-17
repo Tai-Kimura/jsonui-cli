@@ -122,7 +122,7 @@ def test_android_the_delay_decides_the_order_and_settle_waits(built, slow, order
 
 def test_android_control_a_settle_that_does_not_wait_reads_before_the_arrival(tmp_path):
     runtime = bt.KOTLIN_RUNTIME
-    quiet = "      if (BranchDeliveries.pending(now) == 0 && quietFor >= BranchDeliveries.QUIET_MS) return\n"
+    quiet = "      if (BranchDeliveries.pending(now) == 0 && quietFor >= BranchDeliveries.currentQuietMs(now)) return\n"
     assert runtime.count(quiet) == 1
     got = _run(_build(tmp_path / "nowait", runtime.replace(quiet, "      return\n"), CONTROL_DELAY_MS), "a")
     # The control's claim is that a settle without its wait reads before the
@@ -130,7 +130,15 @@ def test_android_control_a_settle_that_does_not_wait_reads_before_the_arrival(tm
     # magnitude past one drain slice. Whether B (no delay) has landed by then
     # is the machine's speed, not the claim: `ORDER == "b"` read that and
     # went red where B's round trip outran the probe's 50 ms gap.
-    assert "ORDER" in got and "a" not in got["ORDER"].split(","), got
+    #
+    # A comes back as "a" or, past OkHttp's 10 s read timeout (shorter than
+    # CONTROL_DELAY_MS), as "!a": either is A's outcome, so either says the
+    # settle read after it. Reading only "a" let a settle that still waited
+    # (WAITED 20414, ORDER "b,!a") pass the control. And a settle without its
+    # wait returns at once (WAITED ~100 ms), far inside half the delay.
+    assert "ORDER" in got, got
+    assert not {"a", "!a"} & set(got["ORDER"].split(",")), got
+    assert int(got["WAITED"]) < CONTROL_DELAY_MS // 2, got
 
 
 def test_android_past_the_budget_settle_fails_by_name(tmp_path):
