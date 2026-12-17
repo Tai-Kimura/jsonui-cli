@@ -204,6 +204,19 @@ def kotlin_row_clear(record_path: str, nested_name: str) -> str:
             ' { override fun after() { System.clearProperty("jui.mutant.row") } };')
 
 
+def kotlin_row_watch(record_path: str, nested_name: str) -> str:
+    """The rule a unit test class gets (07 §6.5): it sets the mark when each test starts — before @Before — to
+    "<simple name of the running class>#<method name>" and clears it when the test has finished (after @After). The
+    mark does not depend on the test's body, so a backticked name, an expression body (`= runTest { }`, or with no
+    braces at all) is marked as a plain one. Named per class as kotlin_row_clear (juiMutantRowClear_<8 hex>)."""
+    tag = hashlib.sha1(f"{record_path}#{nested_name}".encode("utf-8")).hexdigest()[:8]
+    return (f' @get:org.junit.Rule val juiMutantRowClear_{tag} = object : org.junit.rules.TestWatcher() {{'
+            ' override fun starting(description: org.junit.runner.Description) { System.setProperty("jui.mutant.row",'
+            ' (description.testClass?.simpleName ?: "") + "#" + description.methodName) }'
+            ' override fun finished(description: org.junit.runner.Description) {'
+            ' System.clearProperty("jui.mutant.row") } };')
+
+
 _JUNIT4_IMPORT = re.compile(r"^\s*import\s+org\.junit\.(Test|\*)\s*;?\s*$", re.M)
 _JUPITER_IMPORT = re.compile(r"^\s*import\s+org\.junit\.jupiter\.api\.(Test|\*)(\s+as\s+\w+)?\s*;?\s*$", re.M)
 
@@ -281,8 +294,9 @@ def mark_generated_tests(text: str, language: str, record_path: str = "") -> tup
 
 
 def mark_unit_tests(text: str, language: str, record_path: str = "") -> tuple[str, set[tuple[str, str]]]:
-    """A unit test file (an ExpectedUnit site) with the row mark at the start of each test body and, in Kotlin, the
-    clearing rule once in each class that got a mark (07 §6.5). Returns (text, {(class, name)} that got a mark)."""
+    """A unit test file (an ExpectedUnit site) with its row marks (07 §6.5). Kotlin: the rule of kotlin_row_watch once
+    in each class that holds a test (the test's body is not touched); Swift: the mark at the start of each test body.
+    Returns (text, {(class, name)} that got a mark)."""
     from ..unit_contracts import _kotlin_test_funs, _swift_tests, _without_comments
     from .source_scan import blocks, class_bodies, mask
     marked: set[tuple[str, str]] = set()
@@ -294,20 +308,15 @@ def mark_unit_tests(text: str, language: str, record_path: str = "") -> tuple[st
         ruled: set[int] = set()
         for m in _kotlin_test_funs(_without_comments(text, nested_blocks=True)):
             name = m.group("name")
-            body = next((b for b in bl if b.kind == "func" and b.name == name and b.head_start <= m.start() < b.open),
-                        None)
-            if body is None:
+            # the class the test is declared in: the innermost block around its head must be a named type body
+            around = [i for i, b in enumerate(bl) if b.open < m.start() < b.close]
+            owner_i = max(around, key=lambda i: bl[i].open) if around else None
+            if owner_i is None or bl[owner_i].kind != "type" or not bl[owner_i].name:
                 continue
-            parent = body.parent
-            while parent is not None and bl[parent].kind != "type":
-                parent = bl[parent].parent
-            if parent is None or not bl[parent].name:
-                continue
-            owner = bl[parent]
-            positions.append((body.open, kotlin_mark(owner.name, name)))
+            owner = bl[owner_i]
             if owner.open not in ruled:
                 ruled.add(owner.open)
-                positions.append((owner.open, kotlin_row_clear(record_path, _nested_name(bl, parent))))
+                positions.append((owner.open, kotlin_row_watch(record_path, _nested_name(bl, owner_i))))
             marked.add((owner.name, name))
     elif language == "swift":
         bl = blocks(mask(text, "swift"), "swift")

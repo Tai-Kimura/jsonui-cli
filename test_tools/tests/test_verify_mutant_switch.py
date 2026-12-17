@@ -98,8 +98,9 @@ def test_the_marks_of_the_unit_tests():
     kt = (APP / "android/app/src/test/java/com/example/unittests/PasswordStrengthContractTest.kt").read_text("utf-8")
     marked, got = ms.mark_unit_tests(kt, "kotlin")
     assert len(got) == 4 and marked.count("\n") == kt.count("\n")
-    assert ' System.setProperty("jui.mutant.row", "PasswordStrengthContractTest#empty_is_none");' in marked
-    assert marked.count("jui.mutant.row") == 4 + 1 and marked.count("juiMutantRowClear") == 1
+    # Kotlin: one rule in the class sets and clears the mark; the test bodies are not touched (07 §6.5)
+    assert "{" + ms.kotlin_row_watch("", "PasswordStrengthContractTest") in marked
+    assert marked.count("jui.mutant.row") == 2 and marked.count("juiMutantRowClear") == 1
     sw = (APP / "ios/Tests/Unit/ApiClientContractTests.swift").read_text("utf-8")
     marked, got = ms.mark_unit_tests(sw, "swift")
     assert len(got) == 2 and marked.count("\n") == sw.count("\n")
@@ -110,8 +111,9 @@ def test_names_are_escaped_and_a_test_without_a_class_is_not_marked():
     assert ms.kotlin_mark("T", 'a "b" $c\\') == ' System.setProperty("jui.mutant.row", "T#a \\"b\\" \\$c\\\\");'
     k = "import org.junit.Test\n\nclass T {\n    @Test fun inside() {\n    }\n}\n@Test fun loose() {\n}\n"
     marked, got = ms.mark_unit_tests(k, "kotlin")
-    assert '@Test fun inside() { System.setProperty("jui.mutant.row", "T#inside");' in marked
+    assert "class T {" + ms.kotlin_row_watch("", "T") + "\n    @Test fun inside() {\n" in marked
     assert got == {("T", "inside")}                                   # loose got no mark: its reach is unknown
+    assert "@Test fun loose() {\n" in marked
     assert ms.swift_mark('C"', "t\\x") == (' UserDefaults.standard.register(defaults: ["JuiMutantRow": "C\\"/t\\\\x"]);'
                                           ' defer { UserDefaults.standard.register(defaults: ["JuiMutantRow": ""]) };')
 
@@ -301,8 +303,8 @@ class BTest {
 
 
 def test_kotlin_marks_are_cleared_after_each_test(tmp_path):
-    """After ATest's last test, BTest's @Before and the next test's field run unmarked: what they reach goes to every
-    test (the empty mark), never to the previous test only. @After keeps its test's mark."""
+    """The rule marks a test from its start to its end: @Before and @After carry the test's mark, never the previous
+    test's. A field runs when JUnit makes the instance, before any rule: unmarked, so it goes to every test."""
     from tests import _android_runtime as ar
     from tests import _toolchain as tc
     compiler_cp, target_cp = ar.classpath()
@@ -328,13 +330,75 @@ def test_kotlin_marks_are_cleared_after_each_test(tmp_path):
                        timeout=300)
     assert "RUN 3 FAIL 0" in r.stdout, r.stdout + r.stderr[-2000:]
     lines = set(reach.read_text(encoding="utf-8").splitlines())
-    assert {"\t-1", "\t-2", "\t-6"} <= lines                      # field and @Before: unmarked
+    assert "\t-1" in lines                                         # the field: unmarked
+    assert {"ATest#aOne\t-2", "ATest#aTwo\t-2", "BTest#bOne\t-6"} <= lines   # @Before: its test's mark
+    assert "\t-2" not in lines and "\t-6" not in lines
     assert "ATest#aTwo\t-3" in lines and "ATest#aTwo\t-5" in lines and "BTest#bOne\t-7" in lines
-    assert "ATest#aTwo\t-6" not in lines and "ATest#aTwo\t-2" not in lines
+    assert "ATest#aTwo\t-6" not in lines
     a2 = T(container="probe.ATest", name="aTwo")
     b1 = T(container="probe.BTest", name="bOne")
     reached = ms.read_reach(reach, [a2, b1], "android")
-    assert 6 in reached[b1].entries and 7 in reached[b1].entries   # B's @Before reaches B's test (as every test)
+    assert 6 in reached[b1].entries and 7 in reached[b1].entries   # B's @Before reaches B's test
+    assert 6 not in reached[a2].entries and 2 in reached[a2].entries
+
+
+KOTLIN_TEST_SHAPES = """package probe
+
+import kotlinx.coroutines.test.runTest
+import org.junit.Before
+import org.junit.Test
+
+class ShapesTest {
+  @Before fun before() { Code.f(10) }
+  @Test fun plain() {
+    Code.f(11)
+  }
+  @Test
+  fun `a_ticked_name`() {
+    Code.f(12)
+  }
+  @Test
+  fun `ticked_wrapped`() = runTest {
+    Code.f(13)
+  }
+  @Test fun bare() = check(Code.f(14) == 14)
+}
+"""
+
+
+def test_kotlin_unit_tests_of_every_head_shape_are_marked(tmp_path):
+    """A backticked name, an expression body around a lambda and one with no braces get the same mark as a plain test
+    (the rule, not the body, carries it), and what @Before reaches is that test's."""
+    from tests import _android_runtime as ar
+    from tests import _toolchain as tc
+    compiler_cp, target_cp = ar.classpath()
+    tests, got = ms.mark_unit_tests(KOTLIN_TEST_SHAPES, "kotlin")
+    names = ["plain", "a_ticked_name", "ticked_wrapped", "bare"]
+    assert got == {("ShapesTest", n) for n in names}
+    tag = ms.file_tag("app/src/main/java/probe/Code.kt")
+    code = ("package probe\n\nobject Code {\n"
+            f"    fun f(k: Int): Int {{ JuiMutant_{tag}.on(-k); return k }}\n}}\n\n"
+            "fun main() {\n"
+            "    val r = org.junit.runner.JUnitCore.runClasses(ShapesTest::class.java)\n"
+            '    println("RUN " + r.runCount + " FAIL " + r.failureCount)\n}\n' + ms.kotlin_switch(tag, tmp_path, set()))
+    (tmp_path / "Code.kt").write_text(code, encoding="utf-8")
+    (tmp_path / "Tests.kt").write_text(tests, encoding="utf-8")
+    out = tmp_path / "out"
+    done = subprocess.run([str(tc.JAVA), "-cp", compiler_cp, "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler", "-Werror",
+                           "-no-stdlib", "-cp", target_cp, "-d", str(out), str(tmp_path / "Code.kt"),
+                           str(tmp_path / "Tests.kt")], capture_output=True, text=True, timeout=900)
+    assert done.returncode == 0, (done.stdout + done.stderr)[-3000:]
+    reach = tmp_path / "reach.tsv"
+    reach.write_text("", encoding="utf-8")
+    ms.write_control(tmp_path, 0, reach)
+    r = subprocess.run([str(tc.JAVA), "-cp", f"{out}:{target_cp}", "probe.CodeKt"], capture_output=True, text=True,
+                       timeout=300)
+    assert "RUN 4 FAIL 0" in r.stdout, r.stdout + r.stderr[-2000:]
+    refs = {n: T(container="probe.ShapesTest", name=n) for n in names}
+    reached = ms.read_reach(reach, list(refs.values()), "android")
+    for n, k in zip(names, (11, 12, 13, 14)):
+        assert reached[refs[n]] is not None, n
+        assert reached[refs[n]].entries == {10, k}, (n, reached[refs[n]])   # its own call and its @Before
 
 
 SWIFT_TWO_CLASSES = """import XCTest
