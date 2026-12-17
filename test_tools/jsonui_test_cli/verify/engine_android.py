@@ -25,7 +25,12 @@ from .mutate_types import CompileError, Job, JobFailed, RunResult, TestRef, Verd
 BUILD_TIMEOUT_S = 2700
 LOG_TAIL = 4000
 TIMEOUT_MARK = "org.junit.runners.model.TestTimedOutException"
-DAEMON_IGNORED = "verify mutate: [android] --daemon in test.verify.android.gradleArgs is ignored in the copy"
+#: 07 §7.4.1 step 3: an option of test.verify.android.gradleArgs that would move the copy's builds off their own daemon
+DAEMON_IGNORED = ("verify mutate: [android] {arg} in test.verify.android.gradleArgs is ignored in the copy: its builds "
+                  "use a Gradle daemon of their own, stopped at the end")
+#: the daemon stops itself after this long without a build, should the run end without stopping it (ms)
+DAEMON_IDLE_MS = 600_000
+_DAEMON_KEYS = ("-Dorg.gradle.daemon=", "-Dorg.gradle.daemon.registry.base=", "-Dorg.gradle.daemon.idletimeout=")
 KOTLIN_ERROR = re.compile(r"^e: (?:file://)?(?P<path>/.+?\.kt):(?P<line>\d+):(?P<col>\d+) (?P<msg>.*)$", re.M)
 #: with allWarningsAsErrors the only e: line has no place; the w: lines are the errors then (07 §7.6)
 KOTLIN_WERROR = "e: warnings found and -Werror specified"
@@ -77,13 +82,24 @@ def jvm_args(gradle_properties: str, token: str) -> str:
     return " ".join(x for x in (rest, f"-Xmx{biggest}", f"-Djui.verify.mutate.run={token}") if x)
 
 
-def gradle_base(gradlew: Path, gradle_args: list[str], jvmargs: str, warn=None) -> list[str]:
-    """G (07 §7.4.1 step 3). `warn` gets the --daemon line once when the config asks for a daemon."""
-    if "--daemon" in gradle_args and warn is not None:
-        warn(DAEMON_IGNORED)
-    kept = [a for a in gradle_args if a not in ("--no-daemon", "--daemon")]
-    return [str(gradlew), "--no-daemon", "--offline", "--no-watch-fs", "--no-build-cache", f"-Dorg.gradle.jvmargs={jvmargs}",
-            "-Pkotlin.compiler.execution.strategy=in-process", *kept]
+def gradle_base(gradlew: Path, gradle_args: list[str], jvmargs: str, registry: Path, warn=None) -> list[str]:
+    """G (07 §7.4.1 step 3). The copy's builds share one Gradle daemon of their own: its registry (and its logs,
+    daemon-<pid>.out.log, by which the run finds and stops it — workdir.stop) is `registry`, under the work
+    directory, so no build of the user's reaches it and it reaches none of theirs; it stops itself after
+    DAEMON_IDLE_MS without a build. `--daemon` / `--no-daemon` and the daemon properties of `gradle_args` are left
+    out; `warn` gets one line for each such option other than `--daemon`."""
+    kept = []
+    for a in gradle_args:
+        if a == "--daemon":
+            continue
+        if a == "--no-daemon" or a.startswith(_DAEMON_KEYS):
+            if warn is not None:
+                warn(DAEMON_IGNORED.format(arg=a))
+            continue
+        kept.append(a)
+    return [str(gradlew), "--daemon", f"-Dorg.gradle.daemon.registry.base={registry}",
+            f"-Dorg.gradle.daemon.idletimeout={DAEMON_IDLE_MS}", "--offline", "--no-watch-fs", "--no-build-cache",
+            f"-Dorg.gradle.jvmargs={jvmargs}", "-Pkotlin.compiler.execution.strategy=in-process", *kept]
 
 
 def compile_task(task: str) -> str:
@@ -337,8 +353,9 @@ class AndroidEngine:
             props = (self.cwd / "gradle.properties").read_text(encoding="utf-8", errors="replace")
         except OSError:
             props = ""
+        from .workdir import DAEMON_DIR
         self.base = gradle_base(gradlew, list(raw.get("gradleArgs") or []), jvm_args(props, self.work.token),
-                                warn=lambda s: print(s, file=self.out))
+                                self._work() / DAEMON_DIR, warn=lambda s: print(s, file=self.out))
         (self._work() / "tmp").mkdir(parents=True, exist_ok=True)
         (self._work() / "reach").mkdir(parents=True, exist_ok=True)
         self._mark_tests()

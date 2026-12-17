@@ -670,3 +670,207 @@ def test_the_net_refuses_killpg_of_this_process_group(no_real_kills):
         os.kill(os.getpid(), signal.SIGCONT)                    # not one of the interrupt signals
     assert len(no_real_kills.refused) == 3
     no_real_kills.refused.clear()
+
+
+# --- (3) the Android builds' own Gradle daemon (07 §7.4.1 step 3, 7.4.3) ---
+
+STUDIO_JAVA = "/Applications/Android Studio.app/Contents/jbr/Contents/Home/bin/java"
+
+
+def _lstart(epoch: float) -> str:
+    return time.strftime("%a %b %e %H:%M:%S %Y", time.gmtime(epoch))
+
+
+def _iso(epoch: float) -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(epoch))
+
+
+def _daemon_log(work: Path, pid: int, version: str = "9.6.0") -> Path:
+    log = work / wd.DAEMON_DIR / version / f"daemon-{pid}.out.log"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    log.write_text("daemon log\n", encoding="utf-8")
+    return log
+
+
+class DaemonPS:
+    """proc.capture for (3): `ps -o comm=` / `ps -o lstart=` from `comm` / `starts`, `lsof … -p <pid> -Fn` from
+    `opened` (pid -> paths); the -axo tables are empty. Every argv is recorded."""
+
+    def __init__(self, comm=None, starts=None, opened=None, lsof_code=0):
+        self.comm, self.starts, self.opened = comm or {}, starts or {}, opened or {}
+        self.lsof_code, self.calls = lsof_code, []
+
+    def __call__(self, argv, **kw):
+        self.calls.append(list(argv))
+        if argv[-2:] in (["-axo", "pid=,command="], ["-axo", "pid=,comm="]):
+            return 0, "", ""
+        pid = int(argv[-1]) if argv[-1].isdigit() else int(argv[argv.index("-p") + 1])
+        if "comm=" in argv:
+            return (0, self.comm[pid] + "\n", "") if pid in self.comm else (1, "", "")
+        if "lstart=" in argv:
+            return 0, self.starts.get(pid, "") + "\n", ""
+        if argv[0] == "lsof":
+            if self.lsof_code:
+                return self.lsof_code, "", ""
+            return 0, f"p{pid}\n" + "".join(f"n{p}\n" for p in self.opened.get(pid, [])), ""
+        return 1, "", "not stubbed"
+
+
+def _stub_daemons(monkeypatch, alive: set, **ps):
+    me_group = wd._pgid(0)
+    monkeypatch.setattr(wd, "_pid_exists", lambda pid: pid in alive)
+    monkeypatch.setattr(wd, "_group_exists", lambda pgid: False)
+    monkeypatch.setattr(wd, "_pgid", lambda pid: me_group if pid == 0 else pid)
+    stub = DaemonPS(**ps)
+    monkeypatch.setattr(proc, "capture", stub)
+    return stub
+
+
+def test_d1_the_pid_comes_from_the_name_of_a_regular_log_in_the_daemon_folder(tmp_path):
+    work = tmp_path / f"android-1-{token()}"
+    a = _daemon_log(work, FAKE + 1)
+    b = _daemon_log(work, FAKE + 2, version="9.7.0")
+    for name in ("daemon-0.out.log", "daemon-12x.out.log", f"daemon-{FAKE + 3}.out.log.bak", f"daemon-{FAKE + 4}.log",
+                 "daemon--5.out.log", f"x-daemon-{FAKE + 6}.out.log"):
+        (a.parent / name).write_text("", encoding="utf-8")
+    (a.parent / f"daemon-{FAKE + 7}.out.log").symlink_to(a)                      # a link: not a log
+    (a.parent / f"daemon-{FAKE + 8}.out.log").mkdir()                            # a folder: not a log
+    (work / wd.DAEMON_DIR / "9.8.0").symlink_to(a.parent)                         # a linked version folder
+    assert wd._daemon_logs(work) == [(FAKE + 1, a), (FAKE + 2, b)]
+    linked = tmp_path / f"android-2-{token()}"
+    linked.mkdir()
+    (linked / wd.DAEMON_DIR).symlink_to(work / wd.DAEMON_DIR)                    # gradle-daemon itself a link
+    assert wd._daemon_logs(linked) == [] and wd._daemon_logs(tmp_path / "none") == []
+
+
+def test_d2_a_daemon_that_stays_gets_sigterm_then_sigkill_each_after_the_checks(tmp_path, monkeypatch, no_real_kills):
+    work = tmp_path / "w"
+    now = time.time()
+    pid = FAKE + 21
+    log = _daemon_log(work, pid)
+    ps = _stub_daemons(monkeypatch, {pid}, comm={pid: STUDIO_JAVA}, starts={pid: _lstart(now - 30)},
+                       opened={pid: ["/dev/null", str(log)]})
+    wd.stop(token(), [], grace_s=0.3, daemons=(work, _iso(now - 60)))
+    assert no_real_kills.sends == [(pid, signal.SIGTERM, False), (pid, signal.SIGKILL, False)]
+    # the checks ran again before SIGKILL: lsof twice
+    assert sum(1 for c in ps.calls if c[0] == "lsof") == 2
+
+
+def test_d3_a_daemon_gone_after_sigterm_gets_no_sigkill(tmp_path, monkeypatch, no_real_kills):
+    work = tmp_path / "w"
+    now = time.time()
+    pid = FAKE + 31
+    log = _daemon_log(work, pid)
+    alive = {pid}
+    _stub_daemons(monkeypatch, alive, comm={pid: "java"}, starts={pid: _lstart(now - 5)}, opened={pid: [str(log)]})
+
+    def send(p, sig, group, verified=None):
+        no_real_kills.sends.append((p, sig, group))
+        alive.discard(p)
+    monkeypatch.setattr(wd, "_send", send)
+    wd.stop(token(), [], grace_s=0.5, daemons=(work, _iso(now - 60)))
+    assert no_real_kills.sends == [(pid, signal.SIGTERM, False)]
+
+
+@pytest.mark.parametrize("case", ["gone", "javac", "gradlew", "before_run", "after_log", "not_open", "lsof_fails",
+                                  "no_start", "no_run_start", "own_group"])
+def test_d4_a_pid_that_is_not_this_daemon_any_more_is_never_signalled(tmp_path, monkeypatch, no_real_kills, capsys,
+                                                                      case):
+    work = tmp_path / "w"
+    now = time.time()
+    pid = FAKE + 41
+    log = _daemon_log(work, pid)
+    comm = {pid: {"javac": "/usr/bin/javac", "gradlew": "./gradlew"}.get(case, STUDIO_JAVA)}
+    start = {"before_run": now - 120, "after_log": now + 60}.get(case, now - 30)
+    starts = {pid: "" if case == "no_start" else _lstart(start)}
+    opened = {pid: ["/dev/null"] if case == "not_open" else [str(log)]}
+    _stub_daemons(monkeypatch, set() if case == "gone" else {pid}, comm=comm, starts=starts, opened=opened,
+                  lsof_code=1 if case == "lsof_fails" else 0)
+    if case == "own_group":
+        monkeypatch.setattr(wd, "_pgid", lambda p: os.getpgrp())
+    since = None if case == "no_run_start" else _iso(now - 60)
+    wd.stop(token(), [], grace_s=0.2, daemons=(work, since))
+    assert no_real_kills.sends == []
+    err = capsys.readouterr().err
+    if case == "gone":
+        assert err == ""                                      # a daemon that ended by itself: nothing to say
+    else:
+        assert err.startswith(f"verify mutate: left process {pid} running (a Gradle daemon pid of {work}): ")
+
+
+def test_d5_a_pid_taken_by_another_process_during_the_grace_gets_no_sigkill(tmp_path, monkeypatch, no_real_kills,
+                                                                            capsys):
+    work = tmp_path / "w"
+    now = time.time()
+    pid = FAKE + 51
+    log = _daemon_log(work, pid)
+    ps = _stub_daemons(monkeypatch, {pid}, comm={pid: "java"}, starts={pid: _lstart(now - 30)},
+                       opened={pid: [str(log)]})
+
+    def send(p, sig, group, verified=None):
+        no_real_kills.sends.append((p, sig, group))
+        ps.starts[p] = _lstart(now + 90)                     # the daemon went; a new process took its pid
+        ps.opened[p] = []
+    monkeypatch.setattr(wd, "_send", send)
+    wd.stop(token(), [], grace_s=0.3, daemons=(work, _iso(now - 60)))
+    assert no_real_kills.sends == [(pid, signal.SIGTERM, False)]
+    assert "it started after its log was made" in capsys.readouterr().err
+
+
+def test_d6_the_run_stops_its_daemon_at_kill_marked_and_close_and_starts_at_is_written_once(tmp_path, monkeypatch,
+                                                                                           no_real_kills):
+    work = wd.acquire(tmp_path / "W", KEY, "android", 1)
+    try:
+        doc = json.loads((Path(work.path) / "lock.json").read_text())
+        first = doc["startedAt"]
+        monkeypatch.setattr(wd, "_utc", lambda: "2099-01-01T00:00:00Z")
+        assert work.add_simulator(udid())
+        assert json.loads((Path(work.path) / "lock.json").read_text())["startedAt"] == first
+        work.simulators.clear()
+        pid = FAKE + 61
+        log = _daemon_log(Path(work.path), pid)
+        since = wd._utc_epoch(first)
+        alive = {pid}
+        _stub_daemons(monkeypatch, alive, comm={pid: "java"}, starts={pid: _lstart(since + 1)},
+                      opened={pid: [str(log)]})
+
+        def send(p, sig, group, verified=None):
+            no_real_kills.sends.append((p, sig, group))
+            alive.discard(p)
+        monkeypatch.setattr(wd, "_send", send)
+        work.kill_marked()                                         # what the engine does after a run's timeout
+        assert no_real_kills.sends == [(pid, signal.SIGTERM, False)]
+        alive.add(pid)                                             # a daemon up again for the next run
+        work.close()                                               # the end of the run, and an interrupt's path
+        assert no_real_kills.sends == [(pid, signal.SIGTERM, False)] * 2
+        assert not Path(work.path).exists()
+    finally:
+        work.close()                                           # a failed check leaves no observer behind
+
+
+def test_d7_the_sweep_stops_a_dead_run_s_daemon_by_its_lock_and_its_log(tmp_path, monkeypatch, no_real_kills):
+    root = tmp_path / "W"
+    now = time.time()
+    owner, tok = dead_pid(), token()
+    dead = root / KEY / f"android-{owner}-{tok}"
+    _lock(dead, owner, tok, startedAt=_iso(now - 600))
+    pid, reused = FAKE + 71, FAKE + 72
+    log = _daemon_log(dead, pid)
+    log2 = _daemon_log(dead, reused)
+    alive = {pid, reused}
+    _stub_daemons(monkeypatch, alive, comm={pid: "java", reused: "java"},
+                  starts={pid: _lstart(now - 300), reused: _lstart(now + 120)},   # reused: started after its log
+                  opened={pid: [str(log)], reused: [str(log2)]})
+    real_exists = wd._pid_exists
+
+    def exists(p):
+        return p in alive if p >= FAKE else real_exists(p)
+    monkeypatch.setattr(wd, "_pid_exists", exists)
+
+    def send(p, sig, group, verified=None):
+        no_real_kills.sends.append((p, sig, group))
+        alive.discard(p)
+    monkeypatch.setattr(wd, "_send", send)
+    wd.sweep(root)
+    assert no_real_kills.sends == [(pid, signal.SIGTERM, False)]
+    assert not dead.exists()

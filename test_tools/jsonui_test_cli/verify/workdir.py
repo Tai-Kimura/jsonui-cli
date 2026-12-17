@@ -12,6 +12,7 @@ Every process goes through proc.run_native / proc.capture. Only W and the given 
 """
 from __future__ import annotations
 
+import calendar
 import ctypes
 import errno
 import hashlib
@@ -41,6 +42,12 @@ MAX_FILES = 300_000
 SPARE_BYTES = 15 * 10 ** 9
 EXCLUDED_NAMES = {".git", ".gradle", ".kotlin", ".idea", "xcuserdata", "DerivedData", ".build"}
 GRADLE_FILES = ("build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts")
+#: <work>/gradle-daemon: the registry of the Android builds' own Gradle daemon (engine_android.gradle_base); each
+#: daemon writes <version>/daemon-<pid>.out.log there
+DAEMON_DIR = "gradle-daemon"
+_DAEMON_LOG = re.compile(r"^daemon-([1-9][0-9]{0,9})\.out\.log$")
+#: ps prints whole seconds: a daemon may show a start up to this long after its log was made
+DAEMON_START_SLACK_S = 2
 
 
 def work_root() -> Path:
@@ -135,6 +142,14 @@ def _pid_exists(pid: int) -> bool:
 #      "/") is `java`, and an element of their ps command line split on whitespace equals
 #      `-Djui.verify.mutate.run=<token>`. The token is the caller's own Workdir token or the token in a work
 #      folder's name — never text read from a file.
+#  (3) the Android builds' own Gradle daemon (07 §7.4.1 step 3): its pid is the one in the name of a log
+#      <work>/gradle-daemon/<version>/daemon-<pid>.out.log (a regular file, no link on the way) of this run's work
+#      directory or of a dead run's. Gradle hands the daemon its -D options outside its argv, so neither the
+#      marker nor the work directory shows on its command line: the pid (which the system may have given to
+#      another process since) is signalled only while, checked right before each signal, it answers, its
+#      executable (ps comm, after the last "/") is `java`, it started (ps lstart, C / UTC) no earlier than the
+#      run's lock.json `startedAt` and no later than its log was made (+ DAEMON_START_SLACK_S), and it holds that
+#      very log open (lsof). A live pid that fails a check is left running, with one line on standard error.
 # This process, its own group, pid 0 and pid 1 are never signalled. `_send` is the one place a signal leaves.
 
 MARKER = re.compile(re.escape(MARKER_KEY) + r"=([0-9a-f]{6})")
@@ -225,14 +240,110 @@ def _child_ok(child) -> bool:
     return _proc_start(pid) == start
 
 
-def stop(token: str | None, children: list, grace_s: float = KILL_GRACE_S) -> None:
-    """SIGTERM a run's processes — its recorded children (by group) and the JVMs carrying its marker — and
-    SIGKILL what is left after `grace_s`. Every check is made again right before each signal."""
+def _daemon_logs(work) -> list[tuple[int, Path]]:
+    """(3): (pid, log) of each daemon-<pid>.out.log in <work>/gradle-daemon/<version>/; nothing when the work
+    directory, gradle-daemon or a version folder is a link, and no log that is not a regular file."""
+    out: list[tuple[int, Path]] = []
+    try:
+        work = Path(work)
+        base = work / DAEMON_DIR
+        if os.path.islink(work) or os.path.islink(base) or not base.is_dir():
+            return []
+        for version in sorted(os.scandir(base), key=lambda e: e.name):
+            if not version.is_dir(follow_symlinks=False):
+                continue
+            for log in sorted(os.scandir(version.path), key=lambda e: e.name):
+                m = _DAEMON_LOG.fullmatch(log.name)
+                if m and log.is_file(follow_symlinks=False):
+                    out.append((int(m.group(1)), Path(log.path)))
+    except (OSError, TypeError, ValueError):
+        return out
+    return out
+
+
+def _lstart_epoch(text: str) -> float | None:
+    """ps's lstart under C / UTC ("Thu Dec 17 16:53:22 2026") in seconds since the epoch."""
+    try:
+        return float(calendar.timegm(time.strptime(" ".join(text.split()), "%a %b %d %H:%M:%S %Y")))
+    except (ValueError, AttributeError, TypeError):
+        return None
+
+
+def _utc_epoch(text) -> float | None:
+    """lock.json's startedAt ("2026-12-17T16:53:22Z") in seconds since the epoch."""
+    try:
+        return float(calendar.timegm(time.strptime(text, "%Y-%m-%dT%H:%M:%SZ")))
+    except (ValueError, TypeError):
+        return None
+
+
+def _comm_tail(pid: int) -> str:
+    """The part after the last "/" of the process's executable (ps comm, which may hold spaces)."""
+    code, out, _err = proc.capture(["ps", "-o", "comm=", "-p", str(int(pid))])
+    return out.strip().rsplit("/", 1)[-1] if code == 0 else ""
+
+
+def _holds_open(pid: int, path: Path) -> bool:
+    """lsof: the process has `path` open."""
+    code, out, _err = proc.capture(["lsof", "-n", "-P", "-a", "-p", str(int(pid)), "-Fn"])
+    if code != 0:
+        return False
+    want = os.path.realpath(path)
+    return any(line[:1] == "n" and os.path.realpath(line[1:]) == want for line in out.splitlines())
+
+
+def _daemon_refusal(pid: int, log: Path, since) -> str | None:
+    """(3), right before a signal: None when `pid` is still this daemon, else why not ("" when it is gone)."""
+    if _never(pid):
+        return "not a process this command may signal"
+    if not _pid_exists(pid):
+        return ""
+    if _comm_tail(pid) != "java":
+        return "it is not java"
+    started = _lstart_epoch(_proc_start(pid))
+    if started is None:
+        return "its start time cannot be read"
+    if since is None:
+        return "the run's start time is unknown"
+    if started < since:
+        return "it started before the run"
+    try:
+        st = os.stat(log, follow_symlinks=False)
+    except OSError:
+        return "its log is gone"
+    made = getattr(st, "st_birthtime", None) or st.st_mtime
+    if started > made + DAEMON_START_SLACK_S:
+        return "it started after its log was made"
+    if not _holds_open(pid, log):
+        return "it does not hold the run's daemon log open"
+    return None
+
+
+def _say_left(work, pid: int, why: str) -> None:
+    print(f"verify mutate: left process {pid} running (a Gradle daemon pid of {work}): {why}", file=sys.stderr)
+
+
+def stop(token: str | None, children: list, grace_s: float = KILL_GRACE_S, daemons: tuple | None = None) -> None:
+    """SIGTERM a run's processes — its recorded children (by group), the JVMs carrying its marker and, given
+    `daemons` = (work directory, lock.json startedAt), the Gradle daemons of (3) — and SIGKILL what is left after
+    `grace_s`. Every check is made again right before each signal."""
     marker = f"{MARKER_KEY}={token}" if isinstance(token, str) else ""
+    logs: dict[int, Path] = {}
+    since = None
+    if daemons is not None:
+        logs = dict(_daemon_logs(daemons[0]))
+        since = _utc_epoch(daemons[1])
+
+    def daemon_ok(pid) -> bool:
+        why = _daemon_refusal(pid, logs[pid], since)
+        if why:
+            _say_left(daemons[0], pid, why)
+        return why is None
 
     def targets():
         return [("child", c["pid"]) for c in children if _child_ok(c)] + \
-            [("marker", p) for p in _marker_pids(marker)]
+            [("marker", p) for p in _marker_pids(marker)] + \
+            [("daemon", p) for p in sorted(logs) if daemon_ok(p)]
 
     first = targets()
     if not first:
@@ -245,11 +356,12 @@ def stop(token: str | None, children: list, grace_s: float = KILL_GRACE_S) -> No
         sent.append((kind, pid))
 
     def remaining(kind, pid):
-        # a child's group, verified above, while it exists; a JVM by its pid
+        # a child's group, verified above, while it exists; a JVM or a daemon by its pid
         return _group_exists(pid) if kind == "child" else _pid_exists(pid)
 
     # A group seen gone even once while waiting leaves the SIGKILL set for good: its number could be reused by
     # an unrelated group before the deadline, and the last existence check alone would not tell them apart.
+    # A daemon seen gone is dropped the same way.
     live = list(sent)
     deadline = time.monotonic() + grace_s
     while time.monotonic() < deadline:
@@ -262,6 +374,9 @@ def stop(token: str | None, children: list, grace_s: float = KILL_GRACE_S) -> No
         _send(pid, signal.SIGKILL, group=True, verified=verified)
     for pid in _marker_pids(marker):
         _send(pid, signal.SIGKILL, group=False)
+    for pid in [p for kind, p in live if kind == "daemon"]:
+        if daemon_ok(pid):
+            _send(pid, signal.SIGKILL, group=False)
 
 
 def kill_marked(token: str, grace_s: float = KILL_GRACE_S) -> None:
@@ -381,7 +496,8 @@ def sweep(root: Path) -> None:
             if _alive(pid, doc.get("procStart") if isinstance(doc.get("procStart"), str) else None):
                 continue
             # the token is the folder name's (checked by _WORK_NAME), never text from the file
-            stop(token, [c for c in (doc.get("children") or []) if isinstance(c, dict)])
+            stop(token, [c for c in (doc.get("children") or []) if isinstance(c, dict)],
+                 daemons=(path, doc.get("startedAt")))
             run_name = f"{SIMULATOR_PREFIX}{pid}-{token}"
             for udid in [u for u in (doc.get("simulators") or []) if isinstance(u, str)]:
                 delete_simulator_guarded(udid, run_name)
@@ -408,6 +524,7 @@ class Workdir:
     _held: object = None
     _start: object = False                          # this process's procStart, read once (None when ps failed)
     _real: str | None = None                        # the real path of the directory acquire made
+    _started_at: str | None = None                  # lock.json startedAt: written once, at the first write
 
     @property
     def marker(self) -> str:
@@ -421,8 +538,10 @@ class Workdir:
         from .. import __version__
         if self._start is False:
             self._start = _proc_start(self.pid) or None      # null when ps cannot tell (7.2.2)
+        if self._started_at is None:
+            self._started_at = _utc()
         doc = {"pid": self.pid, "procStart": self._start, "token": self.token, "platform": self.platform,
-               "startedAt": _utc(), "tool": __version__, "processMarker": self.marker,
+               "startedAt": self._started_at, "tool": __version__, "processMarker": self.marker,
                "simulators": list(self.simulators), "children": list(self.children)}
         tmp = self.path / f".lock.json.{self.pid}.tmp"
         tmp.write_text(json.dumps(doc) + "\n", encoding="utf-8")
@@ -486,9 +605,9 @@ class Workdir:
         proc.release_interrupts(held)
 
     def kill_marked(self) -> None:
-        """SIGTERM this run's processes (its recorded children by group, the JVMs carrying its marker), SIGKILL
-        after 10 s (7.2.2 step 2, 7.4.3)."""
-        stop(self.token, list(self.children))
+        """SIGTERM this run's processes (its recorded children by group, the JVMs carrying its marker, its own
+        Gradle daemons), SIGKILL after 10 s (7.2.2 step 2, 7.4.3)."""
+        stop(self.token, list(self.children), daemons=(self.path, self._started_at))
 
     def close(self, out=None) -> None:
         """07 §15.2, in order, with the three signals held (7.2.2); may be called more than once."""

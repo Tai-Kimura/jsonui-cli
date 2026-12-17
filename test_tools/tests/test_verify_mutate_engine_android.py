@@ -45,11 +45,21 @@ def test_the_jvm_arguments(props, expected):
 
 def test_the_common_gradle_arguments():
     lines = []
-    g = ea.gradle_base(Path("/c/gradlew"), ["--daemon", "-Pa=b", "--no-daemon"], "-Xmx2g", warn=lines.append)
-    assert g == ["/c/gradlew", "--no-daemon", "--offline", "--no-watch-fs", "--no-build-cache", "-Dorg.gradle.jvmargs=-Xmx2g",
-                 "-Pkotlin.compiler.execution.strategy=in-process", "-Pa=b"]
-    assert lines == [ea.DAEMON_IGNORED]
-    assert ea.gradle_base(Path("/c/gradlew"), [], "x", warn=lines.append) and len(lines) == 1
+    reg = Path("/w/gradle-daemon")
+    g = ea.gradle_base(Path("/c/gradlew"), ["--daemon", "-Pa=b", "--no-daemon", "-Dorg.gradle.daemon=false",
+                                            "-Dorg.gradle.daemon.registry.base=/elsewhere",
+                                            "-Dorg.gradle.daemon.idletimeout=1", "-Dorg.gradle.daemonx=1"],
+                       "-Xmx2g", reg, warn=lines.append)
+    assert g == ["/c/gradlew", "--daemon", "-Dorg.gradle.daemon.registry.base=/w/gradle-daemon",
+                 "-Dorg.gradle.daemon.idletimeout=600000", "--offline", "--no-watch-fs", "--no-build-cache",
+                 "-Dorg.gradle.jvmargs=-Xmx2g", "-Pkotlin.compiler.execution.strategy=in-process", "-Pa=b",
+                 "-Dorg.gradle.daemonx=1"]
+    assert "--no-daemon" not in g
+    # --daemon is what the copy does anyway: no line; each option that would move the builds off it: one line
+    assert lines == [ea.DAEMON_IGNORED.format(arg=a) for a in
+                     ("--no-daemon", "-Dorg.gradle.daemon=false", "-Dorg.gradle.daemon.registry.base=/elsewhere",
+                      "-Dorg.gradle.daemon.idletimeout=1")]
+    assert ea.gradle_base(Path("/c/gradlew"), [], "x", reg, warn=lines.append) and len(lines) == 4
     assert "--stop" not in g
     assert ea.compile_task(":app:testDevDebugUnitTest") == ":app:compileDevDebugUnitTestKotlin"
     assert ea.compile_task(":testDebugUnitTest") == ":compileDebugUnitTestKotlin"
@@ -98,7 +108,9 @@ work = os.environ["GIT_CEILING_DIRECTORIES"]
 log = os.path.join(work, "gradlew-calls.txt")
 with open(log, "a") as f:
     f.write("\t".join(args) + "\n")
-assert "--no-daemon" in args and "--offline" in args and "--stop" not in args
+assert "--daemon" in args and "--no-daemon" not in args and "--offline" in args and "--stop" not in args
+assert "-Dorg.gradle.daemon.registry.base=" + os.path.join(work, "gradle-daemon") in args
+assert "-Dorg.gradle.daemon.idletimeout=600000" in args
 src = os.path.join(os.getcwd(), "app", "src", "main", "java", "A.kt")
 if any(a.endswith("UnitTestKotlin") for a in args):
     if "BROKEN" in open(src).read():
@@ -332,12 +344,15 @@ def test_build_failures_name_their_kind(tmp_path):
     assert (e.value.screen, e.value.code) == ("register", "inputs-changed")
 
 
-def test_the_daemon_option_is_dropped_with_one_line(tmp_path):
-    w = make_world(tmp_path, gradle_args=["--daemon"])
+def test_the_daemon_options_are_dropped_and_no_daemon_with_one_line(tmp_path):
+    w = make_world(tmp_path, gradle_args=["--daemon", "--no-daemon"])
     e = engine(w, lambda job, dropped: {SRC: "class A\n"})
     e.prepare([w.job])
-    assert e.out.getvalue() == ea.DAEMON_IGNORED + "\n"
-    assert "--daemon" not in (w.work.path / "gradlew-calls.txt").read_text().split("\t")
+    assert e.out.getvalue() == ea.DAEMON_IGNORED.format(arg="--no-daemon") + "\n"
+    (call,) = (w.work.path / "gradlew-calls.txt").read_text().splitlines()
+    args = call.split("\t")
+    assert args.count("--daemon") == 1 and "--no-daemon" not in args
+    assert f"-Dorg.gradle.daemon.registry.base={w.work.path / 'gradle-daemon'}" in args
 
 
 def test_the_env_cwd_and_log_files_of_each_run(tmp_path, monkeypatch):
