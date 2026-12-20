@@ -336,3 +336,59 @@ def test_no_receipt_near_any_send_is_unseen_not_red(tmp_path):
         got = P.talk_msg_id(_ctx(_files(tmp_path / name, recs)))
         assert got["both_sides"] == "unseen", name
         assert not W.worse(GREEN["talk_msg_id"]["both_sides"], got["both_sides"]), name
+
+
+# ---- result_has_msg_id reads sends to another session only (ticket 2026-12-20-cc-dependency-watch-red: the newest 40
+# SendMessage results were all sends to subagents, which never carry msg_id; 2167 of 2167 sends to another session that
+# succeeded did, 12-06..20) ------------------------------------------------------------------------------------------
+def _send(n: int, to: str, kind: str | None, result: dict, message: str | None = "本文") -> list[dict]:
+    i = {"to": to}
+    if message is not None:
+        i["message"] = message
+    if kind is not None:
+        i["recipient_kind"] = kind
+    return [{"type": "assistant", "timestamp": AT,
+             "message": {"content": [{"type": "tool_use", "id": f"toolu_{n}", "name": "SendMessage", "input": i}]}},
+            {"type": "user", "timestamp": AT, "toolUseResult": result,
+             "message": {"content": [{"type": "tool_result", "tool_use_id": f"toolu_{n}", "content": "ok"}]}}]
+
+
+SUBAGENT = "a802da059e99b1c2d"            # the measured shape of a subagent's id: "a" and 16 hex digits
+TO_SUBAGENT = {"success": True, "message": "sent", "pin": "x"}
+
+
+def test_sends_to_subagents_do_not_hide_an_older_send_to_another_session(tmp_path):
+    r = records()
+    newer = [x for n in range(P.TALK_KEEP + 5) for x in _send(100 + n, SUBAGENT, "agent", TO_SUBAGENT)]
+    newer += _send(200, "main", "main", {"success": True, "message": "sent"})
+    projects = _files(tmp_path, [[r["peer"]], [r["send"], r["result"]], newer])
+    got = P.talk_msg_id(_ctx(projects))
+    assert got["result_has_msg_id"] is True
+    assert got["both_sides"] is True
+
+
+def test_only_sends_to_subagents_is_unseen_not_red(tmp_path):
+    for name, kind in (("agent", "agent"), ("no kind", None)):
+        recs = (_send(1, SUBAGENT, kind, TO_SUBAGENT) + _send(2, "main", None, {"success": True, "message": "sent"})
+                + [records()["peer"]])           # messages still read (the ticket: origin_has_msg_id stayed true)
+        got = P.talk_msg_id(_ctx(_files(tmp_path / name.replace(" ", "_"), [recs])))
+        assert got["result_has_msg_id"] == "unseen", name
+        assert got["both_sides"] == "unseen", name
+        assert not W.worse(GREEN["talk_msg_id"], got), name
+
+
+def test_a_send_to_another_session_without_msg_id_is_false_and_red(tmp_path):
+    for name, to, kind in (("session", "uds:/tmp/s/1.sock", "session"), ("name", "peer-b", "name"),
+                           ("no kind", "peer-b", None)):
+        recs = _send(1, to, kind, {"success": True, "message": "sent"})
+        got = P.talk_msg_id(_ctx(_files(tmp_path / name.replace(" ", "_"), [recs])))
+        assert got["result_has_msg_id"] is False, name
+        assert W.worse(GREEN["talk_msg_id"], got), name
+
+
+def test_failed_sends_notices_alone_and_doubtful_ids_are_not_judged(tmp_path):
+    recs = (_send(1, "peer-b", "name", {"success": False, "message": "No agent named 'peer-b' is reachable."})
+            + _send(2, "uds:/tmp/s/1.sock", "session", {"success": True, "message": "Subscribed"}, message=None)
+            + _send(3, "5ee6cfe7", None, {"success": True, "message": "sent"}))       # all hex: not taken for a session
+    got = P.talk_msg_id(_ctx(_files(tmp_path, [recs])))
+    assert got["result_has_msg_id"] == "unseen"

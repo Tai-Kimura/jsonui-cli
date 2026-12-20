@@ -252,8 +252,32 @@ _ENVELOPE = re.compile(r'^<cross-session-message\b[^>]*\bfrom-name="[^"]*"[^>]*>
 
 
 def _kinds() -> dict:
-    return {"sends": [], "results": [], "result_at": [], "peer": [], "queued": [], "child": [], "coordinator": [],
+    return {"sends": [], "results": [], "peer_results": [], "result_at": [], "peer": [], "queued": [], "child": [], "coordinator": [],
             "enqueue": [], "agent_msg": [], "denied": [], "skills": [], "skill_results": []}
+
+
+#: SendMessage's recipient_kind for another session (measured 12-06..20: session 1163, name 1015; agent 475 and main
+#: 108 are the session's own subagents and its parent, whose results never carry a msg_id).
+PEER_RECIPIENT_KINDS = ("session", "name")
+#: A subagent's id, as SendMessage's ``to`` names it when recipient_kind is absent (measured 12-06..20: agent 475 of
+#: 475 "a" and 16 hex digits). Any other all-hex ``to`` (one 8-digit session id as name) is not taken for another
+#: session either: a doubtful send goes to the unseen side, never to the result_has_msg_id judgement.
+AGENT_ID_TO = re.compile(r"a[0-9a-f]{16}")
+_HEX_TO = re.compile(r"[0-9a-f]+")
+
+
+def _to_another_session(i: dict) -> bool:
+    """A SendMessage that delivers a message to another session: the one whose result carries msg_id (12-06..20: 2167
+    of 2167 such sends that succeeded). Not a send to a subagent or the parent, not a notify_when_idle alone (no
+    message, no msg_id), and without recipient_kind (an older CLI) only a ``to`` that is plainly not a subagent."""
+    if not isinstance(i.get("message"), str):
+        return False
+    kind = i.get("recipient_kind")
+    if kind is not None:
+        return kind in PEER_RECIPIENT_KINDS
+    to = i.get("to")
+    return (isinstance(to, str) and bool(to) and to != "main" and not AGENT_ID_TO.fullmatch(to)
+            and not _HEX_TO.fullmatch(to))
 
 
 def _take(r: dict, got: dict, sends: set, skills: set) -> None:
@@ -263,6 +287,8 @@ def _take(r: dict, got: dict, sends: set, skills: set) -> None:
         for b in (r.get("message") or {}).get("content") or []:
             if isinstance(b, dict) and b.get("type") == "tool_use" and b.get("name") == "SendMessage":
                 sends.add(b.get("id"))
+                if isinstance(b.get("input"), dict) and _to_another_session(b["input"]):
+                    sends.add(("peer", b.get("id")))
                 got["sends"].append(b.get("input") if isinstance(b.get("input"), dict) else {})
             if isinstance(b, dict) and b.get("type") == "tool_use" and b.get("name") == "Skill":
                 skills.add(b.get("id"))
@@ -272,6 +298,9 @@ def _take(r: dict, got: dict, sends: set, skills: set) -> None:
         for b in content if isinstance(content, list) else []:
             if isinstance(b, dict) and b.get("type") == "tool_result" and b.get("tool_use_id") in sends:
                 got["results"].append(r.get("toolUseResult"))
+                tur = r.get("toolUseResult")
+                if ("peer", b.get("tool_use_id")) in sends and isinstance(tur, dict) and tur.get("success") is True:
+                    got["peer_results"].append(tur)
                 mid = (r.get("toolUseResult") or {}).get("msg_id") if isinstance(r.get("toolUseResult"), dict) else None
                 if isinstance(mid, str):
                     got["result_at"].append((mid, _epoch(r.get("timestamp"))))
@@ -474,14 +503,18 @@ def talk_send_input(ctx: Context):
 
 def talk_msg_id(ctx: Context):
     """The match key: toolUseResult.msg_id on the sender's result and origin.msg_id on the receiver's record, the same
-    value (one msg_id seen on both sides in the window: every msg_id the window read, not only the newest kept)."""
+    value (one msg_id seen on both sides in the window: every msg_id the window read, not only the newest kept).
+    result_has_msg_id reads the newest TALK_KEEP sends that delivered a message to another session and succeeded:
+    true when one carries msg_id, false when they carry none (the key gone: red), "unseen" when the window has none.
+    It read every SendMessage's result before, and when the newest 40 were all sends to subagents (which never carry
+    one) it read false with nothing changed (ticket 2026-12-20-cc-dependency-watch-red)."""
     if (s := _talk_skipped(ctx)) is not None:
         return s
-    results = [r for r in ctx._talk["results"] if isinstance(r, dict) and "msg_id" in r]
-    sent = {r["msg_id"] for r in results if isinstance(r.get("msg_id"), str)}
+    peer_results = ctx._talk["peer_results"]
+    sent = {r["msg_id"] for r in peer_results if isinstance(r.get("msg_id"), str)}
     origins = ctx._talk["peer"] + [a["origin"] for a in ctx._talk["queued"] if a["origin"].get("kind") == "peer"]
     seen = {o.get("msg_id") for o in origins if isinstance(o.get("msg_id"), str)}
-    return {"result_has_msg_id": bool(sent), "origin_has_msg_id": bool(seen),
+    return {"result_has_msg_id": bool(sent) if peer_results else "unseen", "origin_has_msg_id": bool(seen),
             "uuid_like": _all_any(sorted(sent | seen), lambda v: re.fullmatch(r"[0-9a-f-]{36}", v) is not None),
             "both_sides": _both_sides(ctx) if sent else "unseen"}
 
