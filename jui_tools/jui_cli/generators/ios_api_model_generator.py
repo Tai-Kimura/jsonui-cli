@@ -268,6 +268,8 @@ class IosApiModelGenerator:
             for f in schema.fields
         )
         needs_custom_codable = has_oneof or has_native_date or has_defaulted_field
+        _check_storage_names(schema)
+        has_deprecated_field = any(f.deprecated for f in schema.fields)
 
         # Stored properties (one per field). On the custom-Codable path the
         # default literal moves into init(from:) / the memberwise init — a
@@ -300,9 +302,12 @@ class IosApiModelGenerator:
         # init gives a `let` optional no default, so the init is written to
         # carry `= nil` (_swift_omittable_without_default). A DTO whose
         # fields are all required keeps the synthesized one, unchanged.
+        # And whenever a field is deprecated: its storage is private
+        # (_swift_storage_name), which makes the synthesized init private too.
         if (
             needs_custom_codable
             or self._is_public
+            or has_deprecated_field
             or any(_swift_omittable_without_default(f) for f in schema.fields)
         ):
             body_lines.extend(
@@ -315,12 +320,12 @@ class IosApiModelGenerator:
         # the schema needs a custom ``init(from:)`` (the decoder needs the
         # keys to dispatch / convert).
         if needs_custom_codable or any(
-            _swift_property_name(f) != f.wire_name for f in schema.fields
+            _swift_storage_name(f) != f.wire_name for f in schema.fields
         ):
             body_lines.append("")
             body_lines.append("    enum CodingKeys: String, CodingKey {")
             for f in schema.fields:
-                prop = _swift_property_name(f)
+                prop = _swift_storage_name(f)
                 if prop == f.wire_name:
                     body_lines.append(f"        case {prop}")
                 else:
@@ -646,17 +651,24 @@ def _dto_field_lines(
 
     - leading blank line for readability when annotations are present
     - doc comment (if ``description`` set)
-    - ``@available(*, deprecated)`` annotation if marked
     - ``let <name>: <Type>`` declaration with default literal when applicable
+
+    A deprecated field is stored as ``private let _<name>`` with no
+    annotation, and read through ``@available(*, deprecated, message:)
+    var <name> { _<name> }``, which carries the doc comment. The
+    annotation used to sit on the stored ``let``, so the type's own
+    memberwise init (``self.<name> = <name>``) drew the deprecation
+    warning in every app, used or not (ticket
+    jui-api-model-ios-deprecated-field-warns-in-generated-init). Now only
+    a reader of ``<name>`` is warned; the init, init(from:), encode(to:)
+    and hash(into:) of the type use ``_<name>``.
     """
     out: list[str] = []
     if field.description or field.deprecated:
         out.append("")  # blank line separator before annotated fields
-    if field.description:
+    if field.description and not field.deprecated:
         for ln in _doc_comment_lines(field.description):
             out.append(f"    {ln}")
-    if field.deprecated:
-        out.append("    @available(*, deprecated)")
     if field.type.is_one_of_ref:
         type_str = _swift_oneof_field_type(field)
     else:
@@ -664,7 +676,10 @@ def _dto_field_lines(
             field.type, enum_names, format_native=format_native
         )
     name = _swift_property_name(field)
-    line = f"    let {name}: {type_str}"
+    storage = _swift_storage_name(field)
+    line = f"    let {storage}: {type_str}"
+    if field.deprecated:
+        line = "    private" + line[3:]
     if emit_default_literal:
         default = _swift_default_literal(
             field, type_str, enums_by_name, format_native=format_native
@@ -672,6 +687,14 @@ def _dto_field_lines(
         if default is not None:
             line += f" = {default}"
     out.append(line)
+    if field.deprecated:
+        if field.description:
+            for ln in _doc_comment_lines(field.description):
+                out.append(f"    {ln}")
+        out.append(
+            f'    @available(*, deprecated, message: "{field.wire_name} is deprecated in the API")'
+        )
+        out.append(f"    var {name}: {type_str} {{ {storage} }}")
     return out
 
 
@@ -694,6 +717,35 @@ def _field_default_literal(
 def _swift_property_name(field: FieldDef) -> str:
     """Wire ``snake_case`` → Swift ``camelCase`` + reserved-word escape."""
     return escape_keyword(snake_to_camel(field.wire_name), language="swift")
+
+
+def _swift_storage_name(field: FieldDef) -> str:
+    """The stored property's name: the property name, or ``_<name>`` for a
+    deprecated field (see :func:`_dto_field_lines`). It is also the
+    CodingKeys case, so synthesized Codable still finds the property.
+    """
+    name = _swift_property_name(field)
+    if not field.deprecated:
+        return name
+    return "_" + name.strip("`")
+
+
+def _check_storage_names(schema: SchemaDef) -> None:
+    """Refuse a schema where a deprecated field's ``_<name>`` is another
+    field's name: the two stored properties would be one."""
+    for f in schema.fields:
+        if not f.deprecated:
+            continue
+        storage = _swift_storage_name(f)
+        for g in schema.fields:
+            if g is f:
+                continue
+            if storage in (_swift_storage_name(g), _swift_property_name(g).strip("`")):
+                raise ValueError(
+                    f"Schema {schema.name!r}: deprecated field {f.wire_name!r} "
+                    f"is stored as {storage!r}, which is field {g.wire_name!r}'s "
+                    f"Swift name. Rename one of them in the API."
+                )
 
 
 def _hash_safe(ftype: FieldType) -> bool:
@@ -744,7 +796,7 @@ def _emit_hash_body_lines(schema: SchemaDef) -> list[str]:
     safe: list[str] = []
     omitted: list[str] = []
     for f in schema.fields:
-        name = _swift_property_name(f)
+        name = _swift_storage_name(f)
         if _hash_safe(f.type):
             safe.append(name)
         else:
@@ -1098,7 +1150,7 @@ def _emit_swift_memberwise_init(
     lines: list[str] = ["", f"    init({', '.join(params)}) {{"]
     for f in schema.fields:
         name = _swift_property_name(f)
-        lines.append(f"        self.{name} = {name}")
+        lines.append(f"        self.{_swift_storage_name(f)} = {name}")
     lines.append("    }")
     return lines
 
@@ -1136,7 +1188,7 @@ def _emit_swift_custom_init_from_decoder(
     for f in schema.fields:
         if f.type.is_one_of_ref:
             continue
-        name = _swift_property_name(f)
+        name = _swift_storage_name(f)
         if format_native and _ftype_has_native_date(f.type):
             raw = _swift_type_with_enums(f.type, enum_names, raw_dates=True).rstrip("?")
             if f.type.nullable:
@@ -1176,9 +1228,9 @@ def _emit_swift_custom_init_from_decoder(
     for f in schema.fields:
         if not f.type.is_one_of_ref or f.type.one_of is None:
             continue
-        prop = _swift_property_name(f)
+        prop = _swift_storage_name(f)
         disc_field = _find_field_by_wire_name(schema, f.type.one_of.discriminator_property)
-        disc_prop = _swift_property_name(disc_field) if disc_field else f.type.one_of.discriminator_property
+        disc_prop = _swift_storage_name(disc_field) if disc_field else f.type.one_of.discriminator_property
         disc_enum = None
         # an inline enum (is_enum_ref) or a component enum's $ref (is_object_ref, ticket
         # sjui-api-model-union-decoder-switch-misses-unknown: the $ref form switched on string literals and did not compile)
@@ -1261,7 +1313,7 @@ def _emit_swift_custom_encode_to_encoder(
     lines.append("        var container = encoder.container(keyedBy: CodingKeys.self)")
 
     for f in schema.fields:
-        name = _swift_property_name(f)
+        name = _swift_storage_name(f)
         if f.type.is_one_of_ref and f.type.one_of is not None:
             lines.append(f"        switch self.{name} {{")
             for variant in f.type.one_of.variants:
