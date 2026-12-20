@@ -452,6 +452,7 @@ jobs:
             --ignore=tests/test_branch_harness_release_ios.py \
             --ignore=tests/test_branch_earlier_row_calls.py \
             --ignore=tests/test_branch_earlier_row_calls_android.py \
+            --ignore=tests/test_branch_okhttp_drain_android.py \
             --ignore=tests/test_branch_harness_teardown.py \
             --ignore=tests/test_branch_harness_teardown_android.py \
             --ignore=tests/test_branch_notices_reach_agent_runs.py \

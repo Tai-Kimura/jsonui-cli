@@ -1092,6 +1092,33 @@ and runs as before.
   the test's own failure is the one reported: attached as suppressed on
   Android, printed on web; on iOS `tearDown` does not throw.
 
+### Android: the row's OkHttp calls end before `Dispatchers.Main` is reset
+
+A row's view model may leave a call running when the row ends: a load the
+test did not wait for, or one that fails back after the server closed. Its
+coroutine then returns to `Dispatchers.Main` (the row's test dispatcher) from
+an OkHttp thread, and if that happens while the runtime resets Main (or sets
+it for the next row), kotlinx-coroutines-test throws
+`Dispatchers.Main is used concurrently with setting it` — on a busy machine,
+in this or a later test.
+
+Build every `OkHttpClient` the harness makes on the runtime's dispatcher:
+
+```kotlin
+val client = OkHttpClient.Builder().dispatcher(BranchHttp.dispatcher).build()
+```
+
+At the end of every row the runtime then cancels the calls still on
+`BranchHttp.dispatcher`, waits until none runs (at most
+`BranchHttp.DRAIN_MS`, 5 s), runs what they put on Main
+(`advanceUntilIdle`), and only then retires the server and resets Main.
+
+- A call still running after 5 s is named, with the count and the test
+  (`http_still_running`), and does not change the test's outcome.
+- When the app gives the harness no way to pass its own client, only the
+  `advanceUntilIdle` step helps: the calls are not cancelled nor waited for,
+  and the race remains.
+
 ### Harness conditions (`harnessConditions`)
 
 When a view model's calls depend on something outside it — a signed-in

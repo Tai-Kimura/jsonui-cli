@@ -2625,6 +2625,18 @@ fun reportUnmatched(calls: List<String>, gateFrom: String?, row: String = "") {
 /** '@data.<field>' pre-act capture marker for partial matching / asserts. */
 data class Ref(val value: Any?)
 
+/** The case's view model, and how the runtime reaches into it.
+ *
+ * The harness factory builds the view model on real HTTP (the `baseUrl` it
+ * is given, MockWebServer behind it). Build every OkHttpClient it makes on
+ * the runtime's dispatcher — `OkHttpClient.Builder().dispatcher(BranchHttp.dispatcher)`
+ * — so that when the row ends, runBranchTest can cancel the calls its view
+ * model left running and wait for them before it resets Dispatchers.Main:
+ * a call returning to Main while Main is being reset (or set for the next
+ * row) throws "Dispatchers.Main is used concurrently with setting it".
+ * When the app gives the harness no way to pass its own client, only the
+ * end of the row's `advanceUntilIdle` helps: the calls are not cancelled
+ * nor waited for, and the race remains. */
 interface BranchHarness {
   val vm: Any
   fun readField(name: String): Any?
@@ -2868,6 +2880,54 @@ private fun memberValue(target: Any, name: String): Any? {
   return getter.invoke(target)
 }
 
+/** One OkHttp dispatcher for the clients the harness builds
+ * (`OkHttpClient.Builder().dispatcher(BranchHttp.dispatcher)`, see
+ * BranchHarness). At the end of every row runBranchTest cancels its calls
+ * and waits up to DRAIN_MS for them to end, then runs what they put on Main,
+ * before it resets Main (drainBranchHttp). */
+object BranchHttp {
+  val dispatcher: okhttp3.Dispatcher = okhttp3.Dispatcher()
+  /** How long the end of a row waits for its cancelled calls to end. */
+  const val DRAIN_MS = 5_000L
+}
+
+/** The end of a row, before Dispatchers.resetMain(): cancel the calls still
+ * on BranchHttp.dispatcher, wait until none runs (at most DRAIN_MS), then
+ * run what they put on the row's Main (a cancelled call resumes its
+ * coroutine there with its failure). A call still running past DRAIN_MS is
+ * named (http_still_running), never thrown: like retire's IOException, the
+ * test's own outcome is the one reported. A failure of the continuations
+ * run here is attached to the test's failure, or named when it passed. */
+@OptIn(ExperimentalCoroutinesApi::class)
+fun drainBranchHttp(main: TestDispatcher, test: String, failure: Throwable?) {
+  val http = BranchHttp.dispatcher
+  http.cancelAll()
+  val until = System.currentTimeMillis() + BranchHttp.DRAIN_MS
+  while (http.runningCallsCount() > 0 && System.currentTimeMillis() < until) Thread.sleep(5)
+  val left = http.runningCallsCount()
+  if (left > 0) {
+    notice(test, "http_still_running", left.toString() + " OkHttp call(s) still running " +
+      BranchHttp.DRAIN_MS + " ms after the row cancelled them: Dispatchers.Main is reset under them, " +
+      "and their return to Main can throw \\"Dispatchers.Main is used concurrently with setting it\\" " +
+      "in this or a later test")
+  }
+  try {
+    main.scheduler.advanceUntilIdle()
+  } catch (t: Throwable) {
+    if (failure != null) failure.addSuppressed(t)
+    else notice(test, "http_drain_failed", "running what the row's cancelled calls put on Main threw " + t)
+  }
+}
+
+/** The generated test that called runBranchTest: "Class.method" of the
+ * first frame outside this file, for the end of the row's notices. */
+private fun callerTestName(): String {
+  val frames = Throwable().stackTrace
+  val here = frames.firstOrNull()?.className ?: return ""
+  val caller = frames.firstOrNull { it.className != here && !it.className.startsWith(here + "$") } ?: return ""
+  return caller.className.substringAfterLast('.').substringBefore('$') + "." + caller.methodName
+}
+
 @OptIn(ExperimentalCoroutinesApi::class)
 fun runBranchTest(
   routes: List<RouteSpec>,
@@ -2875,6 +2935,7 @@ fun runBranchTest(
   harnessFactory: (baseUrl: String, dispatcher: TestDispatcher) -> BranchHarness,
   block: (BranchHarness, Recorder) -> Unit,
 ) {
+  val testName = callerTestName()
   val dispatcher = StandardTestDispatcher()
   Dispatchers.setMain(dispatcher)
   val recorder = Recorder(routes.map { it.op }.toSet())
@@ -2935,11 +2996,17 @@ fun runBranchTest(
         primary.addSuppressed(t)
       }
     } finally {
-      // Not shut down yet: kept answering through the next row, so a request
-      // this row's view model makes after the row ended is named there
-      // (BranchEndedRows) rather than failing unseen inside the view model.
-      BranchEndedRows.retire(server)
-      Dispatchers.resetMain()
+      try {
+        // The calls the row's view model left on OkHttp end, and what they
+        // put on Main runs, before Main is reset (drainBranchHttp).
+        drainBranchHttp(dispatcher, testName, failure)
+      } finally {
+        // Not shut down yet: kept answering through the next row, so a request
+        // this row's view model makes after the row ended is named there
+        // (BranchEndedRows) rather than failing unseen inside the view model.
+        BranchEndedRows.retire(server)
+        Dispatchers.resetMain()
+      }
     }
   }
 }
@@ -3402,6 +3469,12 @@ fun create%(pascal)sBranchHarness(baseUrl: String, dispatcher: TestDispatcher): 
   // its row ended (a thread, timer or IO task) then reaches that row's kept
   // server and is named (earlier_row_call); read from a process-wide
   // setting, it reaches this row's server and counts as this row's own.
+  //
+  // Build the OkHttpClient on the runtime's dispatcher:
+  //   OkHttpClient.Builder().dispatcher(BranchHttp.dispatcher)
+  // so the calls a row leaves running are cancelled and waited for before
+  // Dispatchers.Main is reset (otherwise their return to Main can throw
+  // "Dispatchers.Main is used concurrently with setting it").
   throw NotImplementedError("branch-harness for %(screen)s is not implemented yet")
 }
 '''
