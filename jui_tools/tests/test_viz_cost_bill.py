@@ -109,7 +109,7 @@ def test_the_modifiers_the_source_gives():
 
 def test_the_shipped_table_says_where_its_prices_come_from_and_every_row_is_whole():
     d = json.loads(prices.DEFAULT_PATH.read_text())
-    assert d["source"] == "https://platform.claude.com/docs/en/about-claude/pricing" and d["checked"] == "2026-11-10"
+    assert d["source"] == "https://platform.claude.com/docs/en/about-claude/pricing" and d["checked"] == "2026-12-22"
     for model, row in d["models"].items():
         assert prices.MODEL_RE.fullmatch(model) and prices.check_row(row) is None, model
         assert row["cache_read"] < row["input"] < row["cache_write_5m"] < row["cache_write_1h"] < row["output"], model
