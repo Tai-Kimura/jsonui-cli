@@ -11,9 +11,10 @@ witness (at least QUIET_MS for a full wait). Each arm runs its rows in one proce
 controls take a part out and must turn their own case: without the class memory a screen whose view model sends
 while it starts gets the short wait.
 
-The "mid" row's premise — its request began inside the SETUP_QUIET_MS window — is checked, not assumed: the row
-prints when its timer fired and when the runtime recorded the request, a run that missed the window is run again
-(MID_TRIES), and a driver that keeps missing it is named as the test's, not the runtime's (ticket
+The "mid" row's premise — its timer fired in time to start the request inside the SETUP_QUIET_MS window — is
+checked, not assumed: the row prints when its timer fired (the premise) and when the runtime recorded the request
+(what is judged, printed for diagnosis), a run whose timer was late is run again (MID_TRIES), and a driver that
+keeps being late is named as the test's, not the runtime's (ticket
 jui-test-branch-settle-before-act-ios-mid-row-takes-short-wait-on-ci; the release-check runner fired a default
 `asyncAfter` of 50 ms past 100 ms, reproduced under `taskpolicy -b`).
 """
@@ -165,22 +166,26 @@ def _rows(binary: Path, arm: str) -> tuple[list[tuple[str, str, int, int, int, i
 
 #: How many times a "mid" arm is run before a driver that keeps missing the window is named.
 MID_TRIES = 3
+#: How late the "mid" timer may fire and still start its request inside the window: the time from resume to the
+#: runtime's startLoading, which no URLProtocol sees (measured up to about 26 ms under `taskpolicy -b`), is left
+#: inside SETUP_QUIET_MS.
+MID_SLACK_MS = 25
 
 
 def _mid_rows(binary: Path) -> list[tuple[str, str, int, int, int, int, int]]:
-    """The "mid" arm's rows from a run whose request began inside the SETUP_QUIET_MS window — the premise of every
-    assertion on that row, checked rather than assumed. A run where the timer fired or the request was recorded
-    after it says nothing about the runtime, so it is run again, up to MID_TRIES times; then the test's own
-    driver is named as late, not the runtime."""
+    """The "mid" arm's rows from a run whose timer fired in time to start its request inside the SETUP_QUIET_MS
+    window (by MID_MS + MID_SLACK_MS) — the premise of every assertion on that row, checked rather than assumed.
+    Only the test's own side is the premise: when the runtime recorded the request (row[6]) is what the row
+    judges, so it is printed for diagnosis and never excuses a run. A run whose timer fired late says nothing
+    about the runtime, so it is run again, up to MID_TRIES times; then the test's own driver is named as late."""
     tries = []
     for _ in range(MID_TRIES):
         rows, _ = _rows(binary, "mid")
-        mid = rows[1]
-        if 0 <= mid[5] < SETUP and 0 <= mid[6] < SETUP:
+        if 0 <= rows[1][5] <= MID_MS + MID_SLACK_MS:
             return rows
         tries.append(rows)
-    pytest.fail(f"the test's driver was late, not the runtime: in {MID_TRIES} runs the mid request never began "
-                f"inside the {SETUP} ms window (ms to the timer, ms to the request recorded: "
+    pytest.fail(f"the test's driver was late, not the runtime: in {MID_TRIES} runs the mid timer never fired by "
+                f"{MID_MS + MID_SLACK_MS} ms (ms to the timer, ms to the request recorded: "
                 f"{[(r[1][5], r[1][6]) for r in tries]}); rows {tries}")
 
 
@@ -202,7 +207,8 @@ def test_a_class_with_no_request_waits_the_full_quiet_once_then_the_setup_quiet(
 
 
 def test_a_request_that_begins_during_the_wait_brings_back_the_full_quiet_for_good(binary):
-    first, mid, after = _mid_rows(binary)
+    rows = _mid_rows(binary)
+    first, mid, after = rows
     assert first[2] == QUIET
     # the request began MID_MS in: QUIET_MS from then, and it was seen before the act
     assert mid[2] == QUIET and mid[3] >= MID_MS + QUIET and mid[4] == 1, rows
@@ -215,7 +221,8 @@ def test_a_request_that_would_begin_after_the_window_does_not_lengthen_the_short
     first, late = rows
     assert first[2] == QUIET, rows
     assert late[2] == SETUP and late[3] < QUIET and late[4] == 0, rows
-    assert late[5] == -1 and late[6] == -1, rows            # its timer had not fired when the wait ended
+    # its timer fired outside the window, if at all before the row ended (a slow wait can outlast LATE_MS)
+    assert all(t == -1 or t >= SETUP for t in late[5:7]), rows
 
 
 def test_a_class_whose_first_row_sends_while_it_starts_never_takes_the_short_wait(binary):
