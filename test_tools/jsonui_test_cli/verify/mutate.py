@@ -1698,8 +1698,8 @@ class _Run:
                 raise JobFailed(pair.screen, "baseline-diverged",
                                 f"the switched source of {path} was not loaded (no entry was reached)")
             for unit in unreached:
-                self.line(pair, f"the rows of {unit.split(':', 1)[1]} did not enter its body "
-                                "(the harness calls another function)")
+                self.line(pair, f"{unit.split(':', 1)[1]}: the rows never entered its body "
+                                "(the harness calls another function) — its mutants are reached by no test")
 
     def _carry(self, pair, strat: Strategy, hashes: dict, selected) -> list[str]:
         """07 §12: K / tried / killer by mutant id for the units whose hash did not change."""

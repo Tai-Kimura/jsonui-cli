@@ -44,8 +44,8 @@ def test_a_method_whose_rows_skip_its_body_gets_a_line_and_the_pair_goes_on():
     # the onShow rows call show() directly (entry 2), never onShow (entry 1); onRetry is entered (entry 3)
     lines: list[str] = []
     _run(lines)._check_entries(PAIR, _items({2}, {3}), BOARD, PLAN, set())
-    assert lines == ["verify mutate: sheet [android] the rows of onShow did not enter its body "
-                     "(the harness calls another function)"]
+    assert lines == ["verify mutate: sheet [android] onShow: the rows never entered its body "
+                     "(the harness calls another function) — its mutants are reached by no test"]
 
 
 def test_a_file_with_no_entry_reached_still_fails_as_not_loaded():
