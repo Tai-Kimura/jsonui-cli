@@ -1667,7 +1667,9 @@ class _Run:
         return items + unit_items, units
 
     def _check_entries(self, pair, items, board, plan, dropped) -> None:
-        """07 §8 step 6: a method unit with eligible rows whose depth-0 function entries nobody reached."""
+        """07 §8 step 6: a switched file none of whose function entries any test reached was not loaded — the pair
+        fails. In a file that was loaded, a method unit with eligible rows whose depth-0 entry nobody reached gets a
+        line: its rows run another function (a harness that calls a sibling of the method), not its body."""
         if any(it.reach is None for it in items if it.eligible):
             return
         reached = set()
@@ -1675,6 +1677,9 @@ class _Run:
             if it.reach is not None:
                 reached |= it.reach.entries
         for path, scopes in plan.items():
+            if path in dropped:
+                continue
+            unreached = []
             for s in scopes:
                 if s.depth != 0 or not s.entry or not s.unit.startswith("method:"):
                     continue
@@ -1682,11 +1687,19 @@ class _Run:
                     continue
                 f = next((f for f in board.files[path].functions if f.body_open == s.body_open), None)
                 n = board.n_of.get((path, f.decl_start)) if f is not None else None
-                if not n or -n in dropped or path in dropped:
+                if not n or -n in dropped:
                     continue
-                if n not in reached:
-                    raise JobFailed(pair.screen, "baseline-diverged",
-                                    f"the switched source of {path} was not loaded (no entry was reached)")
+                if n not in reached and s.unit not in unreached:
+                    unreached.append(s.unit)
+            if not unreached:
+                continue
+            entries = {n for (q, _d), n in board.n_of.items() if q == path and n and -n not in dropped}
+            if not entries & reached:
+                raise JobFailed(pair.screen, "baseline-diverged",
+                                f"the switched source of {path} was not loaded (no entry was reached)")
+            for unit in unreached:
+                self.line(pair, f"the rows of {unit.split(':', 1)[1]} did not enter its body "
+                                "(the harness calls another function)")
 
     def _carry(self, pair, strat: Strategy, hashes: dict, selected) -> list[str]:
         """07 §12: K / tried / killer by mutant id for the units whose hash did not change."""
