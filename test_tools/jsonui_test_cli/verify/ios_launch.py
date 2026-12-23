@@ -15,6 +15,7 @@ import time
 from pathlib import Path
 
 from . import coverage, proc, runners
+from .unexecuted import _declared_classes, _prepare
 
 #: §11.6 step 3: an -only-testing value that matches no test (the I3 trial: exit 0, "Executed 0 tests", a profile).
 LAUNCH_ONLY = "JsonUIVerifyLaunchOnly"
@@ -109,6 +110,7 @@ class Narrowing:
         self._asked = False
         self._counts: dict | None = None
         self.left_out: list[tuple[str, str, int, int]] = []   # (class, record path, start, end)
+        self.launch_files: set[str] = set()                     # record paths whose role is launch (set by run)
 
     def _launch_counts(self):
         if not self._asked:
@@ -137,3 +139,30 @@ class Narrowing:
                         return True
         self.left_out.extend((name, rel, start, end) for rel, _real, start, end, _entry in spans)
         return False
+
+
+
+def launch_only_files(sources: dict[str, str], language: str, left_out: list[tuple[str, str, int, int]],
+                      kept_paths=()) -> set[str]:
+    """The record paths whose role is `launch` (06 §11.6, the end): files that declare at least one type of §11.2
+    (nested ones too) and whose every declaration is a class the launch alone ran (left_out; the app's entry type
+    is one). A file where such a class sits next to one that stays (the ViewModel, a class the spec names, a class
+    the screen ran: kept_paths holds the paths of the record's extents), or with no declaration, stays
+    `implementation`. With no launch-only run there is no left_out and so no `launch` file.
+
+    The role keeps the file an input, so the run's freshness still reads it; `verify mutate` reads only
+    `implementation` files for its units' hashes and its scopes (07 §12.2, §5.1), so an edit to such a file leaves
+    them as they were."""
+    spans: dict[str, set[tuple[int, int]]] = {}
+    for _name, rel, start, end in left_out:
+        spans.setdefault(rel, set()).add((start, end))
+    kept = set(kept_paths)
+    out: set[str] = set()
+    for rel, mine in spans.items():
+        if rel in kept or rel not in sources:
+            continue
+        declared = [(b.head_start, b.close + 1) for _n, b in _declared_classes(_prepare(sources[rel], language, rel),
+                                                                               language)]
+        if declared and all(d in mine for d in declared):
+            out.add(rel)
+    return out

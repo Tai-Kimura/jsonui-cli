@@ -657,6 +657,7 @@ class _Session:
                   for r in (bound.routes if bound is not None else [])]
         extents_rec: list = []
         branches: list = []
+        launch: set[str] = set()
         if unexecuted_reason is None:
             narrowing = None
             if isinstance(runner, runners.IosRunner):
@@ -666,9 +667,15 @@ class _Session:
                 narrowing = ios_launch.Narrowing(cov, self._launch, runner, job, cov_ctx, notes)
             launch_before = self._launch.taken_ms if self._launch is not None else 0
             extents_rec, branches = self._extents(job, runner, cov, spec, impl, notes, narrowing)
+            if narrowing is not None:
+                launch = narrowing.launch_files
             if self._launch is not None:
                 # 06 §6.9: the launch-only run is the platform's (sharedMs), in no pair's afterMs
                 clock.not_after_ms += self._launch.taken_ms - launch_before
+        if launch:
+            real = [r for r in real if r["path"] not in launch]
+            entries = [(p, "launch" if role == "implementation" and record.record_path(p, self.store.repo_root)
+                        in launch else role) for p, role in entries]
         responses = self._responses(app, screen, platform, bound, openapi_before, notes)
         for entry in responses["openapi"]:
             now = self.hashes.get(Path(self.store.repo_root) / entry["path"])
@@ -820,6 +827,10 @@ class _Session:
             arms.extend(run_coverage.arms(runner, job, cov, fc, rel, sources[rel], [e for e in extents if e.path == rel]))
         extent_rows, branches, more = finish(arms, extents, sources, language, left_out)
         notes.extend(more)
+        if narrowing is not None:
+            # 06 §11.6, the end: a file whose every class only the launch ran is an input with the role launch
+            narrowing.launch_files = ios_launch.launch_only_files(sources, language, left_out,
+                                                                  {e.path for e in extents})
         return extent_rows, branches
 
     def _pair_lines(self, platform: str, pair: PairSummary) -> list[str]:

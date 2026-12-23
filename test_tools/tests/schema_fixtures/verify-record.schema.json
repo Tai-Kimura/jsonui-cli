@@ -200,7 +200,7 @@
         "path": { "$ref": "#/$defs/repoPath" },
         "role": {
           "type": "string",
-          "enum": ["spec", "generated-test", "runtime", "harness", "unit-test", "mock", "implementation"],
+          "enum": ["spec", "generated-test", "runtime", "harness", "unit-test", "mock", "launch", "implementation"],
           "description": "OPEN. What the file is to the run; not part of the hash."
         },
         "sha256": { "$ref": "#/$defs/sha256", "description": "sha256 of the file's bytes on disk." }

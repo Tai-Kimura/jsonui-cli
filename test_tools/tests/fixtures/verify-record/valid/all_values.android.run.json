@@ -23,12 +23,17 @@
     "exit": 1
   },
   "inputs": {
-    "hash": "235a926dc917af6d80f0d7f8ffdc56bcaa7283def4bfe5a95555108b0fe00fac",
+    "hash": "9d9a6fce50595826e7c79f1c8e2b87f350c87367e865cedcd90212e1000a08e6",
     "files": [
       {
         "path": "../shared/Money.kt",
         "role": "implementation",
         "sha256": "cf8de4f555a49f0587510da7f2e1fcae565b9736ce1cfded882bfd7ea8bc5ff1"
+      },
+      {
+        "path": "android/app/src/main/java/com/example/app/AppStartup.kt",
+        "role": "launch",
+        "sha256": "26174207fb6e9682f264191830c0a96481f6b56899ee9abe958bd98f9266af22"
       },
       {
         "path": "android/app/src/main/java/com/example/app/viewmodels/AllValuesViewModel.kt",

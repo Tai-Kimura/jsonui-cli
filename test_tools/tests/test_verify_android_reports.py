@@ -263,3 +263,22 @@ def test_without_coverage_no_report_and_no_wait(app, tmp_path, monkeypatch):
     assert summary.platforms[0].shared_ms["coverageReportMs"] is None
     assert sorted(_records(tmp_path / "base")) == sorted(SCREENS)
     assert not any(Path(os.environ["JSONUI_TEST_VERIFY_DIR"]).rglob("jacoco.exec"))
+
+
+def test_android_records_have_no_launch_role(app, tmp_path, monkeypatch):
+    """06 §11.6 (the end): the role launch is iOS's alone; an Android run makes no Narrowing, so every executed
+    implementation file keeps the role implementation and scope.real is that set, as before."""
+    from jsonui_test_cli.verify import ios_launch
+
+    def refuse(*a, **k):
+        raise AssertionError("narrowed on Android")
+    monkeypatch.setattr(ios_launch, "Narrowing", refuse)
+    monkeypatch.setattr(ios_launch, "launch_only_files", refuse)
+    _verify(app, monkeypatch, Gradle(app))
+    records = _records(tmp_path / "base")
+    assert sorted(records) == sorted(SCREENS)
+    for doc in records.values():
+        roles = [f["role"] for f in doc["inputs"]["files"]]
+        assert "launch" not in roles and "implementation" in roles
+        assert {r["path"] for r in doc["scope"]["real"]} == \
+            {f["path"] for f in doc["inputs"]["files"] if f["role"] == "implementation"}
