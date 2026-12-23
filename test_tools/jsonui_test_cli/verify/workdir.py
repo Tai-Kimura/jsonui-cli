@@ -293,11 +293,17 @@ def _holds_open(pid: int, path: Path) -> bool:
 
 
 def _daemon_refusal(pid: int, log: Path, since) -> str | None:
-    """(3), right before a signal: None when `pid` is still this daemon, else why not ("" when it is gone)."""
-    if _never(pid):
+    """(3), right before a signal: None when `pid` is still this daemon, else why not ("" when it is gone).
+    A gone pid is told apart before _never: the group of a pid that has ended cannot be read, and _never would
+    call it a process this command may not signal although nothing is left running (signal 0 is sent only to a
+    pid above 1)."""
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 1:
         return "not a process this command may signal"
     if not _pid_exists(pid):
         return ""
+    if _never(pid):
+        # it may have ended between the two checks: its group is unreadable then, and nothing is left running
+        return "" if not _pid_exists(pid) else "not a process this command may signal"
     if _comm_tail(pid) != "java":
         return "it is not java"
     started = _lstart_epoch(_proc_start(pid))

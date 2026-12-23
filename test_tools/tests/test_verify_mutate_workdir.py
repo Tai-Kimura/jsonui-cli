@@ -874,3 +874,32 @@ def test_d7_the_sweep_stops_a_dead_run_s_daemon_by_its_lock_and_its_log(tmp_path
     wd.sweep(root)
     assert no_real_kills.sends == [(pid, signal.SIGTERM, False)]
     assert not dead.exists()
+
+
+@pytest.mark.parametrize("case", ["gone", "gone_between_checks", "alive"])
+def test_d8_a_daemon_already_gone_is_not_reported_as_left_running_and_a_live_one_is_still_stopped(
+        tmp_path, monkeypatch, no_real_kills, capsys, case):
+    # as on the system: the group of a pid that has ended cannot be read (getpgid raises), so _pgid is None for it
+    work = tmp_path / "w"
+    now = time.time()
+    pid = FAKE + 81
+    log = _daemon_log(work, pid)
+    alive = set() if case == "gone" else {pid}
+    _stub_daemons(monkeypatch, alive, comm={pid: "java"}, starts={pid: _lstart(now - 30)}, opened={pid: [str(log)]})
+    me_group = os.getpgrp()
+
+    def pgid(p):
+        if p == 0:
+            return me_group
+        if case == "gone_between_checks":
+            alive.discard(p)                                # it ends right as its group is read
+        return p if p in alive else None
+    monkeypatch.setattr(wd, "_pgid", pgid)
+    wd.stop(token(), [], grace_s=0.2, daemons=(work, _iso(now - 60)))
+    err = capsys.readouterr().err
+    if case == "alive":
+        assert no_real_kills.sends[0] == (pid, signal.SIGTERM, False)
+        assert err == ""
+    else:
+        assert no_real_kills.sends == []
+        assert err == ""                                    # gone: no "left process … running" line
