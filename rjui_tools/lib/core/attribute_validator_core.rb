@@ -274,6 +274,9 @@ module JsonUIShared
       # A text field's declared onClick is not called
       check_text_field_click(merged_component, type)
 
+      # The press animation: an object without its type, a binding, a View with no tap
+      check_press_animation(merged_component, type)
+
       # `bind` beside the component's own value attribute
       check_bind_beside_own_value(merged_component, type)
 
@@ -1092,6 +1095,37 @@ module JsonUIShared
       return unless text.is_a?(Hash) && text['binding_direction'] == 'two-way'
 
       add_warning("onClick on a #{section} is not called: a text field's tap focuses it")
+    end
+
+    # The press animation (animate / animation on a Button or a View). Three
+    # things the declaration alone lets through, each drawn as the node's
+    # default animation (or not at all), said once:
+    # - an `animation` object without `type` (the object's one required key;
+    #   the attribute-level `required` means the attribute itself);
+    # - an `animation` written as a binding (the declaration takes a string,
+    #   so `@{x}` passes the type check, but bindings are not read);
+    # - `animate` / `animation` on a View with no onClick: nothing presses it.
+    def check_press_animation(component, type)
+      section = map_type_to_definition(type)
+      return unless %w[Button View].include?(section)
+      return unless component.key?('animate') || component.key?('animation')
+
+      animation = component['animation']
+      if animation.is_a?(Hash) && !animation.key?('type')
+        add_warning("'animation' object on a #{section} has no 'type' (scale or none): the node uses its default animation")
+      elsif animation.is_a?(String) && animation.strip.match?(/\A@\{.*\}\z/m)
+        add_warning("'animation' on a #{section} is not read from a binding: the node uses its default animation")
+      end
+
+      return unless section == 'View'
+
+      tap = JsonUIShared::TapAccessibility
+      handler = component['onClick']
+      tapped = handler.is_a?(Hash) || tap.handler?(handler) || tap.handler?(component['onclick'])
+      return if tapped
+
+      written = %w[animate animation].select { |k| component.key?(k) }.join("' / '")
+      add_warning("'#{written}' on a View without onClick does nothing: only a tapped View is pressed")
     end
 
     # accessibilitySelected tells a screen reader the selected state only

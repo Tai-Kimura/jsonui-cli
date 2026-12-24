@@ -3,28 +3,6 @@
   "_comment": "Declared attributes no platform converter reads. Hand-maintained: close a gap by implementing it (then delete the entry) or by narrowing platform/mode in attribute_definitions.json. reason is one of: dynamic-key, legacy, platform-na, runtime-only, unimplemented, unreviewed.",
   "entries": [
     {
-      "component": "Button",
-      "attribute": "animate",
-      "platforms": [
-        "ios",
-        "android",
-        "web"
-      ],
-      "reason": "unimplemented",
-      "note": "press animation (docs/plans 2026-12-24): the SSoT lands first so KotlinJsonUI can take the attribute bindings; the converters read it in the same release, which removes this entry"
-    },
-    {
-      "component": "Button",
-      "attribute": "animation",
-      "platforms": [
-        "ios",
-        "android",
-        "web"
-      ],
-      "reason": "unimplemented",
-      "note": "press animation (docs/plans 2026-12-24): the SSoT lands first so KotlinJsonUI can take the attribute bindings; the converters read it in the same release, which removes this entry"
-    },
-    {
       "component": "ScrollView",
       "attribute": "minZoom",
       "platforms": [
@@ -41,28 +19,6 @@
       ],
       "reason": "unimplemented",
       "note": "written by `coverage --update`; replace with a real reason and a note, or close the gap"
-    },
-    {
-      "component": "View",
-      "attribute": "animate",
-      "platforms": [
-        "ios",
-        "android",
-        "web"
-      ],
-      "reason": "unimplemented",
-      "note": "press animation (docs/plans 2026-12-24): the SSoT lands first so KotlinJsonUI can take the attribute bindings; the converters read it in the same release, which removes this entry"
-    },
-    {
-      "component": "View",
-      "attribute": "animation",
-      "platforms": [
-        "ios",
-        "android",
-        "web"
-      ],
-      "reason": "unimplemented",
-      "note": "press animation (docs/plans 2026-12-24): the SSoT lands first so KotlinJsonUI can take the attribute bindings; the converters read it in the same release, which removes this entry"
     },
     {
       "component": "common",
