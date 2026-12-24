@@ -331,6 +331,12 @@ module SjuiTools
             button_alignment = button_text_alignment
             add_line "textAlignment: #{button_alignment}," if button_alignment
 
+            # The press animation (animate / animation; SwiftJsonUI
+            # ButtonPress.swift), after textAlignment as the init declares it.
+            # Only where either is written: a Button that writes neither is
+            # generated as before and draws the app's button default.
+            press_animation_arguments.each { |line| add_line line }
+
             # Remove trailing comma from last parameter
             if @generated_code.last&.end_with?(',')
               @generated_code[-1] = @generated_code.last.chomp(',')
@@ -484,6 +490,48 @@ module SjuiTools
         # a value is its declared spelling, case and all — Button declares
         # Left / Center / Right only, so `left` / `start` / `trailing` draw
         # the default) — StateAwareButtonView's default is the centre.
+        # The press arguments of a Button that writes animate or animation, or
+        # none. While canTap or userInteractionEnabled is false (a literal or a
+        # binding, here or around it) it does not move: pressEnabled.
+        def press_animation_arguments
+          animate = @component['animate']
+          animation = @component['animation']
+          return [] if animate.nil? && animation.nil?
+
+          lines = []
+          lines << "pressAnimate: #{animate == true}," if [true, false].include?(animate)
+          spelled = swift_press_animation(animation)
+          lines << "pressAnimation: #{spelled}," if spelled
+          if tap_shut?
+            lines << 'pressEnabled: false,'
+          elsif (gate = tap_gate_condition)
+            lines << "pressEnabled: #{gate},"
+          end
+          lines
+        end
+
+        # `animation` as a ButtonPressAnimation literal, or nil (the kind's
+        # default: not written, a binding, an object without its type — the
+        # validator names the last two).
+        def swift_press_animation(animation)
+          case animation
+          when 'scale' then '.scale()'
+          when 'none' then '.none'
+          when String
+            return nil if animation.strip.empty? || is_binding?(animation)
+
+            ".named(#{animation.strip.to_json})"
+          when Hash
+            case animation['type']
+            when 'none' then '.none'
+            when 'scale'
+              number = ->(key, fallback) { animation[key].is_a?(Numeric) ? animation[key] : fallback }
+              ".scale(scale: #{number.call('scale', 0.95)}, opacity: #{number.call('opacity', 0.8)}, " \
+                "duration: #{number.call('duration', 100)})"
+            end
+          end
+        end
+
         def button_text_alignment
           case JsonUIShared::EnumSpelling.lowered(@component['textAlign'], 'Button', 'textAlign')
           when 'left' then '.leading'
