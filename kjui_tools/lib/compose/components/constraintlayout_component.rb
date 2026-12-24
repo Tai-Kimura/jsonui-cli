@@ -84,28 +84,33 @@ module KjuiTools
           # relative positioning) unfindable by the test driver — the
           # conformance align* fixtures were uncapturable ("'root' not
           # found") until this line.
-          # userInteractionEnabled stops this node and
-          # what is in it (ModifierBuilder.build_interaction_blocker); this
-          # component builds no clickable, which is where it came from.
-          # A View that moves when pressed (animate / animation) takes the
-          # pressed order, its click and blocker among the stages (below).
-          press_motion = Helpers::ModifierBuilder.press_view_motion(json_data)
-          modifiers.concat(Helpers::ModifierBuilder.build_interaction_blocker(json_data, required_imports)) unless press_motion
+          # The stages of container_component, one for one (ticket
+          # kjui-tools-constraintlayout-view-onclick-not-wired): this path had
+          # no alignment, shadow or clickable — a View with relatively placed
+          # children called no onClick, onLongPress, pan or pinch and drew no
+          # shadow in generated code, while the dynamic face, which builds this
+          # node with the standard order, did. The blocker is build_clickable's.
+          modifiers.concat(Helpers::ModifierBuilder.build_alignment(json_data, required_imports, parent_type))
           modifiers.concat(Helpers::ModifierBuilder.build_margins(json_data))
+          modifiers.concat(Helpers::ModifierBuilder.build_weight(json_data, parent_type))
           modifiers.concat(Helpers::ModifierBuilder.build_size(json_data, parent_type, required_imports))
           modifiers.concat(Helpers::ModifierBuilder.build_offset(json_data, required_imports))
           # testTag after margins and offset, before alpha: the tagged box (resource-id
           # bounds, TalkBack focus) is the drawn box. Ticket
           # kjui-a11y-bounds-of-a-margined-view-include-its-margin.
           modifiers.concat(Helpers::ModifierBuilder.build_test_tag(json_data, required_imports))
+          # A View that moves when pressed (animate / animation) takes the
+          # pressed order between the tag and the padding.
+          press_motion = Helpers::ModifierBuilder.press_view_motion(json_data)
           if press_motion
             modifiers.concat(Helpers::ModifierBuilder.build_pressed_stages(json_data, press_motion, required_imports))
           else
             modifiers.concat(Helpers::ModifierBuilder.build_alpha(json_data, required_imports))
+            modifiers.concat(Helpers::ModifierBuilder.build_shadow(json_data, required_imports))
             modifiers.concat(Helpers::ModifierBuilder.build_background(json_data, required_imports))
+            modifiers.concat(Helpers::ModifierBuilder.build_clickable(json_data, required_imports))
           end
           modifiers.concat(Helpers::ModifierBuilder.build_padding(json_data))
-          modifiers.concat(Helpers::ModifierBuilder.build_weight(json_data, parent_type))
 
           if modifiers.any? || is_root
             code += Helpers::ModifierBuilder.format(modifiers, depth, is_root: is_root)
