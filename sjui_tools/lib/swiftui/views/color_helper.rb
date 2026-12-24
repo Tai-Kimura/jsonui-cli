@@ -71,7 +71,9 @@ module SjuiTools
           # knows least.
           if data_def.nil? || data_def['class'].to_s == 'String'
             color_expr = SwiftUI::Binding::BindingExpression.swift_value_expr(inner)
-            return "SwiftJsonUIConfiguration.shared.getColor(for: #{color_expr}) ?? #{fallback}"
+            # fallback nil: the Color? itself (a moving View's pressed colour,
+            # where nil means "the base background, faded").
+            return "SwiftJsonUIConfiguration.shared.getColor(for: #{color_expr})#{fallback ? " ?? #{fallback}" : ''}"
           end
 
           # Color type: use directly (inline defaults are string literals —
@@ -79,7 +81,7 @@ module SjuiTools
           if ColorHelper.has_default_value?(property_name)
             "data.#{property_name}"
           else
-            "data.#{property_name} ?? #{fallback}"
+            fallback ? "data.#{property_name} ?? #{fallback}" : "data.#{property_name}"
           end
         end
 

@@ -41,6 +41,8 @@ RSpec.describe 'View press animation (sjui)' do
     expect(plain).to include('.onTapGesture {', '.tracksPress()', '.pressedBackground(')
     [view({}), view('animate' => false, 'animation' => 'scale'), view('animate' => true, 'canTap' => false),
      view('animate' => true, 'userInteractionEnabled' => false), view('animate' => true, 'enabled' => false),
+     # animation none is today's View (KotlinJsonUI and kjui alike)
+     view('animation' => 'none'), view('animation' => { 'type' => 'none' }), view('animate' => true, 'animation' => 'none'),
      { 'type' => 'View', 'animate' => true, 'child' => [label] },
      # animate is declared on View only (the definitions; kjui and KotlinJsonUI alike)
      { 'type' => 'SafeAreaView', 'onClick' => '@{go}', 'animate' => true, 'child' => [label] },
@@ -54,7 +56,6 @@ RSpec.describe 'View press animation (sjui)' do
     expect(emit(view('animate' => true))).to include('.pressAnimatedTap(animate: true, accessibility: .combine) {',
                                                      '// Requires SwiftJsonUI >= 10.49.0 (View press animation)')
     expect(emit(view('animation' => 'scale'))).to include('.pressAnimatedTap(animation: .scale(), accessibility:')
-    expect(emit(view('animation' => 'none'))).to include('animation: .none')
     expect(emit(view('animation' => 'brand'))).to include('animation: .named("brand")')
     expect(emit(view('animation' => { 'type' => 'scale', 'scale' => 0.9 })))
       .to include('animation: .scale(scale: 0.9, opacity: 0.8, duration: 100)')
@@ -91,6 +92,17 @@ RSpec.describe 'View press animation (sjui)' do
     expect(leaf).to include('PressFill(base: SwiftJsonUIConfiguration.shared.getColor(for: "#ff0000") ?? Color.black)')
   end
 
+  it 'passes a bound tapBackground as a Color?, so a nil one fades the base background' do
+    code = emit(view('animate' => true, 'background' => '#eeeeee', 'tapBackground' => '@{tb}'))
+    expect(code).to include('pressed: SwiftJsonUIConfiguration.shared.getColor(for: data.tb))')
+    expect(code).not_to include('getColor(for: data.tb) ?? Color.clear')
+    leaf = emit({ 'type' => 'View', 'onClick' => '@{go}', 'animate' => true, 'width' => 40, 'height' => 40,
+                  'background' => '#ff0000', 'tapBackground' => '@{tb}' })
+    expect(leaf).to include('pressed: SwiftJsonUIConfiguration.shared.getColor(for: data.tb))')
+    # a View that does not move keeps today's pressed colour
+    expect(emit(view('background' => '#eeeeee', 'tapBackground' => '@{tb}'))).to include('getColor(for: data.tb) ?? Color.clear')
+  end
+
   it 'moves an onClick View that writes neither where sjui.config.json view.pressAnimate is true' do
     SjuiTools::SwiftUI::Views::BaseViewConverter.view_press_default_override = true
     expect(emit(view({}))).to include('.pressAnimatedTap(accessibility: .combine) {')
@@ -119,9 +131,11 @@ RSpec.describe 'View press animation (sjui)' do
     codes = [
       emit(view('animate' => true, 'background' => '#eeeeee', 'tapBackground' => '#cccccc', 'cornerRadius' => 8)),
       emit(view('animation' => { 'type' => 'scale', 'scale' => 0.9 }, 'canTap' => '@{ok}')),
-      emit({ 'type' => 'View', 'onClick' => '@{go}', 'animation' => 'brand', 'width' => 40, 'height' => 40, 'background' => '#ff0000' })
+      emit({ 'type' => 'View', 'onClick' => '@{go}', 'animation' => 'brand', 'width' => 40, 'height' => 40, 'background' => '#ff0000' }),
+      emit(view('animate' => true, 'background' => '#eeeeee', 'tapBackground' => '@{tb}')),
+      emit({ 'type' => 'View', 'onClick' => '@{go}', 'animate' => true, 'width' => 40, 'height' => 40, 'background' => '#ff0000', 'tapBackground' => '@{tb}' })
     ]
-    data = ['var go: (() -> Void)? = nil', 'var ok: Bool? = nil']
+    data = ['var go: (() -> Void)? = nil', 'var ok: Bool? = nil', 'var tb: String = ""']
     expect(compilable_view("VStack {\n#{codes.join("\n")}\n}", stubs: stub, data: data)).to compile_as_swift
   end
 end

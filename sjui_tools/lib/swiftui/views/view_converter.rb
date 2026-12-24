@@ -202,7 +202,7 @@ module SjuiTools
             if @component['background'] && !gradient_wins_over_background? && press_view?
               # A moving View's fill fades while pressed (SwiftJsonUI PressFill),
               # and takes the pressed colour in its place if there is one.
-              pressed = pressed_background_color
+              pressed = press_view_pressed_color
               add_line "PressFill(base: #{disabled_aware_color(get_swiftui_color(@component['background']))}" \
                        "#{pressed ? ", pressed: #{pressed}" : ''})"
               @modifier_bag.register(:background, "")

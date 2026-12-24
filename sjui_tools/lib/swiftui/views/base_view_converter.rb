@@ -1295,9 +1295,27 @@ module SjuiTools
 
           animate = @component['animate']
           return false if animate == false
+          # animation none (the name, or {type: none}) is today's View, as KotlinJsonUI and kjui draw it
+          return false if press_animation_none?(@component['animation'])
           return true unless animate.nil? && @component['animation'].nil?
 
           BaseViewConverter.view_press_default?
+        end
+
+        def press_animation_none?(value)
+          kind = value.is_a?(Hash) ? value['type'] : value
+          kind.is_a?(String) && kind.strip == 'none'
+        end
+
+        # A moving View's pressed colour as a Color?: a bound tapBackground that is
+        # nil is nil (the base background, faded, as Dynamic and the web do), not
+        # Color.clear (no background while pressed).
+        def press_view_pressed_color
+          value = @component['tapBackground']
+          return nil if value.nil?
+          return bound_swiftui_color(value, fallback: nil) if value.is_a?(String) && value.start_with?('@{') && value.end_with?('}')
+
+          get_swiftui_color(value)
         end
 
         # The tap of a moving View: `.pressAnimatedTap` with the written
@@ -1386,7 +1404,10 @@ module SjuiTools
 
         def background_line(base)
           pressed = pressed_background_color
-          return ".pressBackground(base: #{base || 'nil'}#{pressed ? ", pressed: #{pressed}" : ''})" if press_view?
+          if press_view?
+            pressed = press_view_pressed_color
+            return ".pressBackground(base: #{base || 'nil'}#{pressed ? ", pressed: #{pressed}" : ''})"
+          end
 
           return ".pressedBackground(#{pressed}#{base ? ", base: #{base}" : ''})" if pressed
 
