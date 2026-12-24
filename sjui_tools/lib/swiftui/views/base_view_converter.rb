@@ -1280,6 +1280,55 @@ module SjuiTools
           # A spec sets it and clears it; nil reads sjui.config.json.
           attr_accessor :view_press_default_override
 
+          # One INFO per View that writes animate (not false) or animation (not
+          # none) on its tap and does not move on iOS: the tap rule's none shape.
+          # A View the view default alone would move is not named. Run on the
+          # include-expanded tree after TapAccessibility.annotate!.
+          def ios_press_infos(root, source_path:)
+            tap = JsonUIShared::TapAccessibility
+            infos = []
+            visit = lambda do |node|
+              return unless node.is_a?(Hash)
+
+              if VIEW_PRESS_TYPES.include?(JsonUIShared::TypeSynonyms.drawn_type(node['type'].to_s).downcase) &&
+                 node[tap::SHAPE_KEY] == 'none' && press_written?(node)
+                part = first_operable_part(node)
+                infos << {
+                  level: :info,
+                  message: "'animate' does not move this View on iOS: it holds a part operated on its own " \
+                           "(#{part}). It moves on Android and the web.",
+                  location: source_path
+                }
+              end
+              tap.children(node).each { |c| visit.call(c) }
+            end
+            visit.call(root)
+            infos
+          end
+
+          def press_written?(node)
+            return false if node['animate'] == false
+
+            kind = node['animation'].is_a?(Hash) ? node['animation']['type'] : node['animation']
+            return false if kind.is_a?(String) && kind.strip == 'none'
+
+            node['animate'] == true || !node['animation'].nil?
+          end
+
+          # The first part inside `node` operated on its own, by id or type.
+          def first_operable_part(node)
+            tap = JsonUIShared::TapAccessibility
+            queue = tap.drawn_children(node).dup
+            until queue.empty?
+              c = queue.shift
+              next unless c.is_a?(Hash)
+              return (c['id'] || c['type'] || 'a component').to_s if tap.operable?(c, tap.stops?(c))
+
+              queue.concat(tap.drawn_children(c))
+            end
+            'a part'
+          end
+
           def view_press_default?
             return view_press_default_override unless view_press_default_override.nil?
 
@@ -1292,6 +1341,12 @@ module SjuiTools
         def press_view?
           return false unless VIEW_PRESS_TYPES.include?(JsonUIShared::TypeSynonyms.drawn_type(@component['type'].to_s).downcase)
           return false unless tap_registered?
+
+          # The tap rule's none shape (a part operated on its own inside: a control,
+          # a tap or long press of its own, a scroll, a linked Label, an app's own
+          # component) stays as it is on iOS: inside a Button's label those parts
+          # lose their own accessibility elements (the 2026-12-24 measurement).
+          return false if @component[JsonUIShared::TapAccessibility::SHAPE_KEY] == 'none'
 
           animate = @component['animate']
           return false if animate == false
@@ -1334,6 +1389,12 @@ module SjuiTools
           args << "enabled: #{gate}" if gate
           shape = @component[JsonUIShared::TapAccessibility::SHAPE_KEY]
           args << "accessibility: #{%w[button combine].include?(shape) ? '.combine' : '.unchanged'}"
+          long_press = @component['onLongPress']
+          if long_press.is_a?(String) && is_binding?(long_press)
+            # beside the Button, the tap after a recognised long press skipped
+            # (SwiftJsonUI pressAnimatedTap; the 2026-12-24 measurement, lpD2)
+            args << "onLongPress: { #{no_value_call(extract_binding_property(long_press))} }"
+          end
           body = gate ? ["if #{gate} {"] + calls.map { |c| "    #{c}" } + ['}'] : calls
           ["// Requires SwiftJsonUI >= #{VIEW_PRESS_MIN_LIBRARY_VERSION} (View press animation)",
            ".pressAnimatedTap(#{args.join(', ')}) {"] +
@@ -1630,6 +1691,8 @@ module SjuiTools
           handler = @component['onLongPress']
           return if handler.nil?
           return unless is_binding?(handler)
+          # a moving View hands it to its Button (press_view_tap_lines)
+          return if press_view?
 
           prop = extract_binding_property(handler)
           @modifier_bag.register(:on_long_press, [

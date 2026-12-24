@@ -73,9 +73,38 @@ RSpec.describe 'View press animation (sjui)' do
   it 'keeps the tap rule: one combined button, or the children elements of their own around a control' do
     combined = emit(view('animate' => true))
     expect(combined).to include('accessibility: .combine', '.accessibilityElement(children: .combine)', '.accessibilityAddTraits(.isButton)')
-    holder = emit(view('animate' => true, 'child' => [label, { 'type' => 'Button', 'text' => 'B', 'onClick' => '@{b}' }]))
-    expect(holder).to include('accessibility: .unchanged')
-    expect(holder).not_to include('.accessibilityElement(children: .combine)')
+  end
+
+  it 'keeps a View that holds a part operated on its own as it is on iOS (the tap rule\'s none shape), and names it once' do
+    button = { 'type' => 'Button', 'text' => 'B', 'onClick' => '@{b}' }
+    holders = [view('animate' => true, 'child' => [label, button]),
+               view('animation' => 'scale', 'child' => [{ 'type' => 'TextField', 'id' => 'name' }]),
+               view('animate' => true, 'child' => [{ 'type' => 'ScrollView', 'child' => [label] }]),
+               view('animate' => true, 'child' => [{ 'type' => 'View', 'child' => [{ 'type' => 'Label', 'text' => 'x', 'onClick' => '@{x}' }] }]),
+               view('animate' => true, 'child' => [{ 'type' => 'MyCard' }])]
+    holders.each do |json|
+      expect(emit(json)).not_to include('pressAnimatedTap', 'pressBackground', 'PressFill')
+      expect(emit(json)).to eq(emit(json.reject { |k, _| %w[animate animation].include?(k) }))
+    end
+    # the View's own long press keeps the tap shape: it moves (the long press beside the Button, lpD2)
+    long = emit(view('animate' => true, 'onLongPress' => '@{lp}'))
+    expect(long).to include('.pressAnimatedTap(animate: true, accessibility: .combine, onLongPress: { data.lp?() }) {')
+    expect(long).not_to include('.onLongPressGesture')
+    expect(emit(view('onLongPress' => '@{lp}'))).to include('.onLongPressGesture {')
+
+    infos = lambda do |json|
+      json = Marshal.load(Marshal.dump(json))
+      JsonUIShared::TapAccessibility.annotate!(json)
+      SjuiTools::SwiftUI::Views::BaseViewConverter.ios_press_infos(json, source_path: 'probe.json')
+    end
+    got = infos.call({ 'type' => 'View', 'child' => [view('animate' => true, 'child' => [label, button.merge('id' => 'buy')])] })
+    expect(got.map { |i| i[:message] })
+      .to eq(["'animate' does not move this View on iOS: it holds a part operated on its own (buy). It moves on Android and the web."])
+    expect(got.first).to include(level: :info, location: 'probe.json')
+    expect(infos.call(view('animation' => 'scale', 'child' => [{ 'type' => 'TextField' }])).first[:message]).to include('(TextField)')
+    # not named: written but movable, animate false, animation none, and the view default alone
+    [view('animate' => true), view('animate' => false, 'child' => [button]), view('animation' => 'none', 'child' => [button]),
+     view('child' => [label, button])].each { |json| expect(infos.call(json)).to be_empty }
   end
 
   it 'fades the background and the pressed colour, and puts the Button around the drawn box, inside the margins' do
@@ -120,7 +149,8 @@ RSpec.describe 'View press animation (sjui)' do
       enum ViewPressAccessibility { case button, combine, unchanged }
       extension View {
           func pressAnimatedTap(animate: Bool? = nil, animation: ButtonPressAnimation? = nil, enabled: Bool = true,
-                                accessibility: ViewPressAccessibility = .combine, action: @escaping () -> Void) -> some View { self }
+                                accessibility: ViewPressAccessibility = .combine, onLongPress: (() -> Void)? = nil,
+                                action: @escaping () -> Void) -> some View { self }
           func pressBackground(base: Color?, pressed: Color? = nil) -> some View { self }
       }
       struct PressFill: View {
@@ -133,9 +163,10 @@ RSpec.describe 'View press animation (sjui)' do
       emit(view('animation' => { 'type' => 'scale', 'scale' => 0.9 }, 'canTap' => '@{ok}')),
       emit({ 'type' => 'View', 'onClick' => '@{go}', 'animation' => 'brand', 'width' => 40, 'height' => 40, 'background' => '#ff0000' }),
       emit(view('animate' => true, 'background' => '#eeeeee', 'tapBackground' => '@{tb}')),
+      emit(view('animate' => true, 'onLongPress' => '@{lp}')),
       emit({ 'type' => 'View', 'onClick' => '@{go}', 'animate' => true, 'width' => 40, 'height' => 40, 'background' => '#ff0000', 'tapBackground' => '@{tb}' })
     ]
-    data = ['var go: (() -> Void)? = nil', 'var ok: Bool? = nil', 'var tb: String = ""']
+    data = ['var lp: (() -> Void)? = nil', 'var go: (() -> Void)? = nil', 'var ok: Bool? = nil', 'var tb: String = ""']
     expect(compilable_view("VStack {\n#{codes.join("\n")}\n}", stubs: stub, data: data)).to compile_as_swift
   end
 end

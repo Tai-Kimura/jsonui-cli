@@ -92,6 +92,7 @@ module SjuiTools
         return nil if refused_drawn_tree?(json_data, json_file_path)
         annotate_image_roles(json_data, json_file_path)
         JsonUIShared::TapAccessibility.annotate!(json_data)
+        report_ios_press(json_data, json_file_path)
         # Each node's position, for the names a layout does not give
         # (shared/core/layout_path.rb: an id-less node's state, a Radio's
         # value) — on the include-expanded, style-merged tree, as kjui stamps
@@ -304,6 +305,7 @@ module SjuiTools
         return nil if refused_drawn_tree?(json_data, json_file_path)
         annotate_image_roles(json_data, json_file_path)
         JsonUIShared::TapAccessibility.annotate!(json_data)
+        report_ios_press(json_data, json_file_path)
         # Each node's position, for the names a layout does not give
         # (shared/core/layout_path.rb: an id-less node's state, a Radio's
         # value) — on the include-expanded, style-merged tree, as kjui stamps
@@ -451,6 +453,13 @@ module SjuiTools
       # a control and has no alt (INFO).
       def annotate_image_roles(json_data, json_file_path)
         infos = JsonUIShared::ImageAccessibility.annotate!(json_data, source_path: File.basename(json_file_path))
+        JsonUIShared::LayoutValidator.print_warnings(infos) unless infos.empty?
+      end
+
+      # Names each View whose animate / animation does not move it on iOS (the
+      # tap rule's none shape; base_view_converter#press_view?), INFO.
+      def report_ios_press(json_data, json_file_path)
+        infos = Views::BaseViewConverter.ios_press_infos(json_data, source_path: File.basename(json_file_path))
         JsonUIShared::LayoutValidator.print_warnings(infos) unless infos.empty?
       end
 
