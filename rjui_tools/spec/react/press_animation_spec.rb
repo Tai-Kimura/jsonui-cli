@@ -49,10 +49,6 @@ RSpec.describe 'rjui press animation' do
   let(:conv) { PressAnimationWeb::CONV }
   def jsx(*args) = PressAnimationWeb.jsx(*args)
 
-  before { RjuiTools::React::Converters::PressAnimation.reset_unregistered_named! }
-  # the names warned about are process-wide: left filled, ProcessStateGuard names this file
-  after { RjuiTools::React::Converters::PressAnimation.reset_unregistered_named! }
-
   describe 'what is written' do
     it 'leaves a Button and a View that write neither exactly as before' do
       button = jsx(conv::ButtonConverter, { 'type' => 'Button', 'text' => 'Go', 'background' => '#3366ff', 'tapBackground' => '#ff0000', 'onClick' => '@{go}' })
@@ -149,11 +145,20 @@ RSpec.describe 'rjui press animation' do
       expect(out).to include('active:rotate-1')
       expect(out).not_to include('scale-')
 
+      # once a build: the converters of one build share its config
+      build = { 'use_tailwind' => true }
       expect(RjuiTools::Core::Logger).to receive(:warn).with(/animation 'nope' is not registered/).once
       2.times do
-        out = jsx(conv::ButtonConverter, { 'type' => 'Button', 'text' => 'Go', 'onClick' => '@{go}', 'animation' => 'nope' })
+        out = conv::ButtonConverter.new({ 'type' => 'Button', 'text' => 'Go', 'onClick' => '@{go}', 'animation' => 'nope' }, build).convert
         expect(out).to include('active:scale-[0.95]') # the default
       end
+    end
+
+    it 'warns again in the next build: the names warned about are the build\'s, not the process\'s' do
+      node = { 'type' => 'Button', 'text' => 'Go', 'onClick' => '@{go}', 'animation' => 'nope' }
+      expect(RjuiTools::Core::Logger).to receive(:warn).with(/animation 'nope' is not registered/).twice
+      2.times { conv::ButtonConverter.new(node, { 'use_tailwind' => true }).convert }
+      expect(RjuiTools::React::Converters::PressAnimation.class_variables).to be_empty
     end
 
     it 'animates a View whose children are placed relatively (the grid / constraint path), gated the same' do

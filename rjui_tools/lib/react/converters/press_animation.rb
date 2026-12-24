@@ -33,11 +33,11 @@ module RjuiTools
         PRESS_OWN_CHILD = ':is(button,a,input,select,textarea,[role=button],[tabindex],.cursor-pointer)'
         VIEW_PRESS_VARIANT = "[&:active:not(:has(#{PRESS_OWN_CHILD}:active))]".freeze
 
-        @@press_unregistered_named = {}
-
-        def self.reset_unregistered_named!
-          @@press_unregistered_named = {}
-        end
+        # The names already warned about belong to one build: the table is kept in
+        # the build's config (ReactGenerator puts it there; a converter made with a
+        # config of its own starts one in it), never in the process, so a second
+        # build in the same process (a spec, `rjui watch`) warns again.
+        PRESS_UNREGISTERED_KEY = '_press_unregistered_named'
 
         # The press animation of this node: nil (none), { 'scale', 'opacity',
         # 'duration' } (the built-in shrink), or { 'class_name' } (a name the
@@ -111,9 +111,10 @@ module RjuiTools
         end
 
         def warn_press_unregistered(name)
-          return if @@press_unregistered_named[name]
+          named = config.is_a?(Hash) ? (config[PRESS_UNREGISTERED_KEY] ||= {}) : {}
+          return if named[name]
 
-          @@press_unregistered_named[name] = true
+          named[name] = true
           Core::Logger.warn(
             "animation '#{name}' is not registered in rjui.config.json pressAnimations: " \
             'the node uses its default animation'

@@ -97,6 +97,9 @@ module RjuiTools
         # can suppress Tailwind decoration mapping for keys that a custom
         # component has claimed as a semantic prop (e.g. CodeBlock#maxHeight).
         @config['_attribute_definitions'] = load_attribute_definitions
+        # The press animation names one build has warned about (PressAnimation#warn_press_unregistered):
+        # this build's, shared by every converter that takes this config or a merge of it.
+        @config[Converters::PressAnimation::PRESS_UNREGISTERED_KEY] = {}
       end
 
       # The spellings this project registers converters of its own for: the
