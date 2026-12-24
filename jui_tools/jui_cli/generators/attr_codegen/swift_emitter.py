@@ -538,7 +538,7 @@ def _element_spellings_decl(attr: Attribute) -> list[str]:
     of its own holds (one value or a list of them)."""
     spellings = ", ".join(_swift_str(v) for v in attr.element_spellings)
     return [
-        f"    public enum {_pascal(attr.name)} {{",
+        f"    public enum {_member_type_name(attr.name)} {{",
         f"        /// The spellings each value of `{attr.name}` is declared as — it holds",
         "        /// one or a list of them, so it has no enum type of its own —",
         "        /// case-sensitive.",
@@ -563,7 +563,7 @@ def _nested_spellings_decl(attr: Attribute) -> list[str]:
     """The enums declared inside an object-typed attribute, as nested
     namespaces: `Underline.LineStyle.declaredSpellings`."""
     def emit(name: str, node: dict, indent: str) -> list[str]:
-        lines = [f"{indent}public enum {_pascal(name)} {{"]
+        lines = [f"{indent}public enum {_member_type_name(name)} {{"]
         if "__spellings__" in node:
             where, spellings = node["__spellings__"]
             lines.append(f"{indent}    /// The spellings `{where}` is declared as — case-sensitive.")
@@ -708,6 +708,19 @@ def _doc_comment(attr: Attribute) -> str:
     if notes:
         doc = (doc + " " if doc else "") + "[" + "; ".join(notes) + "]"
     return doc
+
+
+# Names Swift refuses for a nested type, as they conflict with `foo.Type`,
+# `foo.Self`, `foo.Protocol` (an object attribute's `type` key, as the press
+# animation's `animation.type`). In backticks the declaration compiles, but
+# `Animation.`Type`` still reads as the metatype, so the type takes a suffix:
+# `Animation.TypeValue.declaredSpellings`.
+_SWIFT_MEMBER_TYPE_RESERVED = frozenset({"Type", "Self", "Protocol"})
+
+
+def _member_type_name(name: str) -> str:
+    pascal = _pascal(name)
+    return f"{pascal}Value" if pascal in _SWIFT_MEMBER_TYPE_RESERVED else pascal
 
 
 def _pascal(name: str) -> str:

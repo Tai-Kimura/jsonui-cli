@@ -297,6 +297,30 @@ puts 'RUBY_RUNTIME_OK'
             self.assertEqual(proc.returncode, 0, proc.stderr)
 
 
+    @unittest.skipUnless(shutil.which("swiftc"), "swiftc not installed")
+    def test_swift_nested_type_key_compiles(self):
+        """An object attribute with a `type` key (Button / View `animation`)
+        would declare its spellings as a nested `Type`, a name Swift refuses
+        for a member (in backticks it is declared but reads as the metatype);
+        it is `TypeValue`. `-parse` alone does not see it."""
+        model = load_model(default_definitions_path())
+        swift = swift_emitter.emit(model)["ButtonAttributes.swift"]
+        self.assertIn("public enum TypeValue {", swift)
+        start = swift.index("    public enum Animation {")
+        end = swift.index("\n    }\n", start) + len("\n    }\n")
+        source = (
+            "struct Probe {\n" + swift[start:end] + "}\n"
+            "let spellings: [String] = Probe.Animation.TypeValue.declaredSpellings\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "main.swift"
+            path.write_text(source, encoding="utf-8")
+            proc = subprocess.run(
+                ["swiftc", "-typecheck", str(path)], capture_output=True, text=True
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+
+
 class WalkthroughTests(unittest.TestCase):
     """README walkthrough, automated: add one attribute to a temp copy of
     the real definitions → regenerate → it appears in all 3 languages."""
