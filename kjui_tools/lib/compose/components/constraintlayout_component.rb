@@ -92,7 +92,8 @@ module KjuiTools
           # node with the standard order, did. The blocker is build_clickable's.
           modifiers.concat(Helpers::ModifierBuilder.build_alignment(json_data, required_imports, parent_type))
           modifiers.concat(Helpers::ModifierBuilder.build_margins(json_data))
-          modifiers.concat(Helpers::ModifierBuilder.build_weight(json_data, parent_type))
+          # weight is a Row's or a Column's (RowScope / ColumnScope), as on the container
+          modifiers.concat(Helpers::ModifierBuilder.build_weight(json_data, parent_type)) if %w[Row Column].include?(parent_type)
           modifiers.concat(Helpers::ModifierBuilder.build_size(json_data, parent_type, required_imports))
           modifiers.concat(Helpers::ModifierBuilder.build_offset(json_data, required_imports))
           # testTag after margins and offset, before alpha: the tagged box (resource-id

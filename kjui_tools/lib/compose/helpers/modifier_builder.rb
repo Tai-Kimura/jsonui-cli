@@ -9,6 +9,7 @@ require_relative 'safe_area_edges'
 require_relative '../../core/layout_path'
 require_relative '../../core/normalization'
 require_relative '../../core/tap_accessibility'
+require_relative '../../core/string_literals'
 require_relative '../../core/control_accessibility'
 require_relative '../../core/string_literals'
 require_relative '../../core/type_converter'
@@ -724,7 +725,14 @@ module KjuiTools
         # (waitForUpOrCancellation).
         def self.background_stage(base, pressed, required_imports)
           if pressed.is_a?(Hash) # a View that moves when pressed (press_drawing)
-            drawn = pressed[:tap] ? "if (#{pressed[:pressed]}) #{pressed[:tap]} else #{base}" : base
+            tap = pressed[:tap]
+            # a bound tapBackground that is nil (Color.Unspecified) leaves the background drawn, faded, as the
+            # dynamic face does (KotlinJsonUI 3d60808: a null tapBackground is not drawn in its place)
+            if tap && pressed[:bound]
+              required_imports&.add(:take_or_else)
+              tap = "(#{tap}).takeOrElse { #{base} }"
+            end
+            drawn = tap ? "if (#{pressed[:pressed]}) #{tap} else #{base}" : base
             return ".background(jsonUIPressedColor(#{drawn}, #{pressed[:values]}))"
           end
           return ".background(#{base})" unless pressed
@@ -757,7 +765,10 @@ module KjuiTools
           gate == 'false' ? ->(_base) { disabled } : ->(base) { "if (#{gate}) #{base} else #{disabled}" }
         end
 
-        def self.build_background(json_data, required_imports = nil, press: nil)
+        # `press` is positional, not a keyword: a spec's brace-less hash
+        # (`build_background('borderWidth' => 2)`) is taken as keywords by a
+        # method that has any, and the call fails with no positional argument.
+        def self.build_background(json_data, required_imports = nil, press = nil)
           modifiers = []
           
           # highlighted — the View's highlighted appearance: when set (literal
@@ -1039,10 +1050,6 @@ module KjuiTools
           modifiers
         end
 
-        # Build .clickable modifier for non-Button components with onClick/onclick.
-        # onLongPress rides the same sink: its detector is emitted BEFORE
-        # .clickable (mirrors dynamic ModifierBuilder.applyClickable) so a
-        # fired long press consumes the gesture and the click never fires.
         # The press animation of a View (animate / animation; KotlinJsonUI
         # JsonUIPress, the dynamic face's ModifierBuilder.pressedOrder): the
         # JsonUIPress.resolve call as Kotlin, or nil when the View does not move —
@@ -1067,11 +1074,17 @@ module KjuiTools
             animate = true
           end
 
+          spelled = press_animation_literal(animation)
+          # "none" written (a string or {type: none}) is no motion: the View keeps
+          # the standard order, as the dynamic face's JsonUIPress.resolve gives it
+          # none. Only an app default of None is left to run time.
+          return nil if spelled == 'JsonUIPressAnimation.None'
+
           written = [true, false].include?(animate) ? animate.to_s : 'null'
-          "JsonUIPress.resolve(#{written}, #{press_animation_literal(animation) || 'null'}, JsonUIPressKind.View)"
+          "JsonUIPress.resolve(#{written}, #{spelled || 'null'}, JsonUIPressKind.View)"
         end
 
-        VIEW_PRESS_TYPES = %w[View SafeAreaView].freeze
+        VIEW_PRESS_TYPES = %w[View].freeze
 
         class << self
           # kjui.config.json view.pressAnimate. Read where it is needed (an
@@ -1089,15 +1102,18 @@ module KjuiTools
 
         # `animation` as a JsonUIPressAnimation, or nil (the kind's default: not
         # written, a binding, an object without its type — the validator names
-        # the last two).
+        # the last two). A Button's and a View's (ButtonComponent reads it too).
+        # A name is trimmed as KotlinJsonUI's JsonUIPress.parse trims it, and
+        # written through the one Kotlin escaper, so a `$` in it is no template.
         def self.press_animation_literal(animation)
+          animation = animation.strip if animation.is_a?(String)
           case animation
           when 'scale' then 'JsonUIPressAnimation.Scale()'
           when 'none' then 'JsonUIPressAnimation.None'
           when String
-            return nil if animation.strip.empty? || is_binding?(animation)
+            return nil if animation.empty? || is_binding?(animation)
 
-            "JsonUIPressAnimation.Named(#{animation.strip.to_json})"
+            "JsonUIPressAnimation.Named(#{JsonUIShared::StringLiterals.kotlin(animation)})"
           when Hash
             case animation['type']
             when 'none' then 'JsonUIPressAnimation.None'
@@ -1113,7 +1129,7 @@ module KjuiTools
         # the pressed opacity, and tapBackground in its place while pressed.
         def self.press_drawing(json_data, required_imports)
           tap = json_data['tapBackground']
-          { values: 'press', pressed: 'pressed',
+          { values: 'press', pressed: 'pressed', bound: tap.is_a?(String) && is_binding?(tap),
             tap: tap && ResourceResolver.process_color(tap, required_imports) }
         end
 
@@ -1131,11 +1147,11 @@ module KjuiTools
           required_imports&.add(:press_view)
           required_imports&.add(:jsonui_press_animation) if motion.include?('JsonUIPressAnimation.')
           stages = []
-          stages.concat(build_clickable(json_data, required_imports, press_source: 'pressSource'))
+          stages.concat(build_clickable(json_data, required_imports, 'pressSource'))
           stages << '.jsonUIPressScale(press)'
           stages.concat(build_alpha(json_data, required_imports))
           stages.concat(build_shadow(json_data, required_imports))
-          stages.concat(build_background(json_data, required_imports, press: true))
+          stages.concat(build_background(json_data, required_imports, true))
           stages << '.indication(pressSource, LocalIndication.current)'
           [".then(run { val pressSource = remember { MutableInteractionSource() }; " \
             "val press = rememberJsonUIPress(pressSource, #{motion}); " \
@@ -1143,10 +1159,16 @@ module KjuiTools
             "Modifier#{stages.join} })"]
         end
 
-        def self.build_clickable(json_data, required_imports = nil, press_source: nil)
+        # Build .clickable modifier for non-Button components with onClick/onclick.
+        # onLongPress rides the same sink: its detector is emitted BEFORE
+        # .clickable (mirrors dynamic ModifierBuilder.applyClickable) so a
+        # fired long press consumes the gesture and the click never fires.
+        # `press_source` (positional, as build_background's `press`): the
+        # interaction source of a View that moves when pressed.
+        def self.build_clickable(json_data, required_imports = nil, press_source = nil)
           modifiers = []
           modifiers.concat(build_gestures(json_data, required_imports))
-          modifiers.concat(build_click(json_data, required_imports, press_source: press_source))
+          modifiers.concat(build_click(json_data, required_imports, press_source))
           # `disabled()` follows `enabled` only: a view that is merely not
           # tappable is not "disabled" to a screen reader.
           modifiers.concat(build_disabled_semantics(json_data, enabled_expression(json_data), required_imports))
@@ -1353,7 +1375,7 @@ module KjuiTools
           end
         end
 
-        def self.build_click(json_data, required_imports = nil, press_source: nil)
+        def self.build_click(json_data, required_imports = nil, press_source = nil)
           modifiers = []
           call, can_tap = click_call(json_data)
           if call && reads_interaction_local
