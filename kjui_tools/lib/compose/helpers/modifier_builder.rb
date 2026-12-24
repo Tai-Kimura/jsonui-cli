@@ -1074,18 +1074,16 @@ module KjuiTools
         VIEW_PRESS_TYPES = %w[View SafeAreaView].freeze
 
         class << self
-          # kjui.config.json view.pressAnimate, read once per run; specs set it.
-          attr_writer :view_press_default
-
-          def reset_view_press_default!
-            remove_instance_variable(:@view_press_default) if instance_variable_defined?(:@view_press_default)
-          end
+          # kjui.config.json view.pressAnimate. Read where it is needed (an
+          # onClick View that writes neither), not kept: it is the project's
+          # file, not the tool's. A spec sets the override and clears it.
+          attr_accessor :view_press_default_override
 
           def view_press_default?
-            return @view_press_default unless @view_press_default.nil?
+            return view_press_default_override unless view_press_default_override.nil?
 
             require_relative '../../core/config_manager'
-            @view_press_default = Core::ConfigManager.get('view.pressAnimate') == true
+            Core::ConfigManager.get('view.pressAnimate') == true
           end
         end
 

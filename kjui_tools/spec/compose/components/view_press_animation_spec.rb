@@ -27,8 +27,8 @@ RSpec.describe KjuiTools::Compose::Components::ContainerComponent do
     [{ 'type' => 'Label', 'id' => 'a', 'text' => 'A' }, { 'type' => 'Label', 'id' => 'b', 'text' => 'B', 'alignTopView' => 'a' }]
   end
 
-  before { KjuiTools::Compose::Helpers::ModifierBuilder.view_press_default = false }
-  after { KjuiTools::Compose::Helpers::ModifierBuilder.reset_view_press_default! }
+  before { KjuiTools::Compose::Helpers::ModifierBuilder.view_press_default_override = false }
+  after { KjuiTools::Compose::Helpers::ModifierBuilder.view_press_default_override = nil }
 
   def stage_order(code, names)
     names.map { |n| code.index(n) || raise("#{n} missing in:\n#{code}") }
@@ -58,7 +58,7 @@ RSpec.describe KjuiTools::Compose::Components::ContainerComponent do
   end
 
   it 'with kjui.config.json view.pressAnimate true, moves an onClick View that writes neither (V2)' do
-    KjuiTools::Compose::Helpers::ModifierBuilder.view_press_default = true
+    KjuiTools::Compose::Helpers::ModifierBuilder.view_press_default_override = true
     expect(emit({})).to include('JsonUIPress.resolve(true, null, JsonUIPressKind.View)')
     expect(emit('animate' => false)).not_to include('JsonUIPress')
     expect(emit('onClick' => nil)).not_to include('JsonUIPress')
