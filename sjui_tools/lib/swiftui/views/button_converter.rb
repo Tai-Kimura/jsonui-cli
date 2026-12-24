@@ -486,18 +486,13 @@ module SjuiTools
           end
         end
 
-        # `.leading` / `.trailing` for textAlign Left / Right, nil for
-        # Center, none, or any spelling Button does not declare (822e5efe:
-        # a value is its declared spelling, case and all — Button declares
-        # Left / Center / Right only, so `left` / `start` / `trailing` draw
-        # the default) — StateAwareButtonView's default is the centre.
-        # The press arguments of a Button that writes animate or animation, or
-        # none. While canTap or userInteractionEnabled is false (a literal or a
-        # binding, here or around it) it does not move: pressEnabled.
         # The SwiftJsonUI that has StateAwareButtonView's pressAnimate /
         # pressAnimation / pressEnabled (ButtonPress.swift).
         PRESS_ANIMATION_MIN_LIBRARY_VERSION = '10.49.0'
 
+        # The press arguments of a Button that writes animate or animation, or
+        # none. While canTap or userInteractionEnabled is false (a literal or a
+        # binding, here or around it) it does not move: pressEnabled.
         def press_animation_arguments
           animate = @component['animate']
           animation = @component['animation']
@@ -537,6 +532,11 @@ module SjuiTools
           end
         end
 
+        # `.leading` / `.trailing` for textAlign Left / Right, nil for
+        # Center, none, or any spelling Button does not declare (822e5efe:
+        # a value is its declared spelling, case and all — Button declares
+        # Left / Center / Right only, so `left` / `start` / `trailing` draw
+        # the default) — StateAwareButtonView's default is the centre.
         def button_text_alignment
           case JsonUIShared::EnumSpelling.lowered(@component['textAlign'], 'Button', 'textAlign')
           when 'left' then '.leading'
