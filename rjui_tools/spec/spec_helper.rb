@@ -34,16 +34,6 @@ RSpec.configure do |config|
   config.before(:context) do
     JsonUI::StageFailures.clear! if self.class.superclass == RSpec::Core::ExampleGroup && defined?(JsonUI::StageFailures)
   end
-
-  # The press animation warns once per process for each unregistered name;
-  # every spec file starts with none warned, so a file that converts a layout
-  # naming one (the conformance fixtures do) does not hide another file's
-  # warning (process_state_guard.rb names it as reset here).
-  config.before(:context) do
-    if self.class.superclass == RSpec::Core::ExampleGroup && defined?(RjuiTools::React::Converters::PressAnimation)
-      RjuiTools::React::Converters::PressAnimation.reset_unregistered_named!
-    end
-  end
   config.order = :random
 
   Kernel.srand config.seed

@@ -60,9 +60,7 @@ module ProcessStateGuard
   MANAGED = {
     'JsonUI::StageFailures.@entries' => 'the stage ledger, emptied at the start of every spec file',
     'JsonUI::StageFailures.@written' => 'the stage ledger, emptied at the start of every spec file',
-    'JsonUI::StageFailures.@blocked_layouts' => 'the stage ledger, emptied at the start of every spec file',
-    'RjuiTools::React::Converters::PressAnimation.@@press_unregistered_named' =>
-      'the press animation\'s once-per-name warnings, emptied at the start of every spec file'
+    'JsonUI::StageFailures.@blocked_layouts' => 'the stage ledger, emptied at the start of every spec file'
   }.freeze
 
   module_function
