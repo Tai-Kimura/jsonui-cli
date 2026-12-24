@@ -251,6 +251,26 @@
       "owner": "press animation (rjui_tools PressAnimation#press_spec)",
       "reason": "The web reads a named animation at build time from rjui.config.json pressAnimations; a name nothing registered is warned about once a build and draws the default shrink. The probe's two values are both unregistered names, so both draw the default and emit the same text. The test that writes a registered name as its className (and warns for an unregistered one) is press_animation_spec in rjui_tools.",
       "note": "jsonui-cli 2.6.26"
+    },
+    {
+      "component": "View",
+      "attribute": "animate",
+      "platform": "ios",
+      "check": "C0",
+      "class": "unread-spelling",
+      "owner": "press animation (sjui_tools BaseViewConverter#press_view?)",
+      "reason": "A View's animate and animation are read only on a View with onClick (attribute_definitions: View animate, 'Read only on a View with onClick'); the probe's View taps nothing, so it is drawn as the control, by the same rule the runtime keeps. The tests that press an onClick View are view_press_animation_spec in sjui_tools (and press_animation_validation_spec for the INFO on a View that holds a part operated on its own).",
+      "note": "jsonui-cli 2.6.26"
+    },
+    {
+      "component": "View",
+      "attribute": "animation",
+      "platform": "ios",
+      "check": "C0",
+      "class": "unenumerated-vocabulary",
+      "owner": "press animation (sjui_tools BaseViewConverter#press_view?)",
+      "reason": "A View's animate and animation are read only on a View with onClick (attribute_definitions: View animate, 'Read only on a View with onClick'); the probe's View taps nothing, so it is drawn as the control, by the same rule the runtime keeps. animation also takes a name the app registers, an open string with no enum. The tests that press an onClick View are view_press_animation_spec in sjui_tools (and press_animation_validation_spec for the INFO on a View that holds a part operated on its own).",
+      "note": "jsonui-cli 2.6.26"
     }
   ]
 }
