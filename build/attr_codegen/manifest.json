@@ -3,7 +3,7 @@
   "generatedBy": "jui generate attr-bindings --lang all",
   "source": {
     "file": "shared/core/attribute_definitions.json",
-    "sha256": "210cd43a2e0cd17fd413b3bee97bda75076ad7d1736e06eeada8efba2c72b495"
+    "sha256": "247847c272e7b56489e745bf2b6a80699989473a0b51c3a1ec2027e04ad2ab2a"
   },
   "files": {
     "kotlin/AttrCodegenSupport.kt": "17e3b0d41465815a42bf636b0b8be604520e792e160100ae685ec61b1f0684b0",
@@ -37,7 +37,7 @@
     "kotlin/TextFieldAttributes.kt": "dd05c9a879015d7d3cb15fe1f00ec77ac5e20b5fb299073750655f32b7ba550e",
     "kotlin/TextViewAttributes.kt": "ec1bf31ac4056e2f45b5b7824dc58ffa570997e4e4d8cd603112f408f40cb0dd",
     "kotlin/ToggleAttributes.kt": "8203e1b6e01ca38d6f8bcf8e94e923994316d482bc89ad6b84ec2d698a3f3624",
-    "kotlin/ViewAttributes.kt": "d0da6de4ff96b87b71e12e39c06d413e228f9e0a3d3c0e2c3cf77f63283f2d75",
+    "kotlin/ViewAttributes.kt": "6d365366bf12df53738b60818ae2d8743e8c8ecb34c6b3d684e6b811259e02ea",
     "kotlin/WebAttributes.kt": "feb013d809dc08f638f15a854cf20f0bea262cd54a0733cc4aa0766959d3ab6d",
     "kotlin/skipped_attributes.json": "91523bae8f1d575dcfc795171b6b7f46dc7b8c7a4068b3ad628742526e1527d0",
     "ruby/attr_support.rb": "2f66352d97f528ecdb748f6ea9996b0cbb07dba74fcea9dc325f37b3c97d7c33",
@@ -70,7 +70,7 @@
     "ruby/text_field_attributes.rb": "794e6063913587f5bec1f638c3f8059b77c7968a047f92aff215b1d5b9b466ae",
     "ruby/text_view_attributes.rb": "ded241cd1fe5990dfa31590ad80b912eed52e19ba0488e89ea17384603326b8c",
     "ruby/toggle_attributes.rb": "a15f3b378d0e6b0257972e856860f7675278dbe7eee9445441a15c08d3004733",
-    "ruby/view_attributes.rb": "f8df94f2350bf08c99792947180380df149cf902ad8068e477e2587833925b00",
+    "ruby/view_attributes.rb": "fe62fee06c0dc29f814f6f22ef757a136969b97009347aad0cdee2fedc91581f",
     "ruby/web_attributes.rb": "3c2cd6a7289cf1a9b5d14a3323dd5e608719d11d1436c968ed06ead27647d532",
     "swift/AttrCodegenSupport.swift": "b1dc2f00d2695e8abc7c483473d24c3caca9dc8aac52b462502e9497de88be01",
     "swift/BindPrimaryValue.swift": "ed3d6967833246f95a785f733c488bbf91f7761c295033e5b2e70dfc662ebc2c",
@@ -103,7 +103,7 @@
     "swift/TextFieldAttributes.swift": "1f7d257eb75a423f08381b9c4c02dafb216b3c84b80f79af4371cfcaac68ee1f",
     "swift/TextViewAttributes.swift": "7e187259edec13d80525d620815cf67164c43a6235de67f9ac31c6abae937b5a",
     "swift/ToggleAttributes.swift": "ab96ca65f8a0d0d63bf106aa06c03462cd8c972e0f42444d08038d400ed2669d",
-    "swift/ViewAttributes.swift": "08d2c956b855b1e44e841ca89b52f758119660e40c7fae023425cfaa4e4d79f3",
+    "swift/ViewAttributes.swift": "cee84f157909632763085c9b26f5b57faf7543815ce0ab5b556183dcd3d00333",
     "swift/WebAttributes.swift": "fe4771666d47a08eadc8a19a4fd67ef3b2dd2faca102e5586a6f268e330965e2",
     "swift/skipped_attributes.json": "91523bae8f1d575dcfc795171b6b7f46dc7b8c7a4068b3ad628742526e1527d0"
   }
