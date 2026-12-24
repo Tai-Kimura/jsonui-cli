@@ -201,6 +201,46 @@
       "owner": "reorder helper (rjui_tools CollectionConverter#reorder?, lib/react/templates/reorder.tsx)",
       "reason": "値は cell データの鍵で値の集合が無く、効くのも reorderable・onReorder と組の時だけ（reorderLockedProperty と同じ形。ticket jui-collection-reorder-fixed-row-vs-barrier-row）。決まりは shared/core/reorder_vectors.json の rule.fixed と、drop・drag・release・a11y の fixed の例",
       "note": "jsonui-cli 2.5.36 の候補"
+    },
+    {
+      "component": "View",
+      "attribute": "animate",
+      "platform": "android",
+      "check": "C0",
+      "class": "unread-spelling",
+      "owner": "press animation (kjui_tools ModifierBuilder.press_view_motion)",
+      "reason": "A View's animate and animation are read only on a View with onClick (attribute_definitions: View animate, 'Read only on a View with onClick'); the probe's View taps nothing, so it is drawn as the control, by the same rule the runtime keeps. The tests that press an onClick View are view_press_animation_spec and press_animation_places_spec in kjui_tools (and DynamicPressAnimationTest in KotlinJsonUI).",
+      "note": "jsonui-cli 2.6.26"
+    },
+    {
+      "component": "View",
+      "attribute": "animation",
+      "platform": "android",
+      "check": "C0",
+      "class": "unenumerated-vocabulary",
+      "owner": "press animation (kjui_tools ModifierBuilder.press_view_motion)",
+      "reason": "A View's animate and animation are read only on a View with onClick (attribute_definitions: View animate, 'Read only on a View with onClick'); the probe's View taps nothing, so it is drawn as the control, by the same rule the runtime keeps. animation also takes a name the app registers, an open string with no enum. The tests that press an onClick View are view_press_animation_spec and press_animation_places_spec in kjui_tools (and DynamicPressAnimationTest in KotlinJsonUI).",
+      "note": "jsonui-cli 2.6.26"
+    },
+    {
+      "component": "View",
+      "attribute": "animate",
+      "platform": "web",
+      "check": "C0",
+      "class": "unread-spelling",
+      "owner": "press animation (rjui_tools PressAnimation#press_kind)",
+      "reason": "A View's animate and animation are read only on a View with onClick (attribute_definitions: View animate, 'Read only on a View with onClick'); the probe's View taps nothing, so it is drawn as the control, by the same rule the runtime keeps. The tests that press an onClick View are press_animation_spec in rjui_tools (the View variant, the gates, the grid / constraint path).",
+      "note": "jsonui-cli 2.6.26"
+    },
+    {
+      "component": "View",
+      "attribute": "animation",
+      "platform": "web",
+      "check": "C0",
+      "class": "unenumerated-vocabulary",
+      "owner": "press animation (rjui_tools PressAnimation#press_kind)",
+      "reason": "A View's animate and animation are read only on a View with onClick (attribute_definitions: View animate, 'Read only on a View with onClick'); the probe's View taps nothing, so it is drawn as the control, by the same rule the runtime keeps. animation also takes a name the app registers, an open string with no enum. The tests that press an onClick View are press_animation_spec in rjui_tools (the View variant, the gates, the grid / constraint path).",
+      "note": "jsonui-cli 2.6.26"
     }
   ]
 }
