@@ -32,6 +32,7 @@ BASES = {"ios": ["swiftui/views/base_view_converter.rb"], "web": ["react/convert
 INTERNAL = "a key the generator writes on the node itself, not a layout attribute"
 NESTED = "a key of a nested object the component declares as one attribute (its properties are not attributes)"
 DEFINITION = "a key of the attribute definitions themselves, read by the converter, not of the layout"
+CONFIG = "a key of the tool's own config file, read by the converter, not of the layout"
 
 # (platform, component or base file, key) -> why. Closed: a new undeclared read is declared, renamed to the declared
 # spelling, or argued here; an entry whose read is gone fails until it is removed.
@@ -51,6 +52,8 @@ NOT_ATTRIBUTES = {
     ("web", "SelectBox", "textAlign"): NESTED + ": labelAttributes.textAlign, which takes the base's text-align class off",
     ("ios", "base_view_converter.rb", "description"): DEFINITION + " (the glass definition's description)",
     ("ios", "base_view_converter.rb", "properties"): DEFINITION + " (the glass definition's shape enum)",
+    ("ios", "base_view_converter.rb", "view"): CONFIG + " (sjui.config.json's view.pressAnimate, the press-animation"
+                                                " default: load_config.dig('view', 'pressAnimate'))",
     ("web", "base_converter.rb", "_attribute_definitions"): DEFINITION + " (the config's definitions table)",
     ("web", "base_converter.rb", "_overlay"): INTERNAL + " (as View)",
     ("web", "base_converter.rb", "_parent_distribution"): INTERNAL + " (the parent's distribution, annotated per child)",
