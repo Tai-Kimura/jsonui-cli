@@ -2,6 +2,8 @@
 
 require 'set'
 require_relative '../../../lib/compose/components/container_component'
+require_relative '../../support/compose_stub_universe'
+require_relative '../../support/kotlin_compiler'
 
 # A View with relatively placed children (align*View / align*OfView) is
 # generated as a ConstraintLayout (container_component's
@@ -48,6 +50,30 @@ RSpec.describe KjuiTools::Compose::Components::ConstraintLayoutComponent do
   it 'takes its alignment and weight in a parent as the container does' do
     same_chain({ 'type' => 'View', 'width' => 200, 'height' => 100, 'alignCenterHorizontal' => true, 'onClick' => '@{go}' }, 'Box')
     same_chain({ 'type' => 'View', 'width' => 0, 'height' => 100, 'weight' => 1, 'onClick' => '@{go}' }, 'Row')
+    # weight is a Row's or a Column's: in a Box there is no .weight to call
+    same_chain({ 'type' => 'View', 'width' => 200, 'height' => 100, 'weight' => 1, 'onClick' => '@{go}' }, 'Box')
+    expect(chain({ 'type' => 'View', 'width' => 200, 'height' => 100, 'weight' => 1 }, relative_children, 'Box'))
+      .not_to include('.weight(')
+    # a centred View held to a maximum width
+    same_chain({ 'type' => 'View', 'width' => 'matchParent', 'maxWidth' => 300, 'height' => 100,
+                 'centerHorizontal' => true }, 'Box')
+  end
+
+  it 'compiles' do
+    chains = [
+      chain({ 'type' => 'View', 'id' => 'card', 'width' => 200, 'height' => 100, 'margins' => [4, 4, 4, 4], 'padding' => 8,
+              'opacity' => 0.9, 'shadow' => '#000000|0|2|0.3|4', 'background' => '#eeeeee', 'cornerRadius' => 8,
+              'tapBackground' => '#cccccc', 'onClick' => '@{go}', 'canTap' => '@{ok}', 'enabled' => '@{on}' }, relative_children),
+      chain({ 'type' => 'View', 'id' => 'card', 'width' => 200, 'height' => 100, 'onClick' => '@{go}', 'animate' => true,
+              'background' => '#eeeeee', 'tapBackground' => '#cccccc', 'padding' => 8 }, relative_children)
+    ]
+    expect(chains).to all(include('.clickable'))
+    functions = chains.map.with_index { |c, i| "fun chain#{i}(data: Data): Modifier = Modifier#{c}" }.join("\n")
+    expect(<<~KOTLIN).to compile_as_kotlin
+      #{ComposeStubUniverse.common_stages(functions)}
+      class Data(val ok: Boolean? = null, val on: Boolean? = null, val go: (() -> Unit)? = null)
+      #{functions}
+    KOTLIN
   end
 
   it 'moves when pressed in the same order' do
