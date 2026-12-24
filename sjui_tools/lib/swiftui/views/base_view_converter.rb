@@ -1266,13 +1266,14 @@ module SjuiTools
         end
 
         # The press animation on an onClick View (SwiftJsonUI ViewPress.swift,
-        # the design 2026-12-24 §3.4 iOS, candidate D): a View or SafeAreaView
-        # with a tap that writes animate (not false) or animation — or writes
+        # the design 2026-12-24 §3.4 iOS, candidate D): a View (drawn as one:
+        # an HStack, a VStack; animate is declared on View only, not on
+        # SafeAreaView) with a tap that writes animate (not false) or animation — or writes
         # neither, where sjui.config.json `view.pressAnimate` is true — is a
         # Button whose style shrinks the node and fades its background
         # (`.pressAnimatedTap`, `.pressBackground`). Every other node is
         # generated as before.
-        VIEW_PRESS_TYPES = %w[view safeareaview].freeze
+        VIEW_PRESS_TYPES = %w[view].freeze
         VIEW_PRESS_MIN_LIBRARY_VERSION = '10.49.0'
 
         class << self

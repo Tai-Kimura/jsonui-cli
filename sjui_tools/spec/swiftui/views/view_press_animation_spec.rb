@@ -6,8 +6,8 @@ require 'core/image_accessibility'
 require_relative '../../support/emitted_swift'
 
 # The press animation on an onClick View (animate / animation; SwiftJsonUI
-# ViewPress.swift, the design 2026-12-24 §3.4 iOS, candidate D): a View or a
-# SafeAreaView with a tap that writes animate (not false) or animation is a
+# ViewPress.swift, the design 2026-12-24 §3.4 iOS, candidate D): a View with a
+# tap that writes animate (not false) or animation is a
 # Button whose style shrinks it and fades its background
 # (`.pressAnimatedTap`, `.pressBackground`, `PressFill`). The tap rule's
 # accessibility lines stay as they are; its none shape keeps the children
@@ -42,6 +42,8 @@ RSpec.describe 'View press animation (sjui)' do
     [view({}), view('animate' => false, 'animation' => 'scale'), view('animate' => true, 'canTap' => false),
      view('animate' => true, 'userInteractionEnabled' => false), view('animate' => true, 'enabled' => false),
      { 'type' => 'View', 'animate' => true, 'child' => [label] },
+     # animate is declared on View only (the definitions; kjui and KotlinJsonUI alike)
+     { 'type' => 'SafeAreaView', 'onClick' => '@{go}', 'animate' => true, 'child' => [label] },
      { 'type' => 'Label', 'text' => 'A', 'onClick' => '@{go}', 'animate' => true }].each do |json|
       expect(emit(json)).not_to include('pressAnimatedTap', 'pressBackground', 'PressFill', 'View press animation')
     end
@@ -57,8 +59,6 @@ RSpec.describe 'View press animation (sjui)' do
     expect(emit(view('animation' => { 'type' => 'scale', 'scale' => 0.9 })))
       .to include('animation: .scale(scale: 0.9, opacity: 0.8, duration: 100)')
     expect(emit(view('animation' => '@{press}'))).to include('.pressAnimatedTap(accessibility:')
-    expect(emit({ 'type' => 'SafeAreaView', 'onClick' => '@{go}', 'animate' => true, 'child' => [label] }))
-      .to include('.pressAnimatedTap(animate: true')
   end
 
   it 'keeps a bound gate on the motion and on the calls, and calls every onclick name in order' do
