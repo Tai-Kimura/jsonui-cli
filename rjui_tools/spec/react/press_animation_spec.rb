@@ -50,6 +50,8 @@ RSpec.describe 'rjui press animation' do
   def jsx(*args) = PressAnimationWeb.jsx(*args)
 
   before { RjuiTools::React::Converters::PressAnimation.reset_unregistered_named! }
+  # the names warned about are process-wide: left filled, ProcessStateGuard names this file
+  after { RjuiTools::React::Converters::PressAnimation.reset_unregistered_named! }
 
   describe 'what is written' do
     it 'leaves a Button and a View that write neither exactly as before' do
