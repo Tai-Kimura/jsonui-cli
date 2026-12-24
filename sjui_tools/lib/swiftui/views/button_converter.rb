@@ -43,6 +43,7 @@ module SjuiTools
           # for an icon button does not compile against an older library.
           add_line '// Requires SwiftJsonUI >= 10.9.0 (Button image)' if has_image
           add_line '// Requires SwiftJsonUI >= 10.29.0 (Button textAlignment)' if button_text_alignment
+          add_line "// Requires SwiftJsonUI >= #{PRESS_ANIMATION_MIN_LIBRARY_VERSION} (Button press animation)" if press_animation_arguments.any?
           add_line "StateAwareButtonView("
           indent do
             # Process text with binding support
@@ -493,6 +494,10 @@ module SjuiTools
         # The press arguments of a Button that writes animate or animation, or
         # none. While canTap or userInteractionEnabled is false (a literal or a
         # binding, here or around it) it does not move: pressEnabled.
+        # The SwiftJsonUI that has StateAwareButtonView's pressAnimate /
+        # pressAnimation / pressEnabled (ButtonPress.swift).
+        PRESS_ANIMATION_MIN_LIBRARY_VERSION = '10.49.0'
+
         def press_animation_arguments
           animate = @component['animate']
           animation = @component['animation']

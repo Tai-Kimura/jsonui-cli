@@ -22,6 +22,11 @@ RSpec.describe SjuiTools::SwiftUI::Views::ButtonConverter do
     factory.create_converter({ 'type' => 'Button', 'text' => 'Go', 'onClick' => '@{go}' }.merge(extra), 0, nil, factory).convert.to_s
   end
 
+  it 'names the SwiftJsonUI it needs where it passes the press arguments' do
+    expect(emit('animate' => true)).to include('// Requires SwiftJsonUI >= 10.49.0 (Button press animation)')
+    expect(emit({})).not_to include('Requires SwiftJsonUI >= 10.49.0')
+  end
+
   it 'passes nothing for a Button that writes neither, whatever its gates' do
     expect(emit({})).not_to include('press')
     expect(emit('canTap' => false)).not_to include('press')
