@@ -147,7 +147,13 @@ module RjuiTools
           source = tap || attributes['background']
           return nil if source.nil? || (tap.nil? && source.to_s.include?('gradient'))
 
-          base = if has_binding?(source)
+          base = if tap && press_kind == 'view' && has_binding?(source) && press_fade_base(attributes['background'])
+                   # A moving View whose bound tapBackground is nil fades its own
+                   # background (as iOS and Android do), not none: the tap colour's
+                   # variable falls back to the base's.
+                   bound_state_color_class(source, custom_property: '--jui-tap-bg', prefix: 'bg')
+                   'bg-[var(--jui-tap-bg,var(--jui-press-base))]'
+                 elsif has_binding?(source)
                    bound_state_color_class(source, custom_property: tap ? '--jui-tap-bg' : '--jui-bg', prefix: 'bg')
                  else
                    TailwindMapper.map_color(source.to_s, 'bg')
@@ -215,6 +221,14 @@ module RjuiTools
           background = press_background_class(spec['opacity'].to_f)
           gated << "#{v}:#{background}" if background
           { always: always, gated: gated, ungated: press_unanimated_colour_classes }
+        end
+
+        # The base background a moving View's bound tap colour falls back to, as
+        # the `--jui-press-base` variable; nil (nothing set) for no background or a gradient.
+        def press_fade_base(background)
+          return nil if background.nil? || background.to_s.include?('gradient')
+
+          dynamic_styles['--jui-press-base'] = color_style_expr(background)
         end
 
         # While a bound gate is false the node is drawn as one without the
