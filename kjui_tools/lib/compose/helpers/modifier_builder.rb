@@ -757,7 +757,10 @@ module KjuiTools
           gate == 'false' ? ->(_base) { disabled } : ->(base) { "if (#{gate}) #{base} else #{disabled}" }
         end
 
-        def self.build_background(json_data, required_imports = nil, press: nil)
+        # `press` is positional, not a keyword: a spec's brace-less hash
+        # (`build_background('borderWidth' => 2)`) is taken as keywords by a
+        # method that has any, and the call fails with no positional argument.
+        def self.build_background(json_data, required_imports = nil, press = nil)
           modifiers = []
           
           # highlighted — the View's highlighted appearance: when set (literal
@@ -1135,7 +1138,7 @@ module KjuiTools
           stages << '.jsonUIPressScale(press)'
           stages.concat(build_alpha(json_data, required_imports))
           stages.concat(build_shadow(json_data, required_imports))
-          stages.concat(build_background(json_data, required_imports, press: true))
+          stages.concat(build_background(json_data, required_imports, true))
           stages << '.indication(pressSource, LocalIndication.current)'
           [".then(run { val pressSource = remember { MutableInteractionSource() }; " \
             "val press = rememberJsonUIPress(pressSource, #{motion}); " \

@@ -35,7 +35,6 @@ module Material3ControlsThroughWrappers
   # What the emits below use beyond ComposeStubUniverse.common_stages (types only).
   EXTRA_STUBS = <<~KOTLIN
     fun Modifier.scale(scale: Float): Modifier = this
-    fun MutableInteractionSource.collectIsPressedAsState(): MutableState<Boolean> = MutableState(false)
   KOTLIN
 end
 
