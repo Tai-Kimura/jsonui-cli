@@ -2717,6 +2717,43 @@
       "description": "Draws the button as a link to this URL (rjui button_converter).",
       "platform": "react",
       "warn_outside_mode": true
+    },
+    "animate": {
+      "type": "boolean",
+      "mode": ["swiftui", "compose", "react"],
+      "warn_outside_mode": true,
+      "description": "Whether the node shrinks while pressed (the press animation). Absent: the app's button default (iOS SwiftJsonUIConfiguration.shared.button.pressAnimate, true unless the app sets it, drawn as the button always was; Android Configuration.Button.pressAnimate, false; web rjui.config.json button.pressAnimate, false). false: neither the shrink nor the pressed opacity; the colour feedback (tapBackground, highlightColor) stays. Writing `animation` without `animate` means true. The touch area does not shrink with the node. With reduce motion on (iOS Reduce Motion, Android remove animations / animator duration scale 0, web prefers-reduced-motion) the node does not shrink; the pressed opacity and the colours stay. A disabled node (enabled: false, or a canTap gate that is false) does not move."
+    },
+    "animation": {
+      "type": ["string", "object"],
+      "mode": ["swiftui", "compose", "react"],
+      "warn_outside_mode": true,
+      "description": "How the node changes while pressed. A string: \"scale\", \"none\", or a name the app registered (one registry for Button and View: iOS SwiftJsonUIConfiguration.shared.registerPressAnimation, Android Configuration.registerPressAnimation, web rjui.config.json pressAnimations). An object: {type: \"scale\"} (type is required in the object) with its numbers. Absent: the app's default animation for the node's kind. An unregistered name falls back to that default (logged once in DEBUG; one build warning on the web). \"none\" does not move or fade the node, even with animate: true. Bindings are not read.",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": ["scale", "none"],
+          "description": "The built-in kind."
+        },
+        "scale": {
+          "type": "number",
+          "min": 0.5,
+          "max": 1.5,
+          "description": "The size while pressed, as a multiple. Default 0.95. The touch area does not shrink with it."
+        },
+        "opacity": {
+          "type": "number",
+          "min": 0,
+          "max": 1,
+          "description": "The background's opacity while pressed, as a multiple of its rest opacity, over the colour feedback. Default 0.8."
+        },
+        "duration": {
+          "type": "number",
+          "min": 0,
+          "max": 1000,
+          "description": "Milliseconds of the change both ways. Default 100."
+        }
+      }
     }
   },
   "Image": {
@@ -3998,6 +4035,43 @@
       "type": "binding",
       "description": "Handler called when a dragged item leaves this view - @{handlerName}",
       "platform": "react"
+    },
+    "animate": {
+      "type": "boolean",
+      "mode": ["swiftui", "compose", "react"],
+      "warn_outside_mode": true,
+      "description": "Whether the node shrinks while pressed (the press animation). Read only on a View with onClick. Absent: the app's view default (iOS SwiftJsonUIConfiguration.shared.view.pressAnimate, Android Configuration.View.pressAnimate, web rjui.config.json view.pressAnimate; false on all three). A build whose tools config sets view.pressAnimate true writes animate: true on every View with onClick that does not write it. false: neither the shrink nor the pressed opacity; the colour feedback (tapBackground, highlightColor) stays. Writing `animation` without `animate` means true. The touch area does not shrink with the node. With reduce motion on (iOS Reduce Motion, Android remove animations / animator duration scale 0, web prefers-reduced-motion) the node does not shrink; the pressed opacity and the colours stay. A disabled node (enabled: false, or a canTap gate that is false) does not move."
+    },
+    "animation": {
+      "type": ["string", "object"],
+      "mode": ["swiftui", "compose", "react"],
+      "warn_outside_mode": true,
+      "description": "How the node changes while pressed. A string: \"scale\", \"none\", or a name the app registered (one registry for Button and View: iOS SwiftJsonUIConfiguration.shared.registerPressAnimation, Android Configuration.registerPressAnimation, web rjui.config.json pressAnimations). An object: {type: \"scale\"} (type is required in the object) with its numbers. Absent: the app's default animation for the node's kind. An unregistered name falls back to that default (logged once in DEBUG; one build warning on the web). \"none\" does not move or fade the node, even with animate: true. Bindings are not read.",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": ["scale", "none"],
+          "description": "The built-in kind."
+        },
+        "scale": {
+          "type": "number",
+          "min": 0.5,
+          "max": 1.5,
+          "description": "The size while pressed, as a multiple. Default 0.95. The touch area does not shrink with it."
+        },
+        "opacity": {
+          "type": "number",
+          "min": 0,
+          "max": 1,
+          "description": "The background's opacity while pressed, as a multiple of its rest opacity, over the colour feedback. Default 0.8."
+        },
+        "duration": {
+          "type": "number",
+          "min": 0,
+          "max": 1000,
+          "description": "Milliseconds of the change both ways. Default 100."
+        }
+      }
     }
   },
   "CircleView": {

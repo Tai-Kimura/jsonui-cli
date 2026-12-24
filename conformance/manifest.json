@@ -8,11 +8,11 @@
     "agentWarning": "LLM/Agent: you MUST NOT modify this file."
   },
   "schemaVersion": 2,
-  "generatedFrom": "f7199fe50b94d77842fa6ac72282674965243ff60db19678af54268138619ba5",
+  "generatedFrom": "c904699dd526f892cfa8884fc8f3b0b5d2c8223b50a804b77af8be295c435217",
   "counts": {
-    "fixtures": 1401,
+    "fixtures": 1407,
     "assertable": 57,
-    "visual": 1064,
+    "visual": 1070,
     "interactive": 41,
     "control": 161,
     "declarationOnly": 77,
@@ -15805,6 +15805,90 @@
       "control": "__control/Button"
     },
     {
+      "id": "Button/animate__true",
+      "component": "Button",
+      "attribute": "animate",
+      "case": "true",
+      "class": "visual",
+      "host": "Button",
+      "writtenKey": "animate",
+      "aliasOf": null,
+      "value": true,
+      "platforms": [
+        "ios",
+        "android",
+        "web"
+      ],
+      "mode": [
+        "swiftui",
+        "compose",
+        "react"
+      ],
+      "deprecated": null,
+      "layout": "fixtures/Button/animate__true.layout.json",
+      "test": "fixtures/Button/animate__true.test.json",
+      "state": null,
+      "promotedFrom": null,
+      "peerGroup": null,
+      "control": null
+    },
+    {
+      "id": "Button/animate__false",
+      "component": "Button",
+      "attribute": "animate",
+      "case": "false",
+      "class": "visual",
+      "host": "Button",
+      "writtenKey": "animate",
+      "aliasOf": null,
+      "value": false,
+      "platforms": [
+        "ios",
+        "android",
+        "web"
+      ],
+      "mode": [
+        "swiftui",
+        "compose",
+        "react"
+      ],
+      "deprecated": null,
+      "layout": "fixtures/Button/animate__false.layout.json",
+      "test": "fixtures/Button/animate__false.test.json",
+      "state": null,
+      "promotedFrom": null,
+      "peerGroup": null,
+      "control": null
+    },
+    {
+      "id": "Button/animation__static",
+      "component": "Button",
+      "attribute": "animation",
+      "case": "static",
+      "class": "visual",
+      "host": "Button",
+      "writtenKey": "animation",
+      "aliasOf": null,
+      "value": "sample",
+      "platforms": [
+        "ios",
+        "android",
+        "web"
+      ],
+      "mode": [
+        "swiftui",
+        "compose",
+        "react"
+      ],
+      "deprecated": null,
+      "layout": "fixtures/Button/animation__static.layout.json",
+      "test": "fixtures/Button/animation__static.test.json",
+      "state": null,
+      "promotedFrom": null,
+      "peerGroup": null,
+      "control": null
+    },
+    {
       "id": "Image/src__static",
       "component": "Image",
       "attribute": "src",
@@ -22137,6 +22221,90 @@
       "deprecated": null,
       "layout": "fixtures/View/draggable__false.layout.json",
       "test": "fixtures/View/draggable__false.test.json",
+      "state": null,
+      "promotedFrom": null,
+      "peerGroup": null,
+      "control": null
+    },
+    {
+      "id": "View/animate__true",
+      "component": "View",
+      "attribute": "animate",
+      "case": "true",
+      "class": "visual",
+      "host": "View",
+      "writtenKey": "animate",
+      "aliasOf": null,
+      "value": true,
+      "platforms": [
+        "ios",
+        "android",
+        "web"
+      ],
+      "mode": [
+        "swiftui",
+        "compose",
+        "react"
+      ],
+      "deprecated": null,
+      "layout": "fixtures/View/animate__true.layout.json",
+      "test": "fixtures/View/animate__true.test.json",
+      "state": null,
+      "promotedFrom": null,
+      "peerGroup": null,
+      "control": null
+    },
+    {
+      "id": "View/animate__false",
+      "component": "View",
+      "attribute": "animate",
+      "case": "false",
+      "class": "visual",
+      "host": "View",
+      "writtenKey": "animate",
+      "aliasOf": null,
+      "value": false,
+      "platforms": [
+        "ios",
+        "android",
+        "web"
+      ],
+      "mode": [
+        "swiftui",
+        "compose",
+        "react"
+      ],
+      "deprecated": null,
+      "layout": "fixtures/View/animate__false.layout.json",
+      "test": "fixtures/View/animate__false.test.json",
+      "state": null,
+      "promotedFrom": null,
+      "peerGroup": null,
+      "control": null
+    },
+    {
+      "id": "View/animation__static",
+      "component": "View",
+      "attribute": "animation",
+      "case": "static",
+      "class": "visual",
+      "host": "View",
+      "writtenKey": "animation",
+      "aliasOf": null,
+      "value": "sample",
+      "platforms": [
+        "ios",
+        "android",
+        "web"
+      ],
+      "mode": [
+        "swiftui",
+        "compose",
+        "react"
+      ],
+      "deprecated": null,
+      "layout": "fixtures/View/animation__static.layout.json",
+      "test": "fixtures/View/animation__static.test.json",
       "state": null,
       "promotedFrom": null,
       "peerGroup": null,

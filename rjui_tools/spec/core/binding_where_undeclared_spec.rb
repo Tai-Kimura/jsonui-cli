@@ -127,7 +127,7 @@ RSpec.describe "a binding on an attribute the declaration gives no binding" do
           spec["enum"] ? enums += 1 : others += 1
         end
       end
-      expect([enums, others]).to eq([55, 142])   # 2.5.61: TextField / TextView keyboard and length attributes moved out
+      expect([enums, others]).to eq([55, 144])   # 2.5.61: TextField / TextView keyboard and length attributes moved out; +2 Button / View animate (press animation, no binding)
     end
   end
 

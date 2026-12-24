@@ -362,6 +362,12 @@ NON_OBSERVABLE_ATTRS = {
 NON_OBSERVABLE_BY_SECTION: set[tuple[str, str]] = {
     # Press states. The capture is taken at rest, with no finger on the screen.
     ("Button", "highlightColor"),
+    # The press animation (shrink and pressed opacity) shows only while pressed; at rest
+    # animate / animation draw the node exactly as without them.
+    ("Button", "animate"),
+    ("Button", "animation"),
+    ("View", "animate"),
+    ("View", "animation"),
     # tint IS the caret, and an unfocused field has no caret.
     ("TextField", "tintColor"),
     # --- lane A §5(3), the six `is_non_observable()` did not already cover -- #

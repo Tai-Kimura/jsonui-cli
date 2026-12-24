@@ -1,0 +1,32 @@
+{
+  "type": "screen",
+  "source": {
+    "layout": "fixtures/View/animate__true.layout.json"
+  },
+  "metadata": {
+    "name": "conformance View.animate (true)",
+    "description": "Conformance fixture for 'animate' on View (section: View, class: visual). Value under test: true.",
+    "generatedBy": "@generated jui conformance generate — DO NOT EDIT",
+    "tags": [
+      "conformance",
+      "View"
+    ]
+  },
+  "platform": "all",
+  "cases": [
+    {
+      "name": "animate__true",
+      "description": "Conformance fixture for 'animate' on View (section: View, class: visual). Value under test: true.",
+      "steps": [
+        {
+          "action": "waitFor",
+          "id": "root"
+        },
+        {
+          "action": "screenshot",
+          "name": "View_animate__true"
+        }
+      ]
+    }
+  ]
+}
