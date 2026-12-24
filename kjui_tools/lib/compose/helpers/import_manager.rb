@@ -105,6 +105,7 @@ module KjuiTools
             jsonui_icon_button: "import com.kotlinjsonui.components.JsonUIIconButton",
             jsonui_button: "import com.kotlinjsonui.components.JsonUIButton",
             jsonui_press_animation: "import com.kotlinjsonui.components.JsonUIPressAnimation",
+            take_or_else: "import androidx.compose.ui.graphics.takeOrElse",
             press_view: ["import androidx.compose.foundation.LocalIndication",
                          "import androidx.compose.foundation.indication",
                          "import com.kotlinjsonui.components.JsonUIPress",

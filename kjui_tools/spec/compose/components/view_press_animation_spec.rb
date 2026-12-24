@@ -68,7 +68,7 @@ RSpec.describe KjuiTools::Compose::Components::ContainerComponent do
     expect(emit('animation' => 'brand')).to include('JsonUIPress.resolve(null, JsonUIPressAnimation.Named("brand"), JsonUIPressKind.View)')
     expect(emit('animate' => true, 'animation' => { 'type' => 'scale', 'scale' => 0.9, 'opacity' => 0.7, 'duration' => 150 }))
       .to include('JsonUIPressAnimation.Scale(scale = 0.9f, opacity = 0.7f, durationMillis = 150)')
-    expect(emit('animation' => 'none')).to include('JsonUIPressAnimation.None') # resolves to no motion at run time
+    expect(emit('animation' => 'none')).not_to include('JsonUIPress') # no motion: the standard order (places spec)
   end
 
   it 'keeps a bound gate on the click, so a shut tap never presses the source' do

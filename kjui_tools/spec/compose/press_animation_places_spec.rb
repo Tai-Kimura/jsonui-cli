@@ -136,6 +136,41 @@ RSpec.describe 'kjui press animation in the places it is put' do
     expect(emit.call(button.call(moving.merge('canTap' => '@{ok}')))).to match(/pressAnimate = if \([^\n]*ok[^\n]*\) null else false/)
   end
 
+  it 'd. leaves the background drawn, faded, while a bound tapBackground is nil' do
+    code = emit.call({ 'type' => 'View', 'id' => 'v', 'background' => '#0000FF', 'tapBackground' => '@{t}',
+                       'onClick' => '@{go}', 'child' => [] }.merge(moving))
+    chain = stages_of(code).first
+    # nil binds to Color.Unspecified, which drew nothing in the background's place
+    expect(chain).to match(/if \(pressed\) \(data\.t \?: Color\.Unspecified\)\.takeOrElse \{ [^}]*0000FF[^}]* \} else /)
+    compiles([chain], 'val t: Color? = null, val go: (() -> Unit)? = null')
+    # a literal tapBackground is never Unspecified: drawn as written
+    literal = stages_of(emit.call({ 'type' => 'View', 'id' => 'v', 'background' => '#0000FF', 'tapBackground' => '#FF0000',
+                                    'onClick' => '@{go}', 'child' => [] }.merge(moving))).first
+    expect(literal).not_to include('takeOrElse')
+  end
+
+  it 'keeps the standard order for a View whose animation is none, as the dynamic face resolves it to no motion' do
+    still = emit.call({ 'type' => 'View', 'id' => 'v', 'background' => '#0000FF', 'tapBackground' => '#FF0000',
+                        'onClick' => '@{go}', 'child' => [] })
+    ['none', ' none ', { 'type' => 'none' }].each do |none|
+      [{ 'animation' => none }, { 'animate' => true, 'animation' => none }].each do |more|
+        code = emit.call({ 'type' => 'View', 'id' => 'v', 'background' => '#0000FF', 'tapBackground' => '#FF0000',
+                           'onClick' => '@{go}', 'child' => [] }.merge(more))
+        expect(code).to eq(still), more.inspect
+      end
+    end
+    # a Button passes it on (JsonUIButton resolves it to no motion)
+    expect(emit.call({ 'type' => 'Button', 'id' => 'b', 'text' => 'Go', 'onClick' => '@{go}', 'animation' => 'none' }))
+      .to include('pressAnimation = JsonUIPressAnimation.None')
+  end
+
+  it 'writes a registered name as a Kotlin string, a $ in it no template' do
+    view = emit.call({ 'type' => 'View', 'id' => 'v', 'onClick' => '@{go}', 'animation' => ' brand$x ', 'child' => [] })
+    button = emit.call({ 'type' => 'Button', 'id' => 'b', 'text' => 'Go', 'onClick' => '@{go}', 'animation' => 'brand$x' })
+    [view, button].each { |code| expect(code).to include('JsonUIPressAnimation.Named("brand\\$x")') }
+    compiles(stages_of(view), 'val go: (() -> Unit)? = null')
+  end
+
   it 'e. moves a View in an included layout as one written in place' do
     dir = Dir.mktmpdir('press_include')
     begin

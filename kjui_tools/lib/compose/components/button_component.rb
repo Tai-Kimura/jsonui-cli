@@ -381,34 +381,12 @@ module KjuiTools
           elsif written
             args << "pressAnimate = #{written}"
           end
-          spelled = kotlin_press_animation(animation)
+          spelled = Helpers::ModifierBuilder.press_animation_literal(animation)
           if spelled
             required_imports&.add(:jsonui_press_animation)
             args << "pressAnimation = #{spelled}"
           end
           args
-        end
-
-        # `animation` as a JsonUIPressAnimation, or nil (the kind's default:
-        # not written, a binding, an object without its type — the validator
-        # names the last two).
-        def self.kotlin_press_animation(animation)
-          case animation
-          when 'scale' then 'JsonUIPressAnimation.Scale()'
-          when 'none' then 'JsonUIPressAnimation.None'
-          when String
-            return nil if animation.strip.empty? || Helpers::ModifierBuilder.is_binding?(animation)
-
-            "JsonUIPressAnimation.Named(#{animation.strip.to_json})"
-          when Hash
-            case animation['type']
-            when 'none' then 'JsonUIPressAnimation.None'
-            when 'scale'
-              number = ->(key, fallback) { animation[key].is_a?(Numeric) ? animation[key] : fallback }
-              "JsonUIPressAnimation.Scale(scale = #{number.call('scale', 0.95).to_f}f, " \
-                "opacity = #{number.call('opacity', 0.8).to_f}f, durationMillis = #{number.call('duration', 100).to_i})"
-            end
-          end
         end
 
         # Gap between the icon and the label. Fixed on purpose: `spacing` is

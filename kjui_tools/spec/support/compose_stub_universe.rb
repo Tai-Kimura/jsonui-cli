@@ -200,6 +200,7 @@ module ComposeStubUniverse
       fun rememberJsonUIPress(source: MutableInteractionSource, motion: ((JsonUIPressPhase) -> JsonUIPressFrame)?): JsonUIPressValues? = null
       fun Modifier.jsonUIPressScale(press: JsonUIPressValues?): Modifier = this
       fun jsonUIPressedColor(color: Color, press: JsonUIPressValues?): Color = color
+      inline fun Color.takeOrElse(block: () -> Color): Color = this
       enum class PointerEventPass { Initial, Main, Final }
       class PointerId
       // AwaitPointerEventScope.size / extendedTouchPadding (IntSize / Size in Compose): own names, so a spec that
