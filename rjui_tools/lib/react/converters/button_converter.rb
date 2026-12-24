@@ -55,7 +55,8 @@ module RjuiTools
 
           # Default button styles
           classes << 'cursor-pointer'
-          classes << 'transition-colors'
+          # An animated Button's transition and pressed colour come with the press (PressAnimation).
+          classes << 'transition-colors' unless press_animated?
 
           # Hover state. tapBackground (tap state) and
           # highlightBackground (highlighted state) are DISTINCT
@@ -78,7 +79,7 @@ module RjuiTools
           end
 
           # Active/pressed state
-          if tap_background
+          if tap_background && !press_animated?
             active_color = bound_state_color_class(tap_background, custom_property: '--jui-tap-bg', prefix: 'active:bg') ||
                            TailwindMapper.map_color(tap_background, 'active:bg')
             classes << active_color

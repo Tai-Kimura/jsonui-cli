@@ -1,0 +1,270 @@
+# frozen_string_literal: true
+
+require_relative '../spec_helper'
+require_relative '../support/configuration_runtime'
+require 'json'
+require 'open3'
+require 'tmpdir'
+require_relative '../support/headless_chromium'
+require_relative '../support/typescript_compiler'
+require 'react/converters/button_converter'
+require 'react/converters/view_converter'
+
+# The press animation on the web (animate / animation on a Button or an onClick
+# View; jsonui-cli docs/plans 2026-12-24-button-press-animation-design.md):
+# the classes the converters write, and — drawn for real in headless Chromium
+# with Tailwind compiling them — that the node shrinks and fades while pressed,
+# that a press released at its edge still clicks it, that a disabled or gated
+# node does not move, that a View stays still for a press on a tappable child,
+# and that reduce motion stops the shrink and keeps the fade.
+module PressAnimationWeb
+  CONV = RjuiTools::React::Converters
+  SUPPORT = File.expand_path('../support', __dir__)
+  CASES = {
+    'btn' => [CONV::ButtonConverter, { 'type' => 'Button', 'text' => 'Go', 'width' => 350, 'height' => 50, 'background' => '#3366ff', 'onClick' => '@{go}', 'animate' => true }],
+    'plain' => [CONV::ButtonConverter, { 'type' => 'Button', 'text' => 'Go', 'width' => 350, 'height' => 50, 'background' => '#3366ff', 'onClick' => '@{go}' }],
+    'off' => [CONV::ButtonConverter, { 'type' => 'Button', 'text' => 'Go', 'width' => 350, 'height' => 50, 'background' => '#3366ff', 'onClick' => '@{go}', 'animate' => true, 'enabled' => '@{off}' }],
+    'gated' => [CONV::ButtonConverter, { 'type' => 'Button', 'text' => 'Go', 'width' => 350, 'height' => 50, 'background' => '#3366ff', 'onClick' => '@{go}', 'animate' => true, 'canTap' => '@{off}' }],
+    'card' => [CONV::ViewConverter, { 'type' => 'View', 'width' => 300, 'paddings' => [16, 16, 16, 16], 'background' => '#dddddd', 'onClick' => '@{go}', 'animate' => true,
+                                                       'child' => [{ 'type' => 'Button', 'id' => 'cardKid', 'text' => 'k', 'width' => 100, 'height' => 40, 'onClick' => '@{go}' }] }]
+  }.freeze
+  VARIANT = '[&:active:not(:has(:is(button,a,input,select,textarea,[role=button],[tabindex],.cursor-pointer):active))]'
+
+  def self.jsx(converter, json, config = {}, typescript: false)
+    converter.new(json, { 'use_tailwind' => true, 'typescript' => typescript }.merge(config)).convert.strip
+  end
+
+  def self.classes(jsx)
+    jsx[/className=(?:"([^"]*)"|\{`(.*?)`\})/m, 1] || jsx[/className=(?:"([^"]*)"|\{`(.*?)`\})/m, 2]
+  end
+end
+
+RSpec.describe 'rjui press animation' do
+  let(:conv) { PressAnimationWeb::CONV }
+  def jsx(*args) = PressAnimationWeb.jsx(*args)
+
+  before { RjuiTools::React::Converters::PressAnimation.reset_unregistered_named! }
+
+  describe 'what is written' do
+    it 'leaves a Button and a View that write neither exactly as before' do
+      button = jsx(conv::ButtonConverter, { 'type' => 'Button', 'text' => 'Go', 'background' => '#3366ff', 'tapBackground' => '#ff0000', 'onClick' => '@{go}' })
+      expect(button).to include('className="bg-[#3366ff] cursor-pointer transition-colors hover:bg-[#ff0000] active:bg-[#ff0000]')
+      expect(button).not_to match(/scale|before:/)
+      view = jsx(conv::ViewConverter, { 'type' => 'View', 'background' => '#eeeeee', 'tapBackground' => '#cccccc', 'onClick' => '@{go}' })
+      expect(view).to include('active:bg-[#cccccc] transition-colors')
+      expect(view).not_to match(/scale|before:/)
+    end
+
+    it 'reads animate and animation on a Button: shrink, fade, the grown hit area and relative' do
+      out = jsx(conv::ButtonConverter, { 'type' => 'Button', 'text' => 'Go', 'background' => '#3366ff', 'onClick' => '@{go}', 'animate' => true })
+      %w[relative transition-[color,background-color,scale] duration-[100ms] active:scale-[0.95]
+         motion-reduce:active:scale-100 active:before:content-[''] before:absolute before:-z-10
+         before:inset-[-2.63%] active:bg-[#3366ff]/80].each { |c| expect(out).to include(c) }
+      expect(out).not_to include('transition-colors')
+
+      obj = jsx(conv::ButtonConverter, { 'type' => 'Button', 'text' => 'Go', 'background' => '#3366ff', 'tapBackground' => '#ff0000', 'onClick' => '@{go}',
+                                         'animation' => { 'type' => 'scale', 'scale' => 0.9, 'opacity' => 0.7, 'duration' => 150 } })
+      %w[duration-[150ms] active:scale-[0.9] before:inset-[-5.56%] active:bg-[#ff0000]/70].each { |c| expect(obj).to include(c) }
+      expect(obj).not_to include('active:bg-[#ff0000] ') # the tap colour is drawn with the press, faded
+    end
+
+    it 'reads animate on an onClick View, held off while a tappable child is pressed' do
+      out = jsx(conv::ViewConverter, { 'type' => 'View', 'onClick' => '@{go}', 'background' => '#eeeeee', 'tapBackground' => '#cccccc', 'animate' => true })
+      v = PressAnimationWeb::VARIANT
+      ["#{v}:scale-[0.95]", "motion-reduce:#{v}:scale-100", "#{v}:before:content-['']", "#{v}:bg-[#cccccc]/80", 'relative'].each do |c|
+        expect(out).to include(c)
+      end
+      expect(out).not_to include('active:bg-[#cccccc]') # the plain tap colour is replaced by the press's
+    end
+
+    it 'draws nothing for animate false, animation none, or a View nothing taps' do
+      [
+        [conv::ButtonConverter, { 'type' => 'Button', 'text' => 'Go', 'onClick' => '@{go}', 'animate' => false, 'animation' => 'scale' }],
+        [conv::ButtonConverter, { 'type' => 'Button', 'text' => 'Go', 'onClick' => '@{go}', 'animation' => 'none' }],
+        [conv::ButtonConverter, { 'type' => 'Button', 'text' => 'Go', 'onClick' => '@{go}', 'animation' => { 'type' => 'none' } }],
+        [conv::ViewConverter, { 'type' => 'View', 'background' => '#eeeeee', 'animate' => true }]
+      ].each { |c, j| expect(jsx(c, j)).not_to match(/scale-|before:/), j.inspect }
+    end
+
+    it 'does not move a node that cannot be tapped (a literal false), and gates it on a binding' do
+      %w[enabled canTap userInteractionEnabled].each do |gate|
+        out = jsx(conv::ButtonConverter, { 'type' => 'Button', 'text' => 'Go', 'onClick' => '@{go}', 'animate' => true, gate => false })
+        expect(out).not_to match(/scale-|before:/), gate
+        view = jsx(conv::ViewConverter, { 'type' => 'View', 'onClick' => '@{go}', 'animate' => true, gate => false })
+        expect(view).not_to match(/scale-|before:/), "View #{gate}"
+      end
+      out = jsx(conv::ButtonConverter, { 'type' => 'Button', 'text' => 'Go', 'onClick' => '@{go}', 'animate' => true, 'enabled' => '@{on}', 'canTap' => '@{tap}' })
+      expect(out).to match(/\$\{\(data\.on\) && \(data\.tap\) \? "relative [^"]*active:scale-\[0\.95\][^"]*" : ""\}/)
+    end
+
+    it 'takes the kind default from rjui.config.json when neither is written' do
+      button = { 'type' => 'Button', 'text' => 'Go', 'onClick' => '@{go}' }
+      expect(jsx(conv::ButtonConverter, button, 'button' => { 'pressAnimate' => true })).to include('active:scale-[0.95]')
+      expect(jsx(conv::ButtonConverter, button, 'button' => { 'pressAnimate' => true, 'pressAnimation' => { 'type' => 'scale', 'scale' => 0.9 } }))
+        .to include('active:scale-[0.9]')
+      view = { 'type' => 'View', 'onClick' => '@{go}' }
+      expect(jsx(conv::ViewConverter, view, 'view' => { 'pressAnimate' => true })).to include("#{PressAnimationWeb::VARIANT}:scale-[0.95]")
+      expect(jsx(conv::ViewConverter, view, 'button' => { 'pressAnimate' => true })).not_to include('scale-')
+      # animate: true on a node reads the kind's default animation
+      expect(jsx(conv::ButtonConverter, button.merge('animate' => true), 'button' => { 'pressAnimation' => { 'type' => 'scale', 'scale' => 0.8 } }))
+        .to include('active:scale-[0.8]')
+    end
+
+    it 'writes a registered name as its className, and warns once for a name nothing registered' do
+      registered = { 'pressAnimations' => { 'brand' => { 'className' => 'active:rotate-1' } } }
+      out = jsx(conv::ButtonConverter, { 'type' => 'Button', 'text' => 'Go', 'onClick' => '@{go}', 'animation' => 'brand' }, registered)
+      expect(out).to include('active:rotate-1')
+      expect(out).not_to include('scale-')
+
+      expect(RjuiTools::Core::Logger).to receive(:warn).with(/animation 'nope' is not registered/).once
+      2.times do
+        out = jsx(conv::ButtonConverter, { 'type' => 'Button', 'text' => 'Go', 'onClick' => '@{go}', 'animation' => 'nope' })
+        expect(out).to include('active:scale-[0.95]') # the default
+      end
+    end
+
+    it 'adds no relative to an absolutely placed node (an overlay child)' do
+      out = jsx(conv::ViewConverter, { 'type' => 'View', 'onClick' => '@{go}', 'animate' => true, '_overlay' => true })
+      expect(out).to include('active:not(')
+      expect(PressAnimationWeb.classes(out).split).not_to include('relative')
+    end
+
+    # The two generated facts the View's parent selector and its relative rest
+    # on (design §3.4 web): every onClick View carries cursor-pointer, and an
+    # absolute child's parent is always positioned, so adding relative moves no
+    # absolute child.
+    it 'gives every onClick View cursor-pointer' do
+      [{ 'type' => 'View', 'onClick' => '@{go}' },
+       { 'type' => 'View', 'onClick' => '@{go}', 'child' => [{ 'type' => 'Label', 'text' => 'x' }] },
+       { 'type' => 'View', 'onClick' => '@{go}', 'child' => [{ 'type' => 'Switch', 'id' => 's' }] }].each do |j|
+        expect(PressAnimationWeb.classes(jsx(conv::ViewConverter, j)).split).to include('cursor-pointer'), j.inspect
+      end
+    end
+
+    it 'positions the parent of every absolute child it writes' do
+      layout = { 'type' => 'View', 'width' => 200, 'height' => 100, 'child' => [
+        { 'type' => 'View', 'width' => 40, 'height' => 40, 'alignTop' => true, 'alignLeft' => true },
+        { 'type' => 'View', 'width' => 40, 'height' => 40, 'alignBottom' => true, 'alignRight' => true }
+      ] }
+      out = jsx(conv::ViewConverter, layout)
+      outer = PressAnimationWeb.classes(out).split
+      expect(out).to include('absolute').or include('col-start-1')
+      expect(outer & %w[relative absolute fixed grid]).not_to be_empty, out
+    end
+  end
+
+  it 'the emit compiles as TypeScript (static classes, a gated template, the View variant)', :typescript_compile do
+    elements = PressAnimationWeb::CASES.map { |id, (c, j)| PressAnimationWeb.jsx(c, { 'id' => id }.merge(j), typescript: true) }
+    elements << PressAnimationWeb.jsx(conv::ButtonConverter, { 'type' => 'Button', 'text' => 'Go', 'onClick' => '@{go}', 'animate' => true,
+                                                             'enabled' => '@{on}', 'canTap' => '@{tap}' }, typescript: true)
+    ambient = TypeScriptCompiler::AMBIENT + <<~TS
+      declare const data: Record<string, any>;
+      declare const ColorManager: { cssColor(c: unknown): string ; resolveColor(c: unknown): string };
+      declare namespace React { type CSSProperties = { [property: string]: string | number | undefined } }
+    TS
+    expect(TypeScriptCompiler.component(*elements)).to compile_as_typescript.with_ambient(ambient)
+  end
+
+  describe 'drawn in a browser' do
+    def node_modules = File.join(PressAnimationWeb::SUPPORT, 'node_modules')
+
+    def tools_ready?
+      %w[.bin/esbuild .bin/tailwindcss playwright].all? { |p| File.exist?(File.join(node_modules, p)) }
+    end
+
+
+    def draw
+      Dir.mktmpdir('rjui_press') do |dir|
+        elements = PressAnimationWeb::CASES.map { |id, (c, j)| jsx(c, { 'id' => id }.merge(j)) }
+        File.write(File.join(dir, 'content.html'), elements.join("\n"))
+        File.write(File.join(dir, 'in.css'), %(@import "#{node_modules}/tailwindcss/index.css" source(none);\n@source "./content.html";\n))
+        log, st = Open3.capture2e(File.join(node_modules, '.bin/tailwindcss'), '-i', File.join(dir, 'in.css'), '-o', File.join(dir, 'out.css'))
+        raise "tailwindcss: #{log}" unless st.success?
+
+        File.write(File.join(dir, 'app.jsx'), <<~JSX)
+          #{ConfigurationRuntime.global_js}
+          window.clicks = {};
+          const h = (tag, props, ...kids) => {
+            const el = document.createElement(tag);
+            for (const [k, v] of Object.entries(props || {})) {
+              if (k === 'className') el.className = v;
+              else if (k === 'style') for (const [p, x] of Object.entries(v)) { if (p.startsWith('--')) el.style.setProperty(p, x); else el.style[p] = x; }
+              else if (k === 'disabled') el.disabled = !!v;
+              else if (k === 'id') el.id = v;
+              else if (k === 'onClick') el.addEventListener('click', (e) => v(e));
+            }
+            for (const c of kids.flat()) if (c != null && c !== false) el.append(c.nodeType ? c : String(c));
+            return el;
+          };
+          const ColorManager = { resolveColor: (c) => c, cssColor: (c) => c };
+          const data = { off: false, go: () => {} };
+          document.addEventListener('click', (e) => { const t = e.target.closest('[id]'); if (t) window.clicks[t.id] = (window.clicks[t.id] || 0) + 1; }, true);
+          for (const el of [#{elements.join(",\n")}]) { const box = document.createElement('div'); box.style.margin = '24px'; box.append(el); document.body.append(box); }
+        JSX
+        log, st = Open3.capture2e(File.join(node_modules, '.bin/esbuild'), File.join(dir, 'app.jsx'), '--bundle', '--jsx-factory=h', '--outfile=' + File.join(dir, 'app.js'))
+        raise "esbuild: #{log}" unless st.success?
+
+        File.write(File.join(dir, 'page.html'), %(<html><head><link rel="stylesheet" href="out.css"></head><body><script src="app.js"></script></body></html>))
+        File.write(File.join(dir, 'read.js'), <<~JS)
+          const { chromium } = require('playwright');
+          (async () => {
+            const browser = await chromium.launch({ executablePath: #{HeadlessChromium.path.to_json} });
+            const out = {};
+            for (const motion of ['no-preference', 'reduce']) {
+              const page = await browser.newPage();
+              await page.emulateMedia({ reducedMotion: motion });
+              await page.goto('file://#{File.join(dir, 'page.html')}');
+              const look = (id) => page.evaluate((i) => { const s = getComputedStyle(document.getElementById(i)); return [s.scale, s.backgroundColor]; }, id);
+              const held = async (id, dx, at) => {
+                const b = await page.locator('#' + id).boundingBox();
+                await page.mouse.move(b.x + (dx >= 0 ? dx : b.width + dx), b.y + b.height / 2); await page.mouse.down();
+                await page.waitForTimeout(250);
+                const got = await look(at || id);
+                await page.mouse.up(); await page.waitForTimeout(250);
+                return got;
+              };
+              const m = out[motion] = {};
+              for (const id of ['btn', 'plain', 'off', 'gated']) m[id] = await held(id, 175);
+              m.cardOwn = await held('card', -8);
+              m.cardKid = await held('cardKid', 50, 'card');
+              await page.evaluate(() => { window.clicks = {}; });
+              await held('btn', 2); await held('btn', -2);
+              m.btnEdgeClicks = await page.evaluate(() => window.clicks.btn || 0);
+              await page.close();
+            }
+            console.log('AT' + JSON.stringify(out));
+            await browser.close();
+          })();
+        JS
+        log, st = Open3.capture2e({ 'NODE_PATH' => node_modules }, 'node', File.join(dir, 'read.js'), chdir: PressAnimationWeb::SUPPORT)
+        raise "playwright: #{log}" unless st.success?
+
+        JSON.parse(log[/AT(\{.*\})/, 1] || raise("no result in:\n#{log}"))
+      end
+    end
+
+    it 'shrinks and fades while pressed, keeps its edge, stays still when it cannot be tapped or a child is pressed' do
+      HeadlessChromium.ensure!(self)
+      unless tools_ready?
+        reason = 'esbuild / tailwindcss / playwright are not installed under spec/support'
+        raise "#{reason} — #{HeadlessChromium::REQUIRE_ENV}=1 says this run installed them" if HeadlessChromium.required?
+
+        skip reason
+      end
+
+      got = draw
+      n = got['no-preference']
+      expect(n['btn'][0]).to eq('0.95')
+      expect(n['btn'][1]).to end_with('/ 0.8)') # the background faded to 0.8 of itself
+      expect(n['plain'][0]).to eq('none')
+      expect(n['off'][0]).to eq('none')
+      expect(n['gated'][0]).to eq('none')
+      expect(n['cardOwn'][0]).to eq('0.95')
+      expect(n['cardKid'][0]).to eq('none')
+      expect(n['btnEdgeClicks']).to eq(2)
+      r = got['reduce']
+      expect(%w[none 1]).to include(r['btn'][0])
+      expect(r['btn'][1]).to end_with('/ 0.8)')
+    end
+  end
+end
