@@ -75,7 +75,7 @@
     "swift/AttrCodegenSupport.swift": "b1dc2f00d2695e8abc7c483473d24c3caca9dc8aac52b462502e9497de88be01",
     "swift/BindPrimaryValue.swift": "ed3d6967833246f95a785f733c488bbf91f7761c295033e5b2e70dfc662ebc2c",
     "swift/BlurAttributes.swift": "3ce85fbf13cd920bf4dd0bc277ef32e76234aca72f4e4143b9eccdbb607f8b5a",
-    "swift/ButtonAttributes.swift": "dfb5c6b94dd9f84b147376001f3f9140edca52f5f2d86623638ef2c569d82c2c",
+    "swift/ButtonAttributes.swift": "bd8c4a131c8cb02c4bfd500c601fda6309591431466b36953c4f6ae7cf8ca412",
     "swift/CheckAttributes.swift": "375301ba95c3bdcac98563c6b205deb3621beee0a56bd1af9ae23ab1fe72adfe",
     "swift/CheckBoxAttributes.swift": "5c986f1bbd7d78277c0b4ecc8a83283be4244a4019fadda8c15b007def4ecdf2",
     "swift/CircleViewAttributes.swift": "6eba934494e9b80fc86f3db02b0c04023134406aa1c2e372c41e4edd79909f61",
@@ -103,7 +103,7 @@
     "swift/TextFieldAttributes.swift": "1f7d257eb75a423f08381b9c4c02dafb216b3c84b80f79af4371cfcaac68ee1f",
     "swift/TextViewAttributes.swift": "7e187259edec13d80525d620815cf67164c43a6235de67f9ac31c6abae937b5a",
     "swift/ToggleAttributes.swift": "ab96ca65f8a0d0d63bf106aa06c03462cd8c972e0f42444d08038d400ed2669d",
-    "swift/ViewAttributes.swift": "adfe7444cd453b0a478cc203568da70ff6eb508d3429ceb7bff79bd7587eaebd",
+    "swift/ViewAttributes.swift": "08d2c956b855b1e44e841ca89b52f758119660e40c7fae023425cfaa4e4d79f3",
     "swift/WebAttributes.swift": "fe4771666d47a08eadc8a19a4fd67ef3b2dd2faca102e5586a6f268e330965e2",
     "swift/skipped_attributes.json": "91523bae8f1d575dcfc795171b6b7f46dc7b8c7a4068b3ad628742526e1527d0"
   }
