@@ -723,6 +723,10 @@ module KjuiTools
         # and it ends when the pointer lifts or a scroll takes it
         # (waitForUpOrCancellation).
         def self.background_stage(base, pressed, required_imports)
+          if pressed.is_a?(Hash) # a View that moves when pressed (press_drawing)
+            drawn = pressed[:tap] ? "if (#{pressed[:pressed]}) #{pressed[:tap]} else #{base}" : base
+            return ".background(jsonUIPressedColor(#{drawn}, #{pressed[:values]}))"
+          end
           return ".background(#{base})" unless pressed
 
           colour, condition = pressed
@@ -753,7 +757,7 @@ module KjuiTools
           gate == 'false' ? ->(_base) { disabled } : ->(base) { "if (#{gate}) #{base} else #{disabled}" }
         end
 
-        def self.build_background(json_data, required_imports = nil)
+        def self.build_background(json_data, required_imports = nil, press: nil)
           modifiers = []
           
           # highlighted — the View's highlighted appearance: when set (literal
@@ -765,7 +769,7 @@ module KjuiTools
           # (pressed_background). Reading `tapBackground || highlightBackground`
           # here painted the pressed colour whenever `highlighted` held.
           highlight_bg = json_data['highlightBackground']
-          pressed = pressed_background(json_data, required_imports)
+          pressed = press ? press_drawing(json_data, required_imports) : pressed_background(json_data, required_imports)
           highlight_cond = case json_data['highlighted']
                            when true, 'true' then 'true'
                            when String
@@ -804,7 +808,8 @@ module KjuiTools
             modifiers << background_stage(disabled.call('Color.Transparent'), pressed, required_imports)
           else
             modifiers.concat(build_border_and_clip(json_data, required_imports))
-            modifiers << background_stage('Color.Transparent', pressed, required_imports) if pressed
+            # (a moving View without either colour draws none, as the dynamic face)
+            modifiers << background_stage('Color.Transparent', pressed, required_imports) if pressed && !(pressed.is_a?(Hash) && pressed[:tap].nil?)
           end
 
           # `safeAreaInsetPositions` on a PLAIN node. The SSoT declares it on
@@ -1038,10 +1043,112 @@ module KjuiTools
         # onLongPress rides the same sink: its detector is emitted BEFORE
         # .clickable (mirrors dynamic ModifierBuilder.applyClickable) so a
         # fired long press consumes the gesture and the click never fires.
-        def self.build_clickable(json_data, required_imports = nil)
+        # The press animation of a View (animate / animation; KotlinJsonUI
+        # JsonUIPress, the dynamic face's ModifierBuilder.pressedOrder): the
+        # JsonUIPress.resolve call as Kotlin, or nil when the View does not move —
+        # no click, a tap shut by a literal (canTap / userInteractionEnabled
+        # false, here or around it), enabled false, or neither attribute written
+        # (V2: a View that writes neither is generated as before). A gate on a
+        # binding needs no condition here: while it is shut there is no click,
+        # or a disabled one, so the source is never pressed.
+        def self.press_view_motion(json_data)
+          return nil unless VIEW_PRESS_TYPES.include?(json_data['type'] || 'View')
+
+          animate = json_data['animate']
+          animation = json_data['animation']
+          return nil if animate == false || json_data['enabled'] == false
+          return nil unless click_call(json_data)
+          if animate.nil? && animation.nil?
+            # V2 (design §2.2 6): with kjui.config.json view.pressAnimate true,
+            # a View that writes neither is generated as `animate: true` — the
+            # app sets Configuration.View the same way for the dynamic face.
+            return nil unless view_press_default?
+
+            animate = true
+          end
+
+          written = [true, false].include?(animate) ? animate.to_s : 'null'
+          "JsonUIPress.resolve(#{written}, #{press_animation_literal(animation) || 'null'}, JsonUIPressKind.View)"
+        end
+
+        VIEW_PRESS_TYPES = %w[View SafeAreaView].freeze
+
+        class << self
+          # kjui.config.json view.pressAnimate, read once per run; specs set it.
+          attr_writer :view_press_default
+
+          def reset_view_press_default!
+            remove_instance_variable(:@view_press_default) if instance_variable_defined?(:@view_press_default)
+          end
+
+          def view_press_default?
+            return @view_press_default unless @view_press_default.nil?
+
+            require_relative '../../core/config_manager'
+            @view_press_default = Core::ConfigManager.get('view.pressAnimate') == true
+          end
+        end
+
+        # `animation` as a JsonUIPressAnimation, or nil (the kind's default: not
+        # written, a binding, an object without its type — the validator names
+        # the last two).
+        def self.press_animation_literal(animation)
+          case animation
+          when 'scale' then 'JsonUIPressAnimation.Scale()'
+          when 'none' then 'JsonUIPressAnimation.None'
+          when String
+            return nil if animation.strip.empty? || is_binding?(animation)
+
+            "JsonUIPressAnimation.Named(#{animation.strip.to_json})"
+          when Hash
+            case animation['type']
+            when 'none' then 'JsonUIPressAnimation.None'
+            when 'scale'
+              number = ->(key, fallback) { animation[key].is_a?(Numeric) ? animation[key] : fallback }
+              "JsonUIPressAnimation.Scale(scale = #{number.call('scale', 0.95).to_f}f, " \
+                "opacity = #{number.call('opacity', 0.8).to_f}f, durationMillis = #{number.call('duration', 100).to_i})"
+            end
+          end
+        end
+
+        # What the background stage of a moving View draws: its colour faded by
+        # the pressed opacity, and tapBackground in its place while pressed.
+        def self.press_drawing(json_data, required_imports)
+          tap = json_data['tapBackground']
+          { values: 'press', pressed: 'pressed',
+            tap: tap && ResourceResolver.process_color(tap, required_imports) }
+        end
+
+        # The stages of a View that moves when pressed, between its tag and its
+        # padding, in the dynamic face's pressed order (KotlinJsonUI 706fad9):
+        #
+        #   clickable (long press, pan, pinch, disabled, blocker) → shrink → alpha → shadow →
+        #   clip → background (× opacity, tapBackground while pressed) → border → ripple
+        #
+        # one `.then(run { … })` holding the source they share. The click, its
+        # semantics and the tag box stay outside the shrink (the touch area and
+        # what TalkBack reads keep their size).
+        def self.build_pressed_stages(json_data, motion, required_imports)
+          required_imports&.add(:pressed_state)
+          required_imports&.add(:press_view)
+          required_imports&.add(:jsonui_press_animation) if motion.include?('JsonUIPressAnimation.')
+          stages = []
+          stages.concat(build_clickable(json_data, required_imports, press_source: 'pressSource'))
+          stages << '.jsonUIPressScale(press)'
+          stages.concat(build_alpha(json_data, required_imports))
+          stages.concat(build_shadow(json_data, required_imports))
+          stages.concat(build_background(json_data, required_imports, press: true))
+          stages << '.indication(pressSource, LocalIndication.current)'
+          [".then(run { val pressSource = remember { MutableInteractionSource() }; " \
+            "val press = rememberJsonUIPress(pressSource, #{motion}); " \
+            "val pressed by pressSource.collectIsPressedAsState(); " \
+            "Modifier#{stages.join} })"]
+        end
+
+        def self.build_clickable(json_data, required_imports = nil, press_source: nil)
           modifiers = []
           modifiers.concat(build_gestures(json_data, required_imports))
-          modifiers.concat(build_click(json_data, required_imports))
+          modifiers.concat(build_click(json_data, required_imports, press_source: press_source))
           # `disabled()` follows `enabled` only: a view that is merely not
           # tappable is not "disabled" to a screen reader.
           modifiers.concat(build_disabled_semantics(json_data, enabled_expression(json_data), required_imports))
@@ -1248,7 +1355,7 @@ module KjuiTools
           end
         end
 
-        def self.build_click(json_data, required_imports = nil)
+        def self.build_click(json_data, required_imports = nil, press_source: nil)
           modifiers = []
           call, can_tap = click_call(json_data)
           if call && reads_interaction_local
@@ -1276,6 +1383,10 @@ module KjuiTools
             # where the tappable is a control already or holds one — the same
             # decision the iOS codegen makes.
             args = []
+            # A View that moves when pressed (build_pressed_stages): the click
+            # through the source the shrink, the fade and the tap colour read;
+            # its ripple is drawn inside the clip (indication), not here.
+            args << "interactionSource = #{press_source}" << 'indication = null' if press_source
             args << "enabled = #{enabled}" if enabled
             if %w[button combine].include?(json_data[JsonUIShared::TapAccessibility::SHAPE_KEY])
               required_imports&.add(:role)

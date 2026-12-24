@@ -87,7 +87,10 @@ module KjuiTools
           # userInteractionEnabled stops this node and
           # what is in it (ModifierBuilder.build_interaction_blocker); this
           # component builds no clickable, which is where it came from.
-          modifiers.concat(Helpers::ModifierBuilder.build_interaction_blocker(json_data, required_imports))
+          # A View that moves when pressed (animate / animation) takes the
+          # pressed order, its click and blocker among the stages (below).
+          press_motion = Helpers::ModifierBuilder.press_view_motion(json_data)
+          modifiers.concat(Helpers::ModifierBuilder.build_interaction_blocker(json_data, required_imports)) unless press_motion
           modifiers.concat(Helpers::ModifierBuilder.build_margins(json_data))
           modifiers.concat(Helpers::ModifierBuilder.build_size(json_data, parent_type, required_imports))
           modifiers.concat(Helpers::ModifierBuilder.build_offset(json_data, required_imports))
@@ -95,8 +98,12 @@ module KjuiTools
           # bounds, TalkBack focus) is the drawn box. Ticket
           # kjui-a11y-bounds-of-a-margined-view-include-its-margin.
           modifiers.concat(Helpers::ModifierBuilder.build_test_tag(json_data, required_imports))
-          modifiers.concat(Helpers::ModifierBuilder.build_alpha(json_data, required_imports))
-          modifiers.concat(Helpers::ModifierBuilder.build_background(json_data, required_imports))
+          if press_motion
+            modifiers.concat(Helpers::ModifierBuilder.build_pressed_stages(json_data, press_motion, required_imports))
+          else
+            modifiers.concat(Helpers::ModifierBuilder.build_alpha(json_data, required_imports))
+            modifiers.concat(Helpers::ModifierBuilder.build_background(json_data, required_imports))
+          end
           modifiers.concat(Helpers::ModifierBuilder.build_padding(json_data))
           modifiers.concat(Helpers::ModifierBuilder.build_weight(json_data, parent_type))
 

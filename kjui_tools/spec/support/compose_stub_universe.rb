@@ -175,11 +175,31 @@ module ComposeStubUniverse
       fun Modifier.blur(radius: Dp): Modifier = this
       fun Modifier.then(other: Modifier): Modifier = this
       fun Modifier.clickable(
+          interactionSource: MutableInteractionSource? = null,
+          indication: Indication? = null,
           enabled: Boolean = true,
           onClickLabel: String? = null,
           role: Role? = null,
           onClick: () -> Unit
       ): Modifier = this
+      // The press animation of a View (KotlinJsonUI JsonUIPress.kt, ModifierBuilder.pressedOrder): one source
+      // feeds the click, the shrink, the fade, the tap colour and the ripple.
+      interface Indication
+      object LocalIndication { val current: Indication = object : Indication {} }
+      fun Modifier.indication(interactionSource: MutableInteractionSource, indication: Indication?): Modifier = this
+      class PressedState(val value: Boolean)
+      operator fun PressedState.getValue(thisRef: Any?, property: kotlin.reflect.KProperty<*>): Boolean = value
+      fun MutableInteractionSource.collectIsPressedAsState(): PressedState = PressedState(false)
+      enum class JsonUIPressPhase { Released, Pressed }
+      class JsonUIPressFrame
+      enum class JsonUIPressKind { Button, View }
+      object JsonUIPress {
+          fun resolve(animate: Boolean?, animation: JsonUIPressAnimation?, kind: JsonUIPressKind): ((JsonUIPressPhase) -> JsonUIPressFrame)? = null
+      }
+      class JsonUIPressValues
+      fun rememberJsonUIPress(source: MutableInteractionSource, motion: ((JsonUIPressPhase) -> JsonUIPressFrame)?): JsonUIPressValues? = null
+      fun Modifier.jsonUIPressScale(press: JsonUIPressValues?): Modifier = this
+      fun jsonUIPressedColor(color: Color, press: JsonUIPressValues?): Color = color
       enum class PointerEventPass { Initial, Main, Final }
       class PointerId
       // AwaitPointerEventScope.size / extendedTouchPadding (IntSize / Size in Compose): own names, so a spec that
@@ -250,7 +270,15 @@ module ComposeStubUniverse
                        contentColor: Color = Color.Unspecified, disabledContainerColor: Color = Color.Unspecified,
                        disabledContentColor: Color = Color.Unspecified, border: BorderStroke? = null,
                        contentPadding: PaddingValues = PaddingValues(0.dp), interactionSource: MutableInteractionSource? = null,
+                       pressAnimate: Boolean? = null, pressAnimation: JsonUIPressAnimation? = null,
+                       pressScaledModifier: Modifier = Modifier,
                        content: RowScope.() -> Unit) {}
+      // The press animation (JsonUIPress.kt, KotlinJsonUI feat/press-animation).
+      sealed interface JsonUIPressAnimation {
+          data class Scale(val scale: Float = 0.95f, val opacity: Float = 0.8f, val durationMillis: Int = 100) : JsonUIPressAnimation
+          object None : JsonUIPressAnimation
+          data class Named(val name: String) : JsonUIPressAnimation
+      }
       fun Text(text: String, color: Color = Color(), fontFamily: FontFamily? = null, fontWeight: FontWeight? = null,
                fontSize: TextUnit = TextUnit(), fontStyle: FontStyle? = null, modifier: Modifier = Modifier,
                style: TextStyle? = null, letterSpacing: Any? = null, lineHeight: Any? = null,

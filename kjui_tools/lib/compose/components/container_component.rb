@@ -71,19 +71,27 @@ module KjuiTools
           # bounds, TalkBack focus) is the drawn box. Ticket
           # kjui-a11y-bounds-of-a-margined-view-include-its-margin.
           modifiers.concat(Helpers::ModifierBuilder.build_test_tag(json_data, required_imports))
-          modifiers.concat(Helpers::ModifierBuilder.build_alpha(json_data, required_imports))
+          press_motion = Helpers::ModifierBuilder.press_view_motion(json_data)
+          if press_motion
+            # A View that moves when pressed (animate / animation): the click,
+            # the shrink, alpha, shadow, background and the ripple in the
+            # pressed order, between the tag and the padding.
+            modifiers.concat(Helpers::ModifierBuilder.build_pressed_stages(json_data, press_motion, required_imports))
+          else
+            modifiers.concat(Helpers::ModifierBuilder.build_alpha(json_data, required_imports))
 
-          # 4.5 Shadow — declared `shadow` never reached containers on the
-          # codegen path (build_shadow existed but only Text called it),
-          # while the dynamic ModifierBuilder applies it here: alpha →
-          # shadow → background (parity family kjui-codegen-shadow-missing).
-          modifiers.concat(Helpers::ModifierBuilder.build_shadow(json_data, required_imports))
+            # 4.5 Shadow — declared `shadow` never reached containers on the
+            # codegen path (build_shadow existed but only Text called it),
+            # while the dynamic ModifierBuilder applies it here: alpha →
+            # shadow → background (parity family kjui-codegen-shadow-missing).
+            modifiers.concat(Helpers::ModifierBuilder.build_shadow(json_data, required_imports))
 
-          # 5. Background (clip + border + background)
-          modifiers.concat(Helpers::ModifierBuilder.build_background(json_data, required_imports))
+            # 5. Background (clip + border + background)
+            modifiers.concat(Helpers::ModifierBuilder.build_background(json_data, required_imports))
 
-          # 6. Clickable (onClick/onclick)
-          modifiers.concat(Helpers::ModifierBuilder.build_clickable(json_data, required_imports))
+            # 6. Clickable (onClick/onclick)
+            modifiers.concat(Helpers::ModifierBuilder.build_clickable(json_data, required_imports))
+          end
 
           # 7. Padding (inner spacing) - applied last
           modifiers.concat(Helpers::ModifierBuilder.build_padding(json_data))

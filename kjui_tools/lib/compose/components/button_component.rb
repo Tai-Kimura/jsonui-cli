@@ -140,7 +140,16 @@ module KjuiTools
           # outline is the button's own — the declared cornerRadius, or the
           # square corner the `shape =` argument below draws without one.
           shadow_shape = json_data['cornerRadius'] ? nil : 'RoundedCornerShape(0.dp)'
-          modifiers.concat(Helpers::ModifierBuilder.build_shadow(json_data, required_imports, shape: shadow_shape))
+          shadow = Helpers::ModifierBuilder.build_shadow(json_data, required_imports, shape: shadow_shape)
+          # A Button that writes animate or animation shrinks with its shadow:
+          # the shadow goes in pressScaledModifier, inside JsonUIButton's
+          # shrink (KotlinJsonUI 3f2f5e9). One that writes neither keeps it here.
+          press_args = press_animation_arguments(json_data, can_tap, required_imports)
+          if press_args.empty?
+            modifiers.concat(shadow)
+          elsif shadow.any?
+            press_args << "pressScaledModifier = Modifier#{shadow.join}"
+          end
           # onLongPress: Button's own inner .clickable consumes the down event
           # in the Main pass, so the detector must watch the Initial pass
           # (see ModifierBuilder.build_long_pressable). combinedClickable on
@@ -317,6 +326,8 @@ module KjuiTools
             code += ",\n" + indent("enabled = #{enabled}", depth + 1)
           end
           
+          code += press_args.map { |arg| ",\n" + indent(arg, depth + 1) }.join
+
           code += "\n" + indent(") {", depth)
 
           # Content lambda. Icon + label sit in a Row; either one alone is
@@ -347,6 +358,57 @@ module KjuiTools
 
           code += "\n" + indent("}", depth)
           code
+        end
+
+        # The press arguments of a Button that writes animate or animation
+        # (JsonUIButton's pressAnimate / pressAnimation), or none: a Button that
+        # writes neither is generated as before and takes Configuration.Button's
+        # defaults. While the tap is shut — canTap or userInteractionEnabled
+        # false, a literal or a binding, here or around it — it does not move:
+        # material3's Button is still pressed under a closed canTap, so
+        # pressAnimate is false then (the dynamic face does the same).
+        def self.press_animation_arguments(json_data, can_tap, required_imports)
+          animate = json_data['animate']
+          animation = json_data['animation']
+          return [] if animate.nil? && animation.nil?
+
+          args = []
+          written = [true, false].include?(animate) ? animate.to_s : nil
+          if can_tap == 'false'
+            args << 'pressAnimate = false'
+          elsif can_tap
+            args << "pressAnimate = if (#{can_tap}) #{written || 'null'} else false"
+          elsif written
+            args << "pressAnimate = #{written}"
+          end
+          spelled = kotlin_press_animation(animation)
+          if spelled
+            required_imports&.add(:jsonui_press_animation)
+            args << "pressAnimation = #{spelled}"
+          end
+          args
+        end
+
+        # `animation` as a JsonUIPressAnimation, or nil (the kind's default:
+        # not written, a binding, an object without its type — the validator
+        # names the last two).
+        def self.kotlin_press_animation(animation)
+          case animation
+          when 'scale' then 'JsonUIPressAnimation.Scale()'
+          when 'none' then 'JsonUIPressAnimation.None'
+          when String
+            return nil if animation.strip.empty? || Helpers::ModifierBuilder.is_binding?(animation)
+
+            "JsonUIPressAnimation.Named(#{animation.strip.to_json})"
+          when Hash
+            case animation['type']
+            when 'none' then 'JsonUIPressAnimation.None'
+            when 'scale'
+              number = ->(key, fallback) { animation[key].is_a?(Numeric) ? animation[key] : fallback }
+              "JsonUIPressAnimation.Scale(scale = #{number.call('scale', 0.95).to_f}f, " \
+                "opacity = #{number.call('opacity', 0.8).to_f}f, durationMillis = #{number.call('duration', 100).to_i})"
+            end
+          end
         end
 
         # Gap between the icon and the label. Fixed on purpose: `spacing` is
