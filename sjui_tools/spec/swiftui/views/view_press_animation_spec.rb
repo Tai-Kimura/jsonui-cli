@@ -1,0 +1,127 @@
+# frozen_string_literal: true
+
+require 'swiftui/converter_factory'
+require 'core/tap_accessibility'
+require 'core/image_accessibility'
+require_relative '../../support/emitted_swift'
+
+# The press animation on an onClick View (animate / animation; SwiftJsonUI
+# ViewPress.swift, the design 2026-12-24 §3.4 iOS, candidate D): a View or a
+# SafeAreaView with a tap that writes animate (not false) or animation is a
+# Button whose style shrinks it and fades its background
+# (`.pressAnimatedTap`, `.pressBackground`, `PressFill`). The tap rule's
+# accessibility lines stay as they are; its none shape keeps the children
+# elements of their own (`accessibility: .unchanged`). Everything else —
+# writing neither, animate false, no tap, a tap shut by a literal, any other
+# type — is generated as before.
+RSpec.describe 'View press animation (sjui)' do
+  include EmittedSwift
+
+  before(:all) { SjuiTools::SwiftUI::Views::BaseViewConverter.validation_enabled = false }
+  after(:all) { SjuiTools::SwiftUI::Views::BaseViewConverter.validation_enabled = true }
+  before { SjuiTools::SwiftUI::Views::BaseViewConverter.view_press_default_override = false }
+  after { SjuiTools::SwiftUI::Views::BaseViewConverter.view_press_default_override = nil }
+
+  let(:label) { { 'type' => 'Label', 'text' => 'A' } }
+
+  def emit(json)
+    json = Marshal.load(Marshal.dump(json))
+    JsonUIShared::ImageAccessibility.annotate!(json, source_path: 'probe.json')
+    JsonUIShared::TapAccessibility.annotate!(json)
+    factory = SjuiTools::SwiftUI::ConverterFactory.new
+    factory.create_converter(json, 0, nil, factory).convert.to_s
+  end
+
+  def view(extra)
+    { 'type' => 'View', 'onClick' => '@{go}', 'child' => [label] }.merge(extra)
+  end
+
+  it 'generates every View that does not move as before' do
+    plain = emit(view('background' => '#eeeeee', 'tapBackground' => '#cccccc'))
+    expect(plain).to include('.onTapGesture {', '.tracksPress()', '.pressedBackground(')
+    [view({}), view('animate' => false, 'animation' => 'scale'), view('animate' => true, 'canTap' => false),
+     view('animate' => true, 'userInteractionEnabled' => false), view('animate' => true, 'enabled' => false),
+     { 'type' => 'View', 'animate' => true, 'child' => [label] },
+     { 'type' => 'Label', 'text' => 'A', 'onClick' => '@{go}', 'animate' => true }].each do |json|
+      expect(emit(json)).not_to include('pressAnimatedTap', 'pressBackground', 'PressFill', 'View press animation')
+    end
+    expect(emit(view('animate' => false, 'background' => '#eeeeee'))).to eq(emit(view('background' => '#eeeeee')))
+  end
+
+  it 'reads animate and animation, and names the SwiftJsonUI it needs' do
+    expect(emit(view('animate' => true))).to include('.pressAnimatedTap(animate: true, accessibility: .combine) {',
+                                                     '// Requires SwiftJsonUI >= 10.49.0 (View press animation)')
+    expect(emit(view('animation' => 'scale'))).to include('.pressAnimatedTap(animation: .scale(), accessibility:')
+    expect(emit(view('animation' => 'none'))).to include('animation: .none')
+    expect(emit(view('animation' => 'brand'))).to include('animation: .named("brand")')
+    expect(emit(view('animation' => { 'type' => 'scale', 'scale' => 0.9 })))
+      .to include('animation: .scale(scale: 0.9, opacity: 0.8, duration: 100)')
+    expect(emit(view('animation' => '@{press}'))).to include('.pressAnimatedTap(accessibility:')
+    expect(emit({ 'type' => 'SafeAreaView', 'onClick' => '@{go}', 'animate' => true, 'child' => [label] }))
+      .to include('.pressAnimatedTap(animate: true')
+  end
+
+  it 'keeps a bound gate on the motion and on the calls, and calls every onclick name in order' do
+    code = emit(view('animate' => true, 'canTap' => '@{ok}'))
+    expect(code).to include('.pressAnimatedTap(animate: true, enabled: (data.ok ?? false)')
+    expect(code).to match(/if \(data\.ok \?\? false\) \{\s+data\.go\?\(\)\s+\}/)
+    code = emit({ 'type' => 'View', 'onclick' => %w[a b], 'animate' => true, 'child' => [label] })
+    expect(code).to match(/data\.a\?\(\)\s+data\.b\?\(\)/)
+  end
+
+  it 'keeps the tap rule: one combined button, or the children elements of their own around a control' do
+    combined = emit(view('animate' => true))
+    expect(combined).to include('accessibility: .combine', '.accessibilityElement(children: .combine)', '.accessibilityAddTraits(.isButton)')
+    holder = emit(view('animate' => true, 'child' => [label, { 'type' => 'Button', 'text' => 'B', 'onClick' => '@{b}' }]))
+    expect(holder).to include('accessibility: .unchanged')
+    expect(holder).not_to include('.accessibilityElement(children: .combine)')
+  end
+
+  it 'fades the background and the pressed colour, and puts the Button around the drawn box, inside the margins' do
+    code = emit(view('animate' => true, 'background' => '#eeeeee', 'tapBackground' => '#cccccc', 'cornerRadius' => 8,
+                     'shadow' => '#000000|0|2|0.3|4', 'opacity' => 0.9, 'padding' => 8, 'margins' => [4, 4, 4, 4]))
+    expect(code).to include('.pressBackground(base: SwiftJsonUIConfiguration.shared.getColor(for: "#eeeeee") ?? Color.black, ' \
+                            'pressed: SwiftJsonUIConfiguration.shared.getColor(for: "#cccccc") ?? Color.black)')
+    expect(code).not_to include('.tracksPress', '.pressedBackground(', '.onTapGesture')
+    order = ['.padding(8)', '.pressBackground(', '.cornerRadius(8)', '.shadow(', '.opacity(0.9)', '.pressAnimatedTap(', '.padding(.top, 4)']
+    expect(order.map { |token| code.index(token) }).to eq(order.map { |token| code.index(token) }.sort)
+    expect(emit(view('animate' => true))).not_to include('pressBackground')
+    expect(emit(view('animate' => true, 'background' => '#eeeeee'))).to include('.pressBackground(base: SwiftJsonUIConfiguration')
+    leaf = emit({ 'type' => 'View', 'onClick' => '@{go}', 'animate' => true, 'width' => 40, 'height' => 40, 'background' => '#ff0000' })
+    expect(leaf).to include('PressFill(base: SwiftJsonUIConfiguration.shared.getColor(for: "#ff0000") ?? Color.black)')
+  end
+
+  it 'moves an onClick View that writes neither where sjui.config.json view.pressAnimate is true' do
+    SjuiTools::SwiftUI::Views::BaseViewConverter.view_press_default_override = true
+    expect(emit(view({}))).to include('.pressAnimatedTap(accessibility: .combine) {')
+    expect(emit(view('animate' => false))).not_to include('pressAnimatedTap')
+    expect(emit({ 'type' => 'View', 'child' => [label] })).not_to include('pressAnimatedTap')
+  end
+
+  it 'type-checks against the library signatures', :swift_compile do
+    stub = <<~SWIFT
+      enum ButtonPressAnimation {
+          case scale(scale: CGFloat = 0.95, opacity: Double = 0.8, duration: Double = 100)
+          case none
+          case named(String)
+      }
+      enum ViewPressAccessibility { case button, combine, unchanged }
+      extension View {
+          func pressAnimatedTap(animate: Bool? = nil, animation: ButtonPressAnimation? = nil, enabled: Bool = true,
+                                accessibility: ViewPressAccessibility = .combine, action: @escaping () -> Void) -> some View { self }
+          func pressBackground(base: Color?, pressed: Color? = nil) -> some View { self }
+      }
+      struct PressFill: View {
+          init(base: Color?, pressed: Color? = nil) {}
+          var body: some View { EmptyView() }
+      }
+    SWIFT
+    codes = [
+      emit(view('animate' => true, 'background' => '#eeeeee', 'tapBackground' => '#cccccc', 'cornerRadius' => 8)),
+      emit(view('animation' => { 'type' => 'scale', 'scale' => 0.9 }, 'canTap' => '@{ok}')),
+      emit({ 'type' => 'View', 'onClick' => '@{go}', 'animation' => 'brand', 'width' => 40, 'height' => 40, 'background' => '#ff0000' })
+    ]
+    data = ['var go: (() -> Void)? = nil', 'var ok: Bool? = nil']
+    expect(compilable_view("VStack {\n#{codes.join("\n")}\n}", stubs: stub, data: data)).to compile_as_swift
+  end
+end

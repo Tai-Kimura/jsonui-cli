@@ -1225,6 +1225,8 @@ module SjuiTools
         def register_click_lines
           return unless tap_registered?
 
+          return @modifier_bag.register(:on_click, press_view_tap_lines(tap_handler_calls)) if press_view?
+
           tap = JsonUIShared::TapAccessibility
           lines = if tap.handler?(@component['onClick'])
                     build_on_click_lines(@component['onClick'])
@@ -1239,6 +1241,95 @@ module SjuiTools
             lines += [gate ? ".tracksPress(enabled: #{gate})" : '.tracksPress()']
           end
           @modifier_bag.register(:on_click, lines)
+        end
+
+        # `animation` as a ButtonPressAnimation literal, or nil (the kind's
+        # default: not written, a binding, an object without its type — the
+        # validator names the last two).
+        def swift_press_animation(animation)
+          case animation
+          when 'scale' then '.scale()'
+          when 'none' then '.none'
+          when String
+            return nil if animation.strip.empty? || is_binding?(animation)
+
+            ".named(#{animation.strip.to_json})"
+          when Hash
+            case animation['type']
+            when 'none' then '.none'
+            when 'scale'
+              number = ->(key, fallback) { animation[key].is_a?(Numeric) ? animation[key] : fallback }
+              ".scale(scale: #{number.call('scale', 0.95)}, opacity: #{number.call('opacity', 0.8)}, " \
+                "duration: #{number.call('duration', 100)})"
+            end
+          end
+        end
+
+        # The press animation on an onClick View (SwiftJsonUI ViewPress.swift,
+        # the design 2026-12-24 §3.4 iOS, candidate D): a View or SafeAreaView
+        # with a tap that writes animate (not false) or animation — or writes
+        # neither, where sjui.config.json `view.pressAnimate` is true — is a
+        # Button whose style shrinks the node and fades its background
+        # (`.pressAnimatedTap`, `.pressBackground`). Every other node is
+        # generated as before.
+        VIEW_PRESS_TYPES = %w[view safeareaview].freeze
+        VIEW_PRESS_MIN_LIBRARY_VERSION = '10.49.0'
+
+        class << self
+          # A spec sets it and clears it; nil reads sjui.config.json.
+          attr_accessor :view_press_default_override
+
+          def view_press_default?
+            return view_press_default_override unless view_press_default_override.nil?
+
+            Core::ConfigManager.load_config.dig('view', 'pressAnimate') == true
+          rescue StandardError
+            false
+          end
+        end
+
+        def press_view?
+          return false unless VIEW_PRESS_TYPES.include?(JsonUIShared::TypeSynonyms.drawn_type(@component['type'].to_s).downcase)
+          return false unless tap_registered?
+
+          animate = @component['animate']
+          return false if animate == false
+          return true unless animate.nil? && @component['animation'].nil?
+
+          BaseViewConverter.view_press_default?
+        end
+
+        # The tap of a moving View: `.pressAnimatedTap` with the written
+        # animate / animation, still while a bound gate is shut (`enabled`),
+        # and the handler calls gated as the tap's are; the accessibility
+        # shape as the tap rule says (none keeps the children elements of
+        # their own), then the same accessibility lines as a tap.
+        def press_view_tap_lines(calls)
+          indent_str = "    " * (@indent_level + 1)
+          args = []
+          animate = @component['animate']
+          args << "animate: #{animate == true}" if [true, false].include?(animate)
+          spelled = swift_press_animation(@component['animation'])
+          args << "animation: #{spelled}" if spelled
+          gate = tap_gate_condition
+          args << "enabled: #{gate}" if gate
+          shape = @component[JsonUIShared::TapAccessibility::SHAPE_KEY]
+          args << "accessibility: #{%w[button combine].include?(shape) ? '.combine' : '.unchanged'}"
+          body = gate ? ["if #{gate} {"] + calls.map { |c| "    #{c}" } + ['}'] : calls
+          ["// Requires SwiftJsonUI >= #{VIEW_PRESS_MIN_LIBRARY_VERSION} (View press animation)",
+           ".pressAnimatedTap(#{args.join(', ')}) {"] +
+            body.map { |line| "#{indent_str}#{line}" } + ["#{indent_str[0...-4]}}"] + tap_accessibility_lines
+        end
+
+        # The handler calls of this node's tap, in order: the binding onClick's
+        # one, or each name of an `onclick` array.
+        def tap_handler_calls
+          tap = JsonUIShared::TapAccessibility
+          if tap.handler?(@component['onClick'])
+            [get_event_handler_call(@component['onClick'])]
+          else
+            tap.handler_values(@component['onclick']).map { |n| no_value_call(to_camel_case(handler_property(n))) }
+          end
         end
 
         # Whether register_click_lines attaches a tap to this node.
@@ -1294,6 +1385,8 @@ module SjuiTools
 
         def background_line(base)
           pressed = pressed_background_color
+          return ".pressBackground(base: #{base || 'nil'}#{pressed ? ", pressed: #{pressed}" : ''})" if press_view?
+
           return ".pressedBackground(#{pressed}#{base ? ", base: #{base}" : ''})" if pressed
 
           base ? ".background(#{base})" : nil

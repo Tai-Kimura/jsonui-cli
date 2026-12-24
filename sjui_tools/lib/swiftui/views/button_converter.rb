@@ -510,28 +510,6 @@ module SjuiTools
           lines
         end
 
-        # `animation` as a ButtonPressAnimation literal, or nil (the kind's
-        # default: not written, a binding, an object without its type — the
-        # validator names the last two).
-        def swift_press_animation(animation)
-          case animation
-          when 'scale' then '.scale()'
-          when 'none' then '.none'
-          when String
-            return nil if animation.strip.empty? || is_binding?(animation)
-
-            ".named(#{animation.strip.to_json})"
-          when Hash
-            case animation['type']
-            when 'none' then '.none'
-            when 'scale'
-              number = ->(key, fallback) { animation[key].is_a?(Numeric) ? animation[key] : fallback }
-              ".scale(scale: #{number.call('scale', 0.95)}, opacity: #{number.call('opacity', 0.8)}, " \
-                "duration: #{number.call('duration', 100)})"
-            end
-          end
-        end
-
         # `.leading` / `.trailing` for textAlign Left / Right, nil for
         # Center, none, or any spelling Button does not declare (822e5efe:
         # a value is its declared spelling, case and all — Button declares
