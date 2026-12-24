@@ -26,7 +26,13 @@ module PressAnimationWeb
     'off' => [CONV::ButtonConverter, { 'type' => 'Button', 'text' => 'Go', 'width' => 350, 'height' => 50, 'background' => '#3366ff', 'onClick' => '@{go}', 'animate' => true, 'enabled' => '@{off}' }],
     'gated' => [CONV::ButtonConverter, { 'type' => 'Button', 'text' => 'Go', 'width' => 350, 'height' => 50, 'background' => '#3366ff', 'onClick' => '@{go}', 'animate' => true, 'canTap' => '@{off}' }],
     'card' => [CONV::ViewConverter, { 'type' => 'View', 'width' => 300, 'paddings' => [16, 16, 16, 16], 'background' => '#dddddd', 'onClick' => '@{go}', 'animate' => true,
-                                                       'child' => [{ 'type' => 'Button', 'id' => 'cardKid', 'text' => 'k', 'width' => 100, 'height' => 40, 'onClick' => '@{go}' }] }]
+                                                       'child' => [{ 'type' => 'Button', 'id' => 'cardKid', 'text' => 'k', 'width' => 100, 'height' => 40, 'onClick' => '@{go}' }] }],
+    # an animated Button and an animated View inside an opaque tappable parent: the parent's background must not
+    # take the grown edge (a negative z-index ::before without a stacking context goes under it)
+    'opaque' => [CONV::ViewConverter, { 'type' => 'View', 'orientation' => 'vertical', 'background' => '#ffffff', 'paddings' => [24, 24, 24, 24], 'onClick' => '@{go}', 'child' => [
+      { 'type' => 'Button', 'id' => 'opaqueBtn', 'text' => 'Go', 'width' => 200, 'height' => 50, 'background' => '#3366ff', 'onClick' => '@{go}', 'animate' => true },
+      { 'type' => 'View', 'id' => 'opaqueView', 'width' => 200, 'height' => 50, 'background' => '#33aa33', 'onClick' => '@{go}', 'animate' => true }
+    ] }]
   }.freeze
   VARIANT = '[&:active:not(:has(:is(button,a,input,select,textarea,[role=button],[tabindex],.cursor-pointer):active))]'
 
@@ -58,13 +64,15 @@ RSpec.describe 'rjui press animation' do
     it 'reads animate and animation on a Button: shrink, fade, the grown hit area and relative' do
       out = jsx(conv::ButtonConverter, { 'type' => 'Button', 'text' => 'Go', 'background' => '#3366ff', 'onClick' => '@{go}', 'animate' => true })
       %w[relative transition-[color,background-color,scale] duration-[100ms] active:scale-[0.95]
-         motion-reduce:active:scale-100 active:before:content-[''] before:absolute before:-z-10
-         before:inset-[-2.63%] active:bg-[#3366ff]/80].each { |c| expect(out).to include(c) }
+         motion-reduce:active:scale-100 active:isolate active:before:content-[''] active:before:absolute
+         active:before:-z-10 active:before:inset-[-2.63%] active:bg-[#3366ff]/80].each { |c| expect(out).to include(c) }
       expect(out).not_to include('transition-colors')
+      # every ::before class only while pressed: Tailwind 4 gives ::before its content with any of them
+      expect(PressAnimationWeb.classes(out).split.grep(/before:/)).to all(start_with('active:'))
 
       obj = jsx(conv::ButtonConverter, { 'type' => 'Button', 'text' => 'Go', 'background' => '#3366ff', 'tapBackground' => '#ff0000', 'onClick' => '@{go}',
                                          'animation' => { 'type' => 'scale', 'scale' => 0.9, 'opacity' => 0.7, 'duration' => 150 } })
-      %w[duration-[150ms] active:scale-[0.9] before:inset-[-5.56%] active:bg-[#ff0000]/70].each { |c| expect(obj).to include(c) }
+      %w[duration-[150ms] active:scale-[0.9] active:before:inset-[-5.56%] active:bg-[#ff0000]/70].each { |c| expect(obj).to include(c) }
       expect(obj).not_to include('active:bg-[#ff0000] ') # the tap colour is drawn with the press, faded
     end
 
@@ -94,7 +102,30 @@ RSpec.describe 'rjui press animation' do
         expect(view).not_to match(/scale-|before:/), "View #{gate}"
       end
       out = jsx(conv::ButtonConverter, { 'type' => 'Button', 'text' => 'Go', 'onClick' => '@{go}', 'animate' => true, 'enabled' => '@{on}', 'canTap' => '@{tap}' })
-      expect(out).to match(/\$\{\(data\.on\) && \(data\.tap\) \? "relative [^"]*active:scale-\[0\.95\][^"]*" : ""\}/)
+      # relative stays outside the gate (placing the node on and off would move its absolute children); while a
+      # gate is false the node is drawn as an unanimated one
+      expect(out).to match(/ relative \$\{\(data\.on\) && \(data\.tap\) \? "transition-[^"]*active:scale-\[0\.95\][^"]*" : "transition-colors"\}/)
+      tapped = jsx(conv::ButtonConverter, { 'type' => 'Button', 'text' => 'Go', 'onClick' => '@{go}', 'tapBackground' => '#ff0000', 'animate' => true, 'canTap' => '@{tap}' })
+      expect(tapped).to include(': "active:bg-[#ff0000] transition-colors"}')
+      view = jsx(conv::ViewConverter, { 'type' => 'View', 'onClick' => '@{go}', 'tapBackground' => '#ff0000', 'animate' => true, 'userInteractionEnabled' => '@{ui}' })
+      expect(view).to include(': "active:bg-[#ff0000] transition-colors"}')
+    end
+
+    it 'writes a bound tapBackground into the style when the press draws it (View and Button)' do
+      view = jsx(conv::ViewConverter, { 'type' => 'View', 'onClick' => '@{go}', 'tapBackground' => '@{tap}', 'animate' => true })
+      expect(view).to include("#{PressAnimationWeb::VARIANT}:bg-[var(--jui-tap-bg)]/80")
+      expect(view).to include("'--jui-tap-bg': ColorManager.cssColor(data.tap)")
+      button = jsx(conv::ButtonConverter, { 'type' => 'Button', 'text' => 'Go', 'onClick' => '@{go}', 'tapBackground' => '@{tap}', 'animate' => true })
+      expect(button).to include('active:bg-[var(--jui-tap-bg)]/80')
+      expect(button).to include("'--jui-tap-bg': ColorManager.cssColor(data.tap)")
+    end
+
+    it 'keeps the tap colour and its transition beside a registered name (the app adds to them)' do
+      registered = { 'pressAnimations' => { 'brand' => { 'className' => 'active:rotate-1' } } }
+      button = jsx(conv::ButtonConverter, { 'type' => 'Button', 'text' => 'Go', 'onClick' => '@{go}', 'tapBackground' => '#ff0000', 'animation' => 'brand' }, registered)
+      %w[transition-colors active:bg-[#ff0000] active:rotate-1].each { |c| expect(PressAnimationWeb.classes(button).split).to include(c) }
+      view = jsx(conv::ViewConverter, { 'type' => 'View', 'onClick' => '@{go}', 'tapBackground' => '#ff0000', 'animation' => 'brand' }, registered)
+      %w[transition-colors active:bg-[#ff0000] active:rotate-1].each { |c| expect(PressAnimationWeb.classes(view).split).to include(c) }
     end
 
     it 'takes the kind default from rjui.config.json when neither is written' do
@@ -121,6 +152,18 @@ RSpec.describe 'rjui press animation' do
         out = jsx(conv::ButtonConverter, { 'type' => 'Button', 'text' => 'Go', 'onClick' => '@{go}', 'animation' => 'nope' })
         expect(out).to include('active:scale-[0.95]') # the default
       end
+    end
+
+    it 'animates a View whose children are placed relatively (the grid / constraint path), gated the same' do
+      kids = [{ 'type' => 'Label', 'id' => 'a', 'text' => 'A' }, { 'type' => 'Label', 'id' => 'b', 'text' => 'B', 'alignTopView' => 'a' }]
+      out = jsx(conv::ViewConverter, { 'type' => 'View', 'width' => 200, 'height' => 100, 'onClick' => '@{go}', 'animate' => true, 'child' => kids })
+      expect(out).to include("#{PressAnimationWeb::VARIANT}:scale-[0.95]")
+      %w[enabled canTap userInteractionEnabled].each do |gate|
+        still = jsx(conv::ViewConverter, { 'type' => 'View', 'width' => 200, 'height' => 100, 'onClick' => '@{go}', 'animate' => true, gate => false, 'child' => kids })
+        expect(PressAnimationWeb.classes(still)).not_to match(/scale-|before:/), gate # the root's (its Labels have empty:before:)
+      end
+      gated = jsx(conv::ViewConverter, { 'type' => 'View', 'width' => 200, 'height' => 100, 'onClick' => '@{go}', 'animate' => true, 'canTap' => '@{tap}', 'child' => kids })
+      expect(gated).to match(/\$\{\(data\.tap\) \? "transition-[^"]*:scale-\[0\.95\]/)
     end
 
     it 'adds no relative to an absolutely placed node (an overlay child)' do
@@ -215,9 +258,16 @@ RSpec.describe 'rjui press animation' do
               await page.emulateMedia({ reducedMotion: motion });
               await page.goto('file://#{File.join(dir, 'page.html')}');
               const look = (id) => page.evaluate((i) => { const s = getComputedStyle(document.getElementById(i)); return [s.scale, s.backgroundColor]; }, id);
+              const clicksAt = async (id, dxs) => {
+                await page.evaluate(() => { window.clicks = {}; });
+                for (const dx of dxs) await held(id, dx);
+                return page.evaluate(() => window.clicks);
+              };
+              // dx from the left edge when >= 0, from the right edge when < 0; { x } from the left edge, outside too
               const held = async (id, dx, at) => {
                 const b = await page.locator('#' + id).boundingBox();
-                await page.mouse.move(b.x + (dx >= 0 ? dx : b.width + dx), b.y + b.height / 2); await page.mouse.down();
+                const x = typeof dx === 'object' ? dx.x : (dx >= 0 ? dx : b.width + dx);
+                await page.mouse.move(b.x + x, b.y + b.height / 2); await page.mouse.down();
                 await page.waitForTimeout(250);
                 const got = await look(at || id);
                 await page.mouse.up(); await page.waitForTimeout(250);
@@ -227,9 +277,12 @@ RSpec.describe 'rjui press animation' do
               for (const id of ['btn', 'plain', 'off', 'gated']) m[id] = await held(id, 175);
               m.cardOwn = await held('card', -8);
               m.cardKid = await held('cardKid', 50, 'card');
-              await page.evaluate(() => { window.clicks = {}; });
-              await held('btn', 2); await held('btn', -2);
-              m.btnEdgeClicks = await page.evaluate(() => window.clicks.btn || 0);
+              m.btnEdge = await clicksAt('btn', [2, -2]);
+              // at rest the hit area is the node's own: 3px outside reaches nothing of it, and it has no ::before
+              m.btnOutside = await clicksAt('btn', [{ x: -3 }, { x: 353 }]);
+              m.restBefore = await page.evaluate(() => getComputedStyle(document.getElementById('btn'), '::before').content);
+              m.opaqueBtnEdge = await clicksAt('opaqueBtn', [2, -2]);
+              m.opaqueViewEdge = await clicksAt('opaqueView', [2, -2]);
               await page.close();
             }
             console.log('AT' + JSON.stringify(out));
@@ -261,10 +314,16 @@ RSpec.describe 'rjui press animation' do
       expect(n['gated'][0]).to eq('none')
       expect(n['cardOwn'][0]).to eq('0.95')
       expect(n['cardKid'][0]).to eq('none')
-      expect(n['btnEdgeClicks']).to eq(2)
+      expect(n['btnEdge']).to eq('btn' => 2)
+      expect(n['btnOutside']).to eq({})
+      expect(n['restBefore']).to eq('none')
+      expect(n['opaqueBtnEdge']).to eq('opaqueBtn' => 2)
+      expect(n['opaqueViewEdge']).to eq('opaqueView' => 2)
       r = got['reduce']
       expect(%w[none 1]).to include(r['btn'][0])
       expect(r['btn'][1]).to end_with('/ 0.8)')
+      expect(%w[none 1]).to include(r['cardOwn'][0]) # a View too
+      expect(r['cardOwn'][1]).to end_with('/ 0.8)')
     end
   end
 end

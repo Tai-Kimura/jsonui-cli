@@ -40,6 +40,7 @@ module RjuiTools
         protected
 
         def build_class_name
+          prepare_press_animation # its bound tap colour's custom property, before the style is written
           classes = [super]
 
           # An icon needs a layout box to sit in, and an icon+label pair needs
@@ -56,7 +57,7 @@ module RjuiTools
           # Default button styles
           classes << 'cursor-pointer'
           # An animated Button's transition and pressed colour come with the press (PressAnimation).
-          classes << 'transition-colors' unless press_animated?
+          classes << 'transition-colors' unless press_draws_builtin?
 
           # Hover state. tapBackground (tap state) and
           # highlightBackground (highlighted state) are DISTINCT
@@ -79,7 +80,7 @@ module RjuiTools
           end
 
           # Active/pressed state
-          if tap_background && !press_animated?
+          if tap_background && !press_draws_builtin?
             active_color = bound_state_color_class(tap_background, custom_property: '--jui-tap-bg', prefix: 'active:bg') ||
                            TailwindMapper.map_color(tap_background, 'active:bg')
             classes << active_color

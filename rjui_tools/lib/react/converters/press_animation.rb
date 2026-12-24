@@ -167,31 +167,75 @@ module RjuiTools
           json['_overlay'] && json['_overlay'] != 'stack'
         end
 
-        # The classes of the press animation (one string), without the gate.
-        def press_animation_class_string
+        # Whether the press draws the built-in shrink and fade (and so the
+        # pressed colour with them). A name registered in pressAnimations is the
+        # app's own classes: the node keeps its tapBackground and transition as
+        # they are, and adds them.
+        def press_draws_builtin?
+          press_animated? && !press_animation['class_name']
+        end
+
+        # The classes of the press animation: { always:, gated:, ungated: } — `always`
+        # stays on the element whatever its gates say (`relative`: placing the
+        # element on and off with a bound gate would move its absolute
+        # children), `gated` goes behind the bound gates. Computed once, early
+        # (prepare_press_animation, while the element's classes are built), so a
+        # bound tap colour's custom property reaches the style it is written in.
+        def press_animation_parts
+          return @press_animation_parts if defined?(@press_animation_parts)
+
+          @press_animation_parts = build_press_animation_parts
+        end
+        alias prepare_press_animation press_animation_parts
+
+        def build_press_animation_parts
           spec = press_animation
           return nil unless spec
-          return spec['class_name'] if spec['class_name']
+          return { always: [], gated: [spec['class_name']], ungated: [] } if spec['class_name']
 
           v = press_variant
           scale = spec['scale'].to_f
-          classes = []
-          classes << 'relative' unless press_positioned_already?
-          classes << 'transition-[color,background-color,scale]'
-          classes << "duration-[#{spec['duration'].to_i}ms]"
+          always = press_positioned_already? ? [] : ['relative']
+          gated = ['transition-[color,background-color,scale]', "duration-[#{spec['duration'].to_i}ms]"]
           if (scale - 1.0).abs > 1e-9
-            classes << "#{v}:scale-[#{format_press_number(scale)}]"
-            classes << "motion-reduce:#{v}:scale-100"
+            gated << "#{v}:scale-[#{format_press_number(scale)}]"
+            gated << "motion-reduce:#{v}:scale-100"
           end
           if scale < 1.0
             inset = ((1.0 / scale - 1.0) / 2.0 * 100).round(2)
-            # Behind the content (it would paint over the children, being positioned) and still the node's
-            # own hit area outside it: measured so in Chromium, WebKit and Firefox.
-            classes << "#{v}:before:content-['']" << 'before:absolute' << 'before:-z-10' << "before:inset-[-#{format_press_number(inset)}%]"
+            # Only while pressed: Tailwind 4 gives ::before its content with any
+            # `before:` class, so an unconditioned one would widen the node's
+            # hit area at rest too. `isolate` keeps the ::before, behind the
+            # content, inside the node — without a stacking context of its own
+            # Chromium and Firefox paint a negative z-index below the parent's
+            # background and hand the edge to the parent (measured).
+            gated << "#{v}:isolate" << "#{v}:before:content-['']" << "#{v}:before:absolute" <<
+              "#{v}:before:-z-10" << "#{v}:before:inset-[-#{format_press_number(inset)}%]"
           end
           background = press_background_class(spec['opacity'].to_f)
-          classes << "#{v}:#{background}" if background
-          classes.join(' ')
+          gated << "#{v}:#{background}" if background
+          { always: always, gated: gated, ungated: press_unanimated_colour_classes }
+        end
+
+        # While a bound gate is false the node is drawn as one without the
+        # animation: its tap colour and transition as ButtonConverter /
+        # pressed_background_classes give them (a literal false never animates,
+        # and keeps them the same way).
+        def press_unanimated_colour_classes
+          tap = attributes['tapBackground'] || (press_kind == 'button' ? attributes['highlightBackground'] : nil)
+          classes = []
+          if tap
+            base = has_binding?(tap) ? "bg-[var(--jui-tap-bg)]" : TailwindMapper.map_color(tap.to_s, 'bg')
+            classes << "active:#{base}" unless base.nil? || base.empty?
+          end
+          classes << 'transition-colors' if press_kind == 'button' || !classes.empty?
+          classes
+        end
+
+        # The classes as one string, without the gate (inspection, specs).
+        def press_animation_class_string
+          parts = press_animation_parts
+          parts && (parts[:always] + parts[:gated]).join(' ')
         end
 
         def format_press_number(number)
@@ -202,15 +246,15 @@ module RjuiTools
         # The press animation on the root element of `jsx`: its classes, behind
         # the tap's bound gates when there are any.
         def apply_press_animation_class(jsx)
-          classes = press_animation_class_string
-          return jsx if classes.nil? || classes.empty?
+          parts = press_animation_parts
+          return jsx unless parts
 
           gates = press_gate_conditions
-          expression = if gates.empty?
-                         classes
-                       else
-                         "${(#{gates.join(') && (')}) ? #{classes.inspect} : \"\"}"
-                       end
+          gated = parts[:gated].join(' ')
+          gated = "${(#{gates.join(') && (')}) ? #{gated.inspect} : #{parts[:ungated].join(' ').inspect}}" unless gates.empty?
+          expression = (parts[:always] + [gated]).reject(&:empty?).join(' ')
+          return jsx if expression.empty?
+
           append_class_to_element(jsx, expression, 'animate')
         end
       end

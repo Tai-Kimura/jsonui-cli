@@ -3276,8 +3276,9 @@ module RjuiTools
         def pressed_background_classes
           background = attributes['tapBackground']
           return [] if background.nil? || json['type'] == 'Button' || !click_attached?
-          # An animated View draws its pressed colour with the press (PressAnimation), on the same condition.
-          return [] if press_animated?
+          # An animated View draws its pressed colour with the press (PressAnimation), on the same
+          # condition; computed here so a bound colour's custom property reaches the style.
+          return (prepare_press_animation; []) if press_draws_builtin?
 
           active = bound_state_color_class(background, custom_property: '--jui-tap-bg', prefix: 'active:bg') ||
                    (background.is_a?(String) ? "active:#{TailwindMapper.map_color(background, 'bg')}" : nil)
