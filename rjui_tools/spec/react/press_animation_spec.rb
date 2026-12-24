@@ -32,7 +32,10 @@ module PressAnimationWeb
     'opaque' => [CONV::ViewConverter, { 'type' => 'View', 'orientation' => 'vertical', 'background' => '#ffffff', 'paddings' => [24, 24, 24, 24], 'onClick' => '@{go}', 'child' => [
       { 'type' => 'Button', 'id' => 'opaqueBtn', 'text' => 'Go', 'width' => 200, 'height' => 50, 'background' => '#3366ff', 'onClick' => '@{go}', 'animate' => true },
       { 'type' => 'View', 'id' => 'opaqueView', 'width' => 200, 'height' => 50, 'background' => '#33aa33', 'onClick' => '@{go}', 'animate' => true }
-    ] }]
+    ] }],
+    # a moving View with a bound tapBackground: nil fades its own background, a colour is that colour (as iOS and Android)
+    'tapNil' => [CONV::ViewConverter, { 'type' => 'View', 'width' => 200, 'height' => 50, 'background' => '#33aa33', 'tapBackground' => '@{noTap}', 'onClick' => '@{go}', 'animate' => true }],
+    'tapSet' => [CONV::ViewConverter, { 'type' => 'View', 'width' => 200, 'height' => 50, 'background' => '#33aa33', 'tapBackground' => '@{tapColor}', 'onClick' => '@{go}', 'animate' => true }]
   }.freeze
   VARIANT = '[&:active:not(:has(:is(button,a,input,select,textarea,[role=button],[tabindex],.cursor-pointer):active))]'
 
@@ -116,6 +119,12 @@ RSpec.describe 'rjui press animation' do
       button = jsx(conv::ButtonConverter, { 'type' => 'Button', 'text' => 'Go', 'onClick' => '@{go}', 'tapBackground' => '@{tap}', 'animate' => true })
       expect(button).to include('active:bg-[var(--jui-tap-bg)]/80')
       expect(button).to include("'--jui-tap-bg': ColorManager.cssColor(data.tap)")
+      # a moving View with a background: a nil tap colour falls back to that background, faded (as iOS and Android)
+      faded = jsx(conv::ViewConverter, { 'type' => 'View', 'onClick' => '@{go}', 'background' => '#eeeeee', 'tapBackground' => '@{tap}', 'animate' => true })
+      expect(faded).to include("#{PressAnimationWeb::VARIANT}:bg-[var(--jui-tap-bg,var(--jui-press-base))]/80")
+      expect(faded).to include("'--jui-tap-bg': ColorManager.cssColor(data.tap)", "'--jui-press-base': '#eeeeee'")
+      bound_base = jsx(conv::ViewConverter, { 'type' => 'View', 'onClick' => '@{go}', 'background' => '@{bg}', 'tapBackground' => '@{tap}', 'animate' => true })
+      expect(bound_base).to include("'--jui-press-base': ColorManager.cssColor(data.bg)")
     end
 
     it 'keeps the tap colour and its transition beside a registered name (the app adds to them)' do
@@ -238,7 +247,7 @@ RSpec.describe 'rjui press animation' do
             const el = document.createElement(tag);
             for (const [k, v] of Object.entries(props || {})) {
               if (k === 'className') el.className = v;
-              else if (k === 'style') for (const [p, x] of Object.entries(v)) { if (p.startsWith('--')) el.style.setProperty(p, x); else el.style[p] = x; }
+              else if (k === 'style') for (const [p, x] of Object.entries(v)) { if (x == null) continue; /* React sets no undefined style */ if (p.startsWith('--')) el.style.setProperty(p, x); else el.style[p] = x; }
               else if (k === 'disabled') el.disabled = !!v;
               else if (k === 'id') el.id = v;
               else if (k === 'onClick') el.addEventListener('click', (e) => v(e));
@@ -247,7 +256,7 @@ RSpec.describe 'rjui press animation' do
             return el;
           };
           const ColorManager = { resolveColor: (c) => c, cssColor: (c) => c };
-          const data = { off: false, go: () => {} };
+          const data = { off: false, go: () => {}, noTap: undefined, tapColor: '#ff0000' };
           document.addEventListener('click', (e) => { const t = e.target.closest('[id]'); if (t) window.clicks[t.id] = (window.clicks[t.id] || 0) + 1; }, true);
           for (const el of [#{elements.join(",\n")}]) { const box = document.createElement('div'); box.style.margin = '24px'; box.append(el); document.body.append(box); }
         JSX
@@ -290,6 +299,12 @@ RSpec.describe 'rjui press animation' do
               m.restBefore = await page.evaluate(() => getComputedStyle(document.getElementById('btn'), '::before').content);
               m.opaqueBtnEdge = await clicksAt('opaqueBtn', [2, -2]);
               m.opaqueViewEdge = await clicksAt('opaqueView', [2, -2]);
+              m.tapNil = await held('tapNil', 100);
+              m.tapSet = await held('tapSet', 100);
+              m.tapNilRest = await look('tapNil');
+              const faded = (c) => page.evaluate((x) => { const d = document.createElement('div'); d.style.backgroundColor = `color-mix(in oklab, ${x} 80%, transparent)`; document.body.append(d); const v = getComputedStyle(d).backgroundColor; d.remove(); return v; }, c);
+              m.fadedBase = await faded('#33aa33');
+              m.fadedTap = await faded('#ff0000');
               await page.close();
             }
             console.log('AT' + JSON.stringify(out));
@@ -326,6 +341,13 @@ RSpec.describe 'rjui press animation' do
       expect(n['restBefore']).to eq('none')
       expect(n['opaqueBtnEdge']).to eq('opaqueBtn' => 2)
       expect(n['opaqueViewEdge']).to eq('opaqueView' => 2)
+      # pressed: a nil tap colour fades the View's own #33aa33 to 0.8; a set one is that colour at 0.8
+      # (Tailwind's /80 is color-mix in oklab: the page computes the same mix for the expected value)
+      expect(n['tapNil'][0]).to eq('0.95')
+      expect(n['tapNil'][1]).to eq(n['fadedBase'])
+      expect(n['tapSet'][1]).to eq(n['fadedTap'])
+      expect(n['fadedBase']).not_to eq(n['fadedTap'])
+      expect(n['tapNilRest'][1]).to eq('rgb(51, 170, 51)')
       r = got['reduce']
       expect(%w[none 1]).to include(r['btn'][0])
       expect(r['btn'][1]).to end_with('/ 0.8)')
