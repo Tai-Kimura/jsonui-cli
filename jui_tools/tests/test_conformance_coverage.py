@@ -81,6 +81,60 @@ class ScanReadsTests(unittest.TestCase):
                 coverage.scan_reads(root, platform="web"),
             )
 
+    def test_a_validators_read_is_not_a_converter_read(self):
+        """The validators in core/ read a name to warn about it; that does not
+        make any converter read it. The Button / View animate and animation
+        gaps closed this way before a converter read them.
+        """
+        for root_name, core in (("lib", "core"), ("tool", "lib/core")):
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp) / root_name
+                (root / core).mkdir(parents=True)
+                (root / "compose").mkdir(parents=True)
+                for name in ("attribute_validator_core.rb", "binding_validator.rb",
+                             "layout_validator.rb"):
+                    (root / core / name).write_text(
+                        "return unless component.key?('warned')", encoding="utf-8"
+                    )
+                (root / core / "control_accessibility.rb").write_text(
+                    "attributes['helper']", encoding="utf-8"
+                )
+                (root / "compose" / "c.rb").write_text("attributes['live']", encoding="utf-8")
+                self.assertEqual(
+                    {coverage.SHARED: {"helper", "live"}},
+                    coverage.scan_reads(root, platform="android"),
+                    root_name,
+                )
+
+    def test_a_validator_named_file_elsewhere_still_counts(self):
+        # The rule names core/ exactly: a file of that name in a converter
+        # tree, or below core/, is not a validator of this kind.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "lib"
+            (root / "compose").mkdir(parents=True)
+            (root / "core" / "nested").mkdir(parents=True)
+            (root / "compose" / "value_validator.rb").write_text(
+                "attributes['a']", encoding="utf-8"
+            )
+            (root / "core" / "nested" / "x_validator.rb").write_text(
+                "attributes['b']", encoding="utf-8"
+            )
+            self.assertEqual({coverage.SHARED: {"a", "b"}}, coverage.scan_reads(root))
+
+    def test_a_name_only_a_validator_reads_is_a_gap(self):
+        defs = _defs(View={"warned": {"type": "boolean"}})
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "lib"
+            (root / "core").mkdir(parents=True)
+            (root / "core" / "attribute_validator_core.rb").write_text(
+                "return unless component.key?('warned')", encoding="utf-8"
+            )
+            reads = {p: coverage.scan_reads(root, defs, p) for p in coverage.PLATFORMS}
+        self.assertEqual(
+            ["View.warned [android]", "View.warned [ios]", "View.warned [web]"],
+            sorted(str(g) for g in coverage.find_gaps(defs, reads)),
+        )
+
     def test_finds_both_names_of_an_alias_helper(self):
         # highlightColor/hilightColor is read through one call, not two lookups.
         keys = self._scan("attr_with_alias('highlightColor', 'hilightColor')")

@@ -25,6 +25,7 @@ suite this check is meant to backstop.
 
 from __future__ import annotations
 
+import fnmatch
 import json
 import re
 from dataclasses import dataclass, field
@@ -343,6 +344,33 @@ EXCLUDED_DIRS = {
     (None, "lib/xml"): "same, for a root given as the tool directory",
 }
 
+#: Files excluded from the scan, as (directory relative to the source root,
+#: filename glob) -> the reason. The directory must match exactly, so the
+#: rule names one place and does not reach into a subdirectory.
+#:
+#: The validators in `core/` read attributes to warn about them, not to
+#: generate anything. Counting their reads closed gaps the converters had
+#: not filled: the Button / View `animate` and `animation` gaps (4,
+#: unimplemented) closed when the validator's checks for them were copied
+#: into each tool's lib/core, before any converter read them. The rule names
+#: the validator files and not `core/` as a whole, because `core/` also holds
+#: helpers the converters call (control_accessibility.rb,
+#: image_accessibility.rb, ...): leaving all of `core/` out drops those real
+#: reads and reports 38 pairs as gaps that the converters do implement.
+EXCLUDED_FILES = {
+    ("core", "*validator*.rb"): "validators read attributes to warn, not to generate",
+    ("lib/core", "*validator*.rb"): "same, for a root given as the tool directory",
+}
+
+
+def _excluded_file(rel: str) -> bool:
+    """Whether `rel` (posix, relative to the source root) is an excluded file."""
+    directory, _, name = rel.rpartition("/")
+    return any(
+        directory == d and fnmatch.fnmatchcase(name, pattern)
+        for d, pattern in EXCLUDED_FILES
+    )
+
 
 def _strip_comments(src: str) -> str:
     """Source with whole-line Ruby comments removed.
@@ -400,6 +428,8 @@ def scan_reads(source_root, definitions: dict | None = None, platform: str | Non
             (scope is None or scope == platform) and rel.startswith(f"{d}/")
             for scope, d in EXCLUDED_DIRS
         ):
+            continue
+        if _excluded_file(rel):
             continue
         src = path.read_text(encoding="utf-8", errors="replace")
         keys = _reads_in_source(src)
