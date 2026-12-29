@@ -114,6 +114,7 @@ module JsonUIShared
       @data_properties = Set.new
       @included_properties = Set.new
       @used_properties = Set.new
+      @used_in_code_properties = Set.new
       @cell_local_properties = Set.new
       @data_types = {}
       @has_data_definitions = false
@@ -149,6 +150,7 @@ module JsonUIShared
       @data_properties = Set.new
       @included_properties = Set.new
       @used_properties = Set.new
+      @used_in_code_properties = Set.new
       @cell_local_properties = Set.new
       @data_types = {}
       @has_data_definitions = false
@@ -440,6 +442,7 @@ module JsonUIShared
           next if data_item['class'].to_s.end_with?('ViewModel')
           if data_item['name']
             @data_properties << data_item['name']
+            note_used_in_code(data_item)
             @cell_local_properties << data_item['name'] if in_cell
             @data_types[data_item['name']] = data_item['class'] if data_item['class']
             @has_data_definitions = true
@@ -518,6 +521,14 @@ module JsonUIShared
                    'or a map of per-platform values keyed ios / android / web. The item is data on every platform.'
     end
 
+    # A data item that writes "usedInCode": true (the JSON true only) is read by hand-written code, not by the
+    # layout: the generated Data must declare it for that code to get its value, so the layout cannot drop it.
+    # Only check_unused_properties reads the set; the item stays in @data_properties, @data_types and
+    # @cell_local_properties like any other (ticket binding-validator-unused-data-read-only-by-handwritten-code).
+    def note_used_in_code(data_item)
+      @used_in_code_properties << data_item['name'] if data_item['usedInCode'] == true
+    end
+
     def collect_data_from_array(data_array, in_cell = false)
       return unless data_array.is_a?(Array)
 
@@ -529,6 +540,7 @@ module JsonUIShared
         next if data_item['class'].to_s.end_with?('ViewModel')
         if data_item['name']
           @data_properties << data_item['name']
+          note_used_in_code(data_item)
           @cell_local_properties << data_item['name'] if in_cell
           @data_types[data_item['name']] = data_item['class'] if data_item['class']
           @has_data_definitions = true
@@ -1300,7 +1312,7 @@ module JsonUIShared
     end
 
     def check_unused_properties
-      unused = @data_properties - @used_properties
+      unused = @data_properties - @used_properties - @used_in_code_properties
 
       context = @current_file ? "[#{@current_file}] " : ""
       unused.each do |prop|

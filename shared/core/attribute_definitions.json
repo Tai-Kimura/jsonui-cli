@@ -1015,7 +1015,7 @@
     },
     "data": {
       "type": "array",
-      "description": "Data model definitions for binding: an array of declarations ({name, class, defaultValue}). On an include node an array is declarations merged into the included layout's, and an object is a map laid over the including layout's data for the included layout, after `shared_data` — `data` wins on a key both set (see `include`)."
+      "description": "Data model definitions for binding: an array of declarations ({name, class, defaultValue}). A declaration that only hand-written code reads (the generated Data must still declare it for that code to get the value) may write \"usedInCode\": true: the build then does not warn that it is never used in the layout. Only the JSON true counts (false, a string or a number is the same as leaving it out); the item is checked and generated as any other, and the generated code is the same with or without the key. On an include node an array is declarations merged into the included layout's, and an object is a map laid over the including layout's data for the included layout, after `shared_data` — `data` wins on a key both set (see `include`)."
     },
     "bindingScript": {
       "type": "string",

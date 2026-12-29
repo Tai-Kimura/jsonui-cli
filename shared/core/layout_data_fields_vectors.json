@@ -717,6 +717,60 @@
       }
     },
     {
+      "id": "used_in_code_is_declared_as_any_other",
+      "why": "An item that writes \"usedInCode\": true (read only by hand-written code) is declared like any other: the key only keeps the build's never-used warning off it.",
+      "files": {
+        "layouts/screen.json": {
+          "type": "View",
+          "data": [
+            {
+              "name": "title",
+              "class": "String"
+            },
+            {
+              "name": "rowKey",
+              "class": "String",
+              "usedInCode": true
+            }
+          ],
+          "child": []
+        }
+      },
+      "screen": "screen",
+      "expected": {
+        "ios": [
+          [
+            "title",
+            "String"
+          ],
+          [
+            "rowKey",
+            "String"
+          ]
+        ],
+        "android": [
+          [
+            "title",
+            "String"
+          ],
+          [
+            "rowKey",
+            "String"
+          ]
+        ],
+        "web": [
+          [
+            "title",
+            "String"
+          ],
+          [
+            "rowKey",
+            "String"
+          ]
+        ]
+      }
+    },
+    {
       "id": "generated_fields_are_not_declared",
       "why": "The fields a generator adds by itself — <id>IsFocused for a text field, the Radio group's selection — are not declared data.",
       "files": {

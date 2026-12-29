@@ -3,7 +3,7 @@
   "generatedBy": "jui generate attr-bindings --lang all",
   "source": {
     "file": "shared/core/attribute_definitions.json",
-    "sha256": "247847c272e7b56489e745bf2b6a80699989473a0b51c3a1ec2027e04ad2ab2a"
+    "sha256": "29ef12ebe87397bba158a0a3e740598ddba70c0077e91c75f292529da2d69a16"
   },
   "files": {
     "kotlin/AttrCodegenSupport.kt": "17e3b0d41465815a42bf636b0b8be604520e792e160100ae685ec61b1f0684b0",
@@ -14,7 +14,7 @@
     "kotlin/CheckBoxAttributes.kt": "faeeb9909c8456728e88906ca2ff0211f3f3df3123fce8eaa3297cac775806ba",
     "kotlin/CircleViewAttributes.kt": "0783c2af65961f23bc16a0d0aeeb7914890b0bc35b1c506245d73e95a7216ca3",
     "kotlin/CollectionAttributes.kt": "1a2f5ef7e18db51736e353eac0c8fee3073d45ba1869ed74c5aa979bdc27e15f",
-    "kotlin/CommonAttributes.kt": "b66d8e223bb6840b87b1ce3a9b9246a8152afd3ab65156d44978fbd55fa7a3a5",
+    "kotlin/CommonAttributes.kt": "2455ad6e8b6a45c1f0114d928c5593c991d730710f4019409f8855c89994c12c",
     "kotlin/ComponentAliases.kt": "0ed03b2a8cbfcbc519ea44e68aa455b7750c6c8b3a1848c1539db74ab5fe8ab2",
     "kotlin/EditTextAttributes.kt": "1900721433fbf76cc6d5ecc57849f12847d9c2d3ef3f239aad60e6b9bd96d3b0",
     "kotlin/EmbedAttributes.kt": "7fac55c8617713bddecf3e3590cd551ec1205179d8c7bddef066f65fb380cfd1",
@@ -47,7 +47,7 @@
     "ruby/check_box_attributes.rb": "0189de60dcf8784d09d14be199d1382bb8c1f759139a7a63af765d8562f056ee",
     "ruby/circle_view_attributes.rb": "0ebe88a29dbbde36cc02dab1b253518f38a6680c7f09fd88ea1a2ae554de0940",
     "ruby/collection_attributes.rb": "d6d57e5300f98653fa318538a53c7683f57dd342de7146edc6e0568950df9fa4",
-    "ruby/common_attributes.rb": "f513c845ce6132eb69c1a9ad500da15a6596c395205842fc91b3aaf8e35f9d6c",
+    "ruby/common_attributes.rb": "96c5b3f1513c718c80874f6a61b33b535bb7db896cb5f4a743683df8b5bf00d4",
     "ruby/edit_text_attributes.rb": "def5a992df6dd71fd8a8e38f410662f46f34cc1145bf0522d76250b3dd64d6e9",
     "ruby/embed_attributes.rb": "39a9958d0d8a6e33a8d9a1d762322a9ec027e3d4934be85428b98bf79b477937",
     "ruby/gradient_view_attributes.rb": "c0ce04e942d4537685ea296bd88749f50124b756346fe9b0c21213c742ec6a3d",
@@ -80,7 +80,7 @@
     "swift/CheckBoxAttributes.swift": "5c986f1bbd7d78277c0b4ecc8a83283be4244a4019fadda8c15b007def4ecdf2",
     "swift/CircleViewAttributes.swift": "6eba934494e9b80fc86f3db02b0c04023134406aa1c2e372c41e4edd79909f61",
     "swift/CollectionAttributes.swift": "f50865762c9f9d99918da7c3da16362437c57f344d387df4569cb8a63b378609",
-    "swift/CommonAttributes.swift": "0edd4131d69c28f363c1899414d0c6c1a028d6f0c9227bd993ca8dde08efd8b6",
+    "swift/CommonAttributes.swift": "cdc133bc1d64720ce372c0d6d07c7a1c68fe72130d9369b66c7c47864085ada7",
     "swift/ComponentAliases.swift": "747ee66302406116021e66bde682de85856e53b14d45b89c1c09e1015c7e5132",
     "swift/EditTextAttributes.swift": "92b9ce170bff57c3d17128824583161d9efbe703363ecc8a540b9e9e0380db8a",
     "swift/EmbedAttributes.swift": "db6e6823b11e1fe8693a7f446da6376cd376219bc07a1ae754e454c465a965ff",
