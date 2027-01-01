@@ -344,6 +344,7 @@ RSpec.describe 'kjui codegen: a bound pager tells a change once and does not can
               snapshotFlow { pagerState.isScrollInProgress }.first { !it }
               withFrameNanos { }
           } while (pagerState.isScrollInProgress)
+          byFinger = true
       }
       if (programmaticScroll != "#{leg}") #{leave}
       programmaticScroll = null
@@ -378,7 +379,16 @@ RSpec.describe 'kjui codegen: a bound pager tells a change once and does not can
     call = lines.index { |l| l.include?('pageChangeHandler?.invoke(pagerState.currentPage)') }
     expect([write, call]).to all(be > released)
     expect(code).to include('var pageTold by remember { mutableStateOf(pagerState.currentPage) }')
-    expect(effect).to match(/if \(pagerState\.currentPage != pageTold\) \{\s+pageTold = pagerState\.currentPage\s+pageChangeHandler/)
+    expect(effect).to match(/if \(pagerState\.currentPage != pageTold \|\| offBound\) \{\s+pageTold = pagerState\.currentPage\s+pageChangeHandler/)
+  end
+
+  it 'tells a finger that leaves the pager off the bound page, read before the write-back; with no bound page there is none' do
+    read = effect.index('val offBound = byFinger && data.page != pagerState.currentPage')
+    expect(read).to be < effect.index('viewModel.updateData(')
+    unbound = emit('onPageChanged' => '@{onPage}', 'scrollTo' => '@{target}')
+    expect(unbound).to include('if (pagerState.currentPage != pageTold) {')
+    expect(unbound).not_to match(/byFinger|offBound/)
+    expect(emit('currentPage' => '@{page}')).not_to match(/byFinger|offBound/)
   end
 
   it 'waits for the pages: a page bound before they exist is scrolled to when they arrive' do
@@ -417,7 +427,7 @@ RSpec.describe 'kjui codegen: a bound pager tells a change once and does not can
     effect = block(scrolled, 'LaunchedEffect(data.target)')
     expect(effect.gsub(/\s+/, ' ')).to include(scroll_of('scrollTo', 'index', 'return@launch'))
     expect(effect).to include('if (data.page != pagerState.currentPage) viewModel.updateData(mapOf("page" to pagerState.currentPage))')
-    expect(effect).to match(/if \(pagerState\.currentPage != pageTold\) \{\s+pageTold = pagerState\.currentPage\s+pageChangeHandler/)
+    expect(effect).to match(/if \(pagerState\.currentPage != pageTold \|\| offBound\) \{\s+pageTold = pagerState\.currentPage\s+pageChangeHandler/)
     # An index out of range returns before the landing in flight is cancelled, and leaves the flag to it.
     guard, cancel, flag = ['if (index !in 0 until pageCount) return@LaunchedEffect', 'scrollToLanding[0]?.cancel()', 'programmaticScroll ='].map { |t| effect.index(t) }
     expect([guard, cancel, flag]).to eq([guard, cancel, flag].sort)

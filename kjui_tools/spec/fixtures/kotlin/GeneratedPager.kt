@@ -70,6 +70,7 @@ fun GeneratedPager(data: GeneratedPagerData, viewModel: GeneratedPagerViewModel)
         }
         if (askedBefore == data.currentPage && programmaticScroll == "scrollTo") return@LaunchedEffect
         val target = data.currentPage.coerceIn(0, pageCount - 1)
+        var byFinger = false
         if (pagerState.currentPage != target || programmaticScroll != null || (askedBefore == null && pagerState.currentPageOffsetFraction != 0f)) {
             programmaticScroll = "currentPage"
             try {
@@ -83,12 +84,14 @@ fun GeneratedPager(data: GeneratedPagerData, viewModel: GeneratedPagerViewModel)
                     snapshotFlow { pagerState.isScrollInProgress }.first { !it }
                     withFrameNanos { }
                 } while (pagerState.isScrollInProgress)
+                byFinger = true
             }
             if (programmaticScroll != "currentPage") return@LaunchedEffect
             programmaticScroll = null
         }
+        val offBound = byFinger && data.currentPage != pagerState.currentPage
         if (data.currentPage != pagerState.currentPage) viewModel.updateData(mapOf("currentPage" to pagerState.currentPage))
-        if (pagerState.currentPage != pageTold) {
+        if (pagerState.currentPage != pageTold || offBound) {
             pageTold = pagerState.currentPage
             pageChangeHandler?.invoke(pagerState.currentPage)
         }
@@ -115,6 +118,7 @@ fun GeneratedPager(data: GeneratedPagerData, viewModel: GeneratedPagerViewModel)
         if (index !in 0 until pageCount) return@LaunchedEffect
         scrollToLanding[0]?.cancel()
         scrollToLanding[0] = scrollToScope.launch {
+            var byFinger = false
             programmaticScroll = "scrollTo"
             try {
                 pagerState.stopScroll()
@@ -127,11 +131,13 @@ fun GeneratedPager(data: GeneratedPagerData, viewModel: GeneratedPagerViewModel)
                     snapshotFlow { pagerState.isScrollInProgress }.first { !it }
                     withFrameNanos { }
                 } while (pagerState.isScrollInProgress)
+                byFinger = true
             }
             if (programmaticScroll != "scrollTo") return@launch
             programmaticScroll = null
+            val offBound = byFinger && data.currentPage != pagerState.currentPage
             if (data.currentPage != pagerState.currentPage) viewModel.updateData(mapOf("currentPage" to pagerState.currentPage))
-            if (pagerState.currentPage != pageTold) {
+            if (pagerState.currentPage != pageTold || offBound) {
                 pageTold = pagerState.currentPage
                 pageChangeHandler?.invoke(pagerState.currentPage)
             }

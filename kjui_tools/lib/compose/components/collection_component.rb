@@ -1034,15 +1034,20 @@ module KjuiTools
         #   waits for the pager to rest: a drag and the fling after it are two
         #   scrolls, with a moment between them that is neither, so a rest is
         #   one that lasts a frame. The other leg holds the flag by then, and
-        #   this one is silent.
+        #   this one is silent. A finger that leaves the pager off the bound
+        #   page (`offBound`, read before the write-back makes them agree) is
+        #   told even on the page last told: a ViewModel that keeps its own
+        #   page has no other way to hear that the one it asked for did not
+        #   come.
         # The scroll stops the one in flight first: animateScrollToPage to the
         # page the pager is exactly on returns at once and stops nothing (a
         # scrollTo back to it in another scroll's first frame).
         # `guard` wraps the scroll in a condition (the currentPage effect's).
         def self.pager_programmatic_scroll(call, guard, legs, leg, depth)
           page_prop, handled = legs.values_at(:page_prop, :handled)
+          by_finger = page_prop && handled
           not_mine = "if (programmaticScroll != \"#{leg}\") return@LaunchedEffect"
-          code = ''
+          code = by_finger ? indent('var byFinger = false', depth) + "\n" : ''
           inner = depth
           if guard
             code += indent("if (#{guard}) {", depth) + "\n"
@@ -1060,16 +1065,18 @@ module KjuiTools
           code += indent('snapshotFlow { pagerState.isScrollInProgress }.first { !it }', inner + 2) + "\n"
           code += indent('withFrameNanos { }', inner + 2) + "\n"
           code += indent('} while (pagerState.isScrollInProgress)', inner + 1) + "\n"
+          code += indent('byFinger = true', inner + 1) + "\n" if by_finger
           code += indent('}', inner) + "\n"
           code += indent(not_mine, inner) + "\n"
           code += indent('programmaticScroll = null', inner) + "\n"
           code += indent('}', depth) + "\n" if guard
+          code += indent("val offBound = byFinger && data.#{page_prop} != pagerState.currentPage", depth) + "\n" if by_finger
           if page_prop
             code += indent("if (data.#{page_prop} != pagerState.currentPage) viewModel.updateData(mapOf(\"#{page_prop}\" to pagerState.currentPage))", depth) + "\n"
           end
           if handled
             call = index_handler_call(legs[:page_callback], legs[:node], 'pagerState.currentPage', receiver: 'pageChangeHandler')
-            code += indent('if (pagerState.currentPage != pageTold) {', depth) + "\n"
+            code += indent("if (pagerState.currentPage != pageTold#{' || offBound' if by_finger}) {", depth) + "\n"
             code += indent('pageTold = pagerState.currentPage', depth + 1) + "\n"
             code += indent(call, depth + 1) + "\n"
             code += indent('}', depth) + "\n"
