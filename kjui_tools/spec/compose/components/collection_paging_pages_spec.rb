@@ -360,7 +360,7 @@ RSpec.describe 'kjui codegen: a bound pager tells a change once and does not can
 
   it 'the file KotlinJsonUI runs is what the generator emits' do
     expect(File.read(GeneratedPager::PATH)).to eq(GeneratedPager.source),
-                                               'run `ruby kjui_tools/spec/support/generated_pager.rb`, and copy the file to KotlinJsonUI'
+                                               'write it again with kjui_tools/spec/support/generated_pager.rb, and copy the file to KotlinJsonUI'
   end
 
   it 'keeps the binding and the callback quiet while the flag is up, and from the appearance page' do
