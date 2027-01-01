@@ -61,7 +61,7 @@ RSpec.describe 'kjui codegen: a paging Collection draws a page per cell of every
     fun Modifier.semantics(properties: SemanticsPropertyReceiver.() -> Unit): Modifier = this
     class Dp
     val Int.dp: Dp get() = Dp()
-    class PagerState(val pageCount: () -> Int, val currentPage: Int = 0) { val isScrollInProgress = false; suspend fun animateScrollToPage(page: Int) {} }
+    class PagerState(val pageCount: () -> Int, val currentPage: Int = 0) { val isScrollInProgress = false; val currentPageOffsetFraction = 0f; suspend fun animateScrollToPage(page: Int) {} }
     suspend fun PagerState.stopScroll() {}
     suspend fun withFrameNanos(onFrame: (Long) -> Unit) { onFrame(0) }
     fun rememberPagerState(pageCount: () -> Int): PagerState = PagerState(pageCount)
@@ -219,15 +219,15 @@ RSpec.describe 'kjui codegen: a paging Collection draws a page per cell of every
       var programmaticScroll by remember { mutableStateOf<String?>(null) }
       val pageAsked = remember { arrayOfNulls<Int>(1) }
       LaunchedEffect(data.currentPage, pageCount) {
-          val asked = pageAsked[0] != data.currentPage
-          pageAsked[0] = data.currentPage
+          val askedBefore = pageAsked[0]
+          pageAsked[0] = if (pageCount == 0) null else data.currentPage
           if (pageCount == 0) {
               if (programmaticScroll == "currentPage") programmaticScroll = null
               return@LaunchedEffect
           }
-          if (!asked && programmaticScroll == "scrollTo") return@LaunchedEffect
+          if (askedBefore == data.currentPage && programmaticScroll == "scrollTo") return@LaunchedEffect
           val target = data.currentPage.coerceIn(0, pageCount - 1)
-          if (pagerState.currentPage != target || programmaticScroll != null) {
+          if (pagerState.currentPage != target || programmaticScroll != null || (askedBefore == null && pagerState.currentPageOffsetFraction != 0f)) {
               programmaticScroll = "currentPage"
               try {
                   pagerState.stopScroll()
@@ -353,7 +353,8 @@ RSpec.describe 'kjui codegen: a bound pager tells a change once and does not can
   it 'names the leg that scrolls, and releases the flag when the pager rests' do
     expect(code).to include('var programmaticScroll by remember { mutableStateOf<String?>(null) }')
     expect(effect.gsub(/\s+/, ' ')).to include(scroll_of('currentPage', 'target'))
-    expect(effect).to include('if (pagerState.currentPage != target || programmaticScroll != null) {')
+    expect(effect).to include('if (pagerState.currentPage != target || programmaticScroll != null || ' \
+                              '(askedBefore == null && pagerState.currentPageOffsetFraction != 0f)) {')
   end
 
   it 'the file KotlinJsonUI runs is what the generator emits' do

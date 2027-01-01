@@ -62,15 +62,15 @@ fun GeneratedPager(data: GeneratedPagerData, viewModel: GeneratedPagerViewModel)
     var pageTold by remember { mutableStateOf(pagerState.currentPage) }
     val pageAsked = remember { arrayOfNulls<Int>(1) }
     LaunchedEffect(data.currentPage, pageCount) {
-        val asked = pageAsked[0] != data.currentPage
-        pageAsked[0] = data.currentPage
+        val askedBefore = pageAsked[0]
+        pageAsked[0] = if (pageCount == 0) null else data.currentPage
         if (pageCount == 0) {
             if (programmaticScroll == "currentPage") programmaticScroll = null
             return@LaunchedEffect
         }
-        if (!asked && programmaticScroll == "scrollTo") return@LaunchedEffect
+        if (askedBefore == data.currentPage && programmaticScroll == "scrollTo") return@LaunchedEffect
         val target = data.currentPage.coerceIn(0, pageCount - 1)
-        if (pagerState.currentPage != target || programmaticScroll != null) {
+        if (pagerState.currentPage != target || programmaticScroll != null || (askedBefore == null && pagerState.currentPageOffsetFraction != 0f)) {
             programmaticScroll = "currentPage"
             try {
                 pagerState.stopScroll()

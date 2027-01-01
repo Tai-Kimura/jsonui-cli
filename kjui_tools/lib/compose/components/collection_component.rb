@@ -2438,18 +2438,23 @@ module KjuiTools
           # is nothing to take over with, and the flag this effect left is
           # released; and a page count that changes in a scrollTo's landing is
           # no request for the bound page (`pageAsked`).
+          # Pages that come back after there were none (`askedBefore == null`)
+          # find the offset of the scroll they went away in, on page 0: that
+          # offset is scrolled out too. Only then — an offset at any other time
+          # is a finger's drag or its fling, which is not this effect's.
           if page_prop
             code += indent("val pageAsked = remember { arrayOfNulls<Int>(1) }", depth) + "\n"
             code += indent("LaunchedEffect(data.#{page_prop}, pageCount) {", depth) + "\n"
-            code += indent("val asked = pageAsked[0] != data.#{page_prop}", depth + 1) + "\n"
-            code += indent("pageAsked[0] = data.#{page_prop}", depth + 1) + "\n"
+            code += indent("val askedBefore = pageAsked[0]", depth + 1) + "\n"
+            code += indent("pageAsked[0] = if (pageCount == 0) null else data.#{page_prop}", depth + 1) + "\n"
             code += indent("if (pageCount == 0) {", depth + 1) + "\n"
             code += indent('if (programmaticScroll == "currentPage") programmaticScroll = null', depth + 2) + "\n"
             code += indent("return@LaunchedEffect", depth + 2) + "\n"
             code += indent("}", depth + 1) + "\n"
-            code += indent('if (!asked && programmaticScroll == "scrollTo") return@LaunchedEffect', depth + 1) + "\n"
+            code += indent("if (askedBefore == data.#{page_prop} && programmaticScroll == \"scrollTo\") return@LaunchedEffect", depth + 1) + "\n"
             code += indent("val target = data.#{page_prop}.coerceIn(0, pageCount - 1)", depth + 1) + "\n"
-            code += pager_programmatic_scroll('pagerState.animateScrollToPage(target)', 'pagerState.currentPage != target || programmaticScroll != null',
+            code += pager_programmatic_scroll('pagerState.animateScrollToPage(target)', 'pagerState.currentPage != target || programmaticScroll != null || ' \
+                                              '(askedBefore == null && pagerState.currentPageOffsetFraction != 0f)',
                                               pager_legs, 'currentPage', depth + 1)
             code += indent("}", depth) + "\n"
           end
