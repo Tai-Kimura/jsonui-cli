@@ -6,6 +6,7 @@ require 'tmpdir'
 require_relative '../../../lib/compose/components/collection_component'
 require_relative '../../../lib/compose/generators/cell_generator'
 require_relative '../../support/kotlin_compiler'
+require_relative '../../support/generated_pager'
 
 # A paging Collection's pages (the orchestrator's ruling, 2026-09-26, round 6): one page per
 # cell, every drawn section's cells in order — what sjui, rjui and both
@@ -42,7 +43,11 @@ RSpec.describe 'kjui codegen: a paging Collection draws a page per cell of every
   end
 
   PAGING_PAGES_STUBS = <<~KOTLIN
+    import kotlinx.coroutines.CancellationException
+    import kotlinx.coroutines.currentCoroutineContext
+    import kotlinx.coroutines.ensureActive
     import kotlinx.coroutines.flow.drop
+    import kotlinx.coroutines.flow.first
     import kotlinx.coroutines.launch
     // The scope a scrollTo landing is launched in; it runs at once here, as
     // the effects do.
@@ -56,7 +61,9 @@ RSpec.describe 'kjui codegen: a paging Collection draws a page per cell of every
     fun Modifier.semantics(properties: SemanticsPropertyReceiver.() -> Unit): Modifier = this
     class Dp
     val Int.dp: Dp get() = Dp()
-    class PagerState(val pageCount: () -> Int, val currentPage: Int = 0) { suspend fun animateScrollToPage(page: Int) {} }
+    class PagerState(val pageCount: () -> Int, val currentPage: Int = 0) { val isScrollInProgress = false; suspend fun animateScrollToPage(page: Int) {} }
+    suspend fun PagerState.stopScroll() {}
+    suspend fun withFrameNanos(onFrame: (Long) -> Unit) { onFrame(0) }
     fun rememberPagerState(pageCount: () -> Int): PagerState = PagerState(pageCount)
     fun rememberPagerState(initialPage: Int, pageCount: () -> Int): PagerState = PagerState(pageCount, initialPage)
     // The pager composes each of its pages in turn: a page is a line of the printout.
@@ -198,9 +205,9 @@ RSpec.describe 'kjui codegen: a paging Collection draws a page per cell of every
     expect(code).not_to include('ACellView(')
   end
 
-  # The bound pager's two effects are the 1.9.6 text: through 1.9.5 the
-  # write-back was unguarded and cancelled the effect's own scroll, and the
-  # collector's first value was written back (the two describes below).
+  # The bound pager's two effects are the text since
+  # kjui-paging-collection-interrupted-tab-animation-stays-between-pages (the
+  # describes below): through 2.6.27 a scroll that was cut told nothing.
   it 'one declared section: the emit it always had (the faces carousel shape)' do
     node = { 'type' => 'Collection', 'id' => 'carousel', 'layout' => 'horizontal', 'paging' => true, 'items' => '@{cards}',
              'currentPage' => '@{currentPage}', 'itemSpacing' => 8, 'sections' => [{ 'cell' => 'card_cell' }],
@@ -209,24 +216,39 @@ RSpec.describe 'kjui codegen: a paging Collection draws a page per cell of every
     expect(KjuiTools::Compose::Components::CollectionComponent.generate(node, 1, Set.new, nil)).to eq(<<~'KOTLIN'.chomp.gsub(/^/, '    '))
       val pageCount = data.cards?.sections?.firstOrNull()?.cells?.data?.size ?: 0
       val pagerState = rememberPagerState(initialPage = (data.currentPage).coerceIn(0, (pageCount - 1).coerceAtLeast(0))) { pageCount }
-      var programmaticScroll by remember { mutableStateOf(false) }
+      var programmaticScroll by remember { mutableStateOf<String?>(null) }
+      val pageAsked = remember { arrayOfNulls<Int>(1) }
       LaunchedEffect(data.currentPage, pageCount) {
-          if (pageCount == 0) return@LaunchedEffect
+          val asked = pageAsked[0] != data.currentPage
+          pageAsked[0] = data.currentPage
+          if (pageCount == 0) {
+              if (programmaticScroll == "currentPage") programmaticScroll = null
+              return@LaunchedEffect
+          }
+          if (!asked && programmaticScroll == "scrollTo") return@LaunchedEffect
           val target = data.currentPage.coerceIn(0, pageCount - 1)
-          val from = pagerState.currentPage
-          if (from != target) {
-              programmaticScroll = true
+          if (pagerState.currentPage != target || programmaticScroll != null) {
+              programmaticScroll = "currentPage"
               try {
+                  pagerState.stopScroll()
                   pagerState.animateScrollToPage(target)
-              } finally {
-                  programmaticScroll = false
+              } catch (e: CancellationException) {
+                  // Replaced by the next scroll, which takes the flag; else a finger has the pager: wait until it rests.
+                  currentCoroutineContext().ensureActive()
+                  do {
+                      if (programmaticScroll != "currentPage") return@LaunchedEffect
+                      snapshotFlow { pagerState.isScrollInProgress }.first { !it }
+                      withFrameNanos { }
+                  } while (pagerState.isScrollInProgress)
               }
+              if (programmaticScroll != "currentPage") return@LaunchedEffect
+              programmaticScroll = null
           }
           if (data.currentPage != pagerState.currentPage) viewModel.updateData(mapOf("currentPage" to pagerState.currentPage))
       }
       LaunchedEffect(pagerState) {
           snapshotFlow { pagerState.currentPage }.drop(1).collect { page ->
-              if (!programmaticScroll) {
+              if (programmaticScroll == null) {
                   viewModel.updateData(mapOf("currentPage" to page))
               }
           }
@@ -276,10 +298,11 @@ end
 # bound 2 was written back as 0. With this emit: no call at appearance, one for
 # one swipe, and the late items scroll to 2.
 #
-# These arms read the emitted text: what it does at runtime is the device
-# measurement above, which no JVM stub of Compose's effect keys can stand for.
-# That the text is well-typed Kotlin is the `bound` route of the compile arm
-# above.
+# These arms read the emitted text. What it does at runtime is the device
+# measurement above and, for a scroll that is cut, KotlinJsonUI's
+# PagerInterruptedScrollTest, which runs the generator's own output on real
+# Compose (spec/fixtures/kotlin/GeneratedPager.kt, pinned below). That the text
+# is well-typed Kotlin is the `bound` route of the compile arm above.
 RSpec.describe 'kjui codegen: a bound pager tells a change once and does not cancel its own scroll' do
   def emit(extra)
     %i[info debug warn].each { |m| allow(KjuiTools::Core::Logger).to receive(m) }
@@ -305,40 +328,69 @@ RSpec.describe 'kjui codegen: a bound pager tells a change once and does not can
   let(:effect) { block(code, 'LaunchedEffect(data.page, pageCount)') }
   let(:collector) { block(code, 'LaunchedEffect(pagerState)') }
 
-  it 'raises the flag around the animation and lowers it however the animation ends' do
-    expect(code).to include('var programmaticScroll by remember { mutableStateOf(false) }')
-    expect(effect).to match(/programmaticScroll = true\s+try \{\s+pagerState\.animateScrollToPage\(target\)\s+\} finally \{\s+programmaticScroll = false\s+\}/)
+  # A scroll that `leg` starts: the flag names it, a cut one waits for the
+  # pager to rest, and the leg that still holds the flag releases it.
+  def scroll_of(leg, target, leave = 'return@LaunchedEffect')
+    <<~KOTLIN.gsub(/\s+/, ' ').strip
+      programmaticScroll = "#{leg}"
+      try {
+          pagerState.stopScroll()
+          pagerState.animateScrollToPage(#{target})
+      } catch (e: CancellationException) {
+          // Replaced by the next scroll, which takes the flag; else a finger has the pager: wait until it rests.
+          currentCoroutineContext().ensureActive()
+          do {
+              if (programmaticScroll != "#{leg}") #{leave}
+              snapshotFlow { pagerState.isScrollInProgress }.first { !it }
+              withFrameNanos { }
+          } while (pagerState.isScrollInProgress)
+      }
+      if (programmaticScroll != "#{leg}") #{leave}
+      programmaticScroll = null
+    KOTLIN
+  end
+
+  it 'names the leg that scrolls, and releases the flag when the pager rests' do
+    expect(code).to include('var programmaticScroll by remember { mutableStateOf<String?>(null) }')
+    expect(effect.gsub(/\s+/, ' ')).to include(scroll_of('currentPage', 'target'))
+    expect(effect).to include('if (pagerState.currentPage != target || programmaticScroll != null) {')
+  end
+
+  it 'the file KotlinJsonUI runs is what the generator emits' do
+    expect(File.read(GeneratedPager::PATH)).to eq(GeneratedPager.source),
+                                               'run `ruby kjui_tools/spec/support/generated_pager.rb`, and copy the file to KotlinJsonUI'
   end
 
   it 'keeps the binding and the callback quiet while the flag is up, and from the appearance page' do
     # Through 1.9.5: `snapshotFlow { pagerState.currentPage }.collect { page ->`
     # with an unguarded write-back and callback.
     expect(collector).to include('snapshotFlow { pagerState.currentPage }.drop(1).collect { page ->')
-    expect(collector).to match(/if \(!programmaticScroll\) \{\s+viewModel\.updateData\(mapOf\("page" to page\)\)\s+pageChangeHandler\?\.invoke\(page\)\s+\}/)
+    expect(collector).to match(/if \(programmaticScroll == null\) \{\s+viewModel\.updateData\(mapOf\("page" to page\)\)\s+if \(page != pageTold\) \{\s+pageTold = page\s+pageChangeHandler\?\.invoke\(page\)\s+\}\s+\}/)
     expect(collector.scan('viewModel.updateData(').size).to eq(1)
     expect(collector.scan('pageChangeHandler?.invoke(').size).to eq(1)
   end
 
-  it 'tells the landing once, after the try/finally: written back if it differs, to the callback if the page moved' do
+  it 'tells the landing once, after the flag: written back if it differs, to the callback if it is not the page last told' do
     lines = effect.lines
-    finally_at = lines.index { |l| l.include?('} finally {') }
-    finally_close = (finally_at + 1...lines.size).find { |i| lines[i].strip == '}' }
+    released = lines.rindex { |l| l.include?('programmaticScroll = null') }
     write = lines.index { |l| l.include?('if (data.page != pagerState.currentPage) viewModel.updateData(mapOf("page" to pagerState.currentPage))') }
-    call = lines.index { |l| l.include?('if (pagerState.currentPage != from) pageChangeHandler?.invoke(pagerState.currentPage)') }
-    expect([write, call]).to all(be > finally_close)
-    expect(effect).to include('val from = pagerState.currentPage')
+    call = lines.index { |l| l.include?('pageChangeHandler?.invoke(pagerState.currentPage)') }
+    expect([write, call]).to all(be > released)
+    expect(code).to include('var pageTold by remember { mutableStateOf(pagerState.currentPage) }')
+    expect(effect).to match(/if \(pagerState\.currentPage != pageTold\) \{\s+pageTold = pagerState\.currentPage\s+pageChangeHandler/)
   end
 
   it 'waits for the pages: a page bound before they exist is scrolled to when they arrive' do
     expect(effect.lines.first).to include('LaunchedEffect(data.page, pageCount) {')
-    expect(effect.lines[1].strip).to eq('if (pageCount == 0) return@LaunchedEffect')
+    # With no pages no scroll takes the flag over, so the one this effect left is released.
+    expect(effect).to match(/if \(pageCount == 0\) \{\s+if \(programmaticScroll == "currentPage"\) programmaticScroll = null\s+return@LaunchedEffect\s+\}/)
   end
 
   it 'without currentPage bound: the callback hears a change, not the appearance page' do
     unbound = emit('onPageChanged' => '@{onPage}')
     leg = block(unbound, 'LaunchedEffect(pagerState)')
     expect(leg).to include('snapshotFlow { pagerState.currentPage }.drop(1).collect { page ->')
-    expect(leg).to match(/if \(!programmaticScroll\) \{\s+pageChangeHandler\?\.invoke\(page\)\s+\}/)
+    expect(leg).to match(/if \(programmaticScroll == null\) \{\s+if \(page != pageTold\) \{\s+pageTold = page\s+pageChangeHandler\?\.invoke\(page\)\s+\}\s+\}/)
     expect(unbound).not_to include('viewModel.updateData(')
   end
 
@@ -362,9 +414,12 @@ RSpec.describe 'kjui codegen: a bound pager tells a change once and does not can
   it 'scrolls a scrollTo the way it scrolls currentPage: quiet in flight, the landing told once' do
     scrolled = emit('currentPage' => '@{page}', 'onPageChanged' => '@{onPage}', 'scrollTo' => '@{target}', 'cellIdProperty' => 'id')
     effect = block(scrolled, 'LaunchedEffect(data.target)')
-    expect(effect).to match(/val from = pagerState\.currentPage\s+programmaticScroll = true\s+try \{\s+pagerState\.animateScrollToPage\(index\)\s+\} finally \{\s+programmaticScroll = false\s+\}/)
+    expect(effect.gsub(/\s+/, ' ')).to include(scroll_of('scrollTo', 'index', 'return@launch'))
     expect(effect).to include('if (data.page != pagerState.currentPage) viewModel.updateData(mapOf("page" to pagerState.currentPage))')
-    expect(effect).to include('if (pagerState.currentPage != from) pageChangeHandler?.invoke(pagerState.currentPage)')
+    expect(effect).to match(/if \(pagerState\.currentPage != pageTold\) \{\s+pageTold = pagerState\.currentPage\s+pageChangeHandler/)
+    # An index out of range returns before the landing in flight is cancelled, and leaves the flag to it.
+    guard, cancel, flag = ['if (index !in 0 until pageCount) return@LaunchedEffect', 'scrollToLanding[0]?.cancel()', 'programmaticScroll ='].map { |t| effect.index(t) }
+    expect([guard, cancel, flag]).to eq([guard, cancel, flag].sort)
     # Control: a pager with no leg scrolls as it did.
     bare = block(emit('scrollTo' => '@{target}', 'cellIdProperty' => 'id'), 'LaunchedEffect(data.target)')
     expect(bare).not_to include('programmaticScroll')

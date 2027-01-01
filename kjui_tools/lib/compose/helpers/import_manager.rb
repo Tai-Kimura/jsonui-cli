@@ -185,6 +185,15 @@ module KjuiTools
             flow_first: "import kotlinx.coroutines.flow.first",
             flow_collect_latest: "import kotlinx.coroutines.flow.collectLatest",
             flow_drop: "import kotlinx.coroutines.flow.drop",
+            # A pager's programmatic scroll that is cut (collection_component
+            # pager_programmatic_scroll).
+            programmatic_scroll: ["import androidx.compose.foundation.gestures.stopScroll",
+                                  "import androidx.compose.runtime.snapshotFlow",
+                                  "import androidx.compose.runtime.withFrameNanos",
+                                  "import kotlinx.coroutines.CancellationException",
+                                  "import kotlinx.coroutines.currentCoroutineContext",
+                                  "import kotlinx.coroutines.ensureActive",
+                                  "import kotlinx.coroutines.flow.first"],
             remember_updated_state: "import androidx.compose.runtime.rememberUpdatedState",
             # Button pressed-state colours (highlightBackground/highlightColor).
             pressed_state: ["import androidx.compose.foundation.interaction.MutableInteractionSource",

@@ -1010,36 +1010,69 @@ module KjuiTools
           code = indent('if (index !in 0 until pageCount) return@LaunchedEffect', depth) + "\n"
           return code + indent(call, depth) + "\n" unless legs
 
-          code + pager_programmatic_scroll(call, nil, legs, depth)
+          code + pager_programmatic_scroll(call, nil, legs, 'scrollTo', depth)
         end
 
-        # A programmatic scroll of the pager: the pager -> VM leg (the
-        # write-back and the page callback, generate_paging_horizontal) is
-        # quiet while it is in flight, and its landing is told once after it —
-        # written back if the bound page differs, handed to the callback if
-        # the page moved. A cancelled scroll tells nothing. `guard` wraps the
-        # scroll in a condition (the currentPage effect's `from != target`).
-        def self.pager_programmatic_scroll(call, guard, legs, depth)
+        # A programmatic scroll of the pager, started by `leg` ("currentPage",
+        # the bound page's effect; "scrollTo", the landing). `programmaticScroll`
+        # names the leg whose scroll is in flight: meanwhile the pager -> VM
+        # leg (the write-back and the page callback, generate_paging_horizontal)
+        # is quiet, and the leg that holds it when the pager comes to rest
+        # tells the landing — written back if the bound page differs, handed
+        # to the callback if it is not the page last told (`pageTold`).
+        #
+        # A scroll is cut in two ways
+        # (kjui-paging-collection-interrupted-tab-animation-stays-between-pages;
+        # through jsonui-cli 2.6.27 both released the flag and told nothing,
+        # which left the pager between two pages, or on a page the bound one
+        # is not):
+        # - its own coroutine is cancelled (the bound page changed, the next
+        #   landing): it leaves the flag as it is, and the scroll that
+        #   replaces it takes it. Released here, the pages passed in that
+        #   frame were written back over the new value.
+        # - a finger, or the other leg, takes the pager. Still active, it
+        #   waits for the pager to rest: a drag and the fling after it are two
+        #   scrolls, with a moment between them that is neither, so a rest is
+        #   one that lasts a frame. The other leg holds the flag by then, and
+        #   this one is silent.
+        # The scroll stops the one in flight first: animateScrollToPage to the
+        # page the pager is exactly on returns at once and stops nothing (a
+        # scrollTo back to it in another scroll's first frame).
+        # `guard` wraps the scroll in a condition (the currentPage effect's).
+        def self.pager_programmatic_scroll(call, guard, legs, leg, depth)
           page_prop, handled = legs.values_at(:page_prop, :handled)
-          code = indent('val from = pagerState.currentPage', depth) + "\n"
+          not_mine = "if (programmaticScroll != \"#{leg}\") return@LaunchedEffect"
+          code = ''
           inner = depth
           if guard
             code += indent("if (#{guard}) {", depth) + "\n"
             inner += 1
           end
-          code += indent('programmaticScroll = true', inner) + "\n"
+          code += indent("programmaticScroll = \"#{leg}\"", inner) + "\n"
           code += indent('try {', inner) + "\n"
+          code += indent('pagerState.stopScroll()', inner + 1) + "\n"
           code += indent(call, inner + 1) + "\n"
-          code += indent('} finally {', inner) + "\n"
-          code += indent('programmaticScroll = false', inner + 1) + "\n"
+          code += indent('} catch (e: CancellationException) {', inner) + "\n"
+          code += indent('// Replaced by the next scroll, which takes the flag; else a finger has the pager: wait until it rests.', inner + 1) + "\n"
+          code += indent('currentCoroutineContext().ensureActive()', inner + 1) + "\n"
+          code += indent('do {', inner + 1) + "\n"
+          code += indent(not_mine, inner + 2) + "\n"
+          code += indent('snapshotFlow { pagerState.isScrollInProgress }.first { !it }', inner + 2) + "\n"
+          code += indent('withFrameNanos { }', inner + 2) + "\n"
+          code += indent('} while (pagerState.isScrollInProgress)', inner + 1) + "\n"
           code += indent('}', inner) + "\n"
+          code += indent(not_mine, inner) + "\n"
+          code += indent('programmaticScroll = null', inner) + "\n"
           code += indent('}', depth) + "\n" if guard
           if page_prop
             code += indent("if (data.#{page_prop} != pagerState.currentPage) viewModel.updateData(mapOf(\"#{page_prop}\" to pagerState.currentPage))", depth) + "\n"
           end
           if handled
             call = index_handler_call(legs[:page_callback], legs[:node], 'pagerState.currentPage', receiver: 'pageChangeHandler')
-            code += indent("if (pagerState.currentPage != from) #{call}", depth) + "\n"
+            code += indent('if (pagerState.currentPage != pageTold) {', depth) + "\n"
+            code += indent('pageTold = pagerState.currentPage', depth + 1) + "\n"
+            code += indent(call, depth + 1) + "\n"
+            code += indent('}', depth) + "\n"
           end
           code
         end
@@ -2390,17 +2423,34 @@ module KjuiTools
           pager_legs = (page_prop || page_callback_prop) && { page_prop: page_prop, handled: !page_callback_prop.nil?,
                                                               page_callback: page_callback_prop, node: json_data }
           if pager_legs
-            code += indent("var programmaticScroll by remember { mutableStateOf(false) }", depth) + "\n"
+            required_imports&.add(:programmatic_scroll)
+            code += indent("var programmaticScroll by remember { mutableStateOf<String?>(null) }", depth) + "\n"
           end
           if page_callback_prop
             required_imports&.add(:remember_updated_state)
             code += indent("val pageChangeHandler by rememberUpdatedState(data.#{page_callback_prop})", depth) + "\n"
+            code += indent("var pageTold by remember { mutableStateOf(pagerState.currentPage) }", depth) + "\n"
           end
+          #
+          # A scroll that was cut is taken over, wherever the pager is
+          # (`programmaticScroll != null`): `currentPage` is the target again
+          # before the pager is back on it. Two exceptions: with no pages there
+          # is nothing to take over with, and the flag this effect left is
+          # released; and a page count that changes in a scrollTo's landing is
+          # no request for the bound page (`pageAsked`).
           if page_prop
+            code += indent("val pageAsked = remember { arrayOfNulls<Int>(1) }", depth) + "\n"
             code += indent("LaunchedEffect(data.#{page_prop}, pageCount) {", depth) + "\n"
-            code += indent("if (pageCount == 0) return@LaunchedEffect", depth + 1) + "\n"
+            code += indent("val asked = pageAsked[0] != data.#{page_prop}", depth + 1) + "\n"
+            code += indent("pageAsked[0] = data.#{page_prop}", depth + 1) + "\n"
+            code += indent("if (pageCount == 0) {", depth + 1) + "\n"
+            code += indent('if (programmaticScroll == "currentPage") programmaticScroll = null', depth + 2) + "\n"
+            code += indent("return@LaunchedEffect", depth + 2) + "\n"
+            code += indent("}", depth + 1) + "\n"
+            code += indent('if (!asked && programmaticScroll == "scrollTo") return@LaunchedEffect', depth + 1) + "\n"
             code += indent("val target = data.#{page_prop}.coerceIn(0, pageCount - 1)", depth + 1) + "\n"
-            code += pager_programmatic_scroll('pagerState.animateScrollToPage(target)', 'from != target', pager_legs, depth + 1)
+            code += pager_programmatic_scroll('pagerState.animateScrollToPage(target)', 'pagerState.currentPage != target || programmaticScroll != null',
+                                              pager_legs, 'currentPage', depth + 1)
             code += indent("}", depth) + "\n"
           end
 
@@ -2419,9 +2469,16 @@ module KjuiTools
             required_imports&.add(:flow_drop)
             code += indent("LaunchedEffect(pagerState) {", depth) + "\n"
             code += indent("snapshotFlow { pagerState.currentPage }.drop(1).collect { page ->", depth + 1) + "\n"
-            code += indent("if (!programmaticScroll) {", depth + 2) + "\n"
+            # (A page told by a landing that went there at once — scrollToPage
+            # — reaches this after the flag is released.)
+            code += indent("if (programmaticScroll == null) {", depth + 2) + "\n"
             code += indent("viewModel.updateData(mapOf(\"#{page_prop}\" to page))", depth + 3) + "\n" if page_prop
-            code += indent(index_handler_call(page_callback_prop, json_data, 'page', receiver: 'pageChangeHandler'), depth + 3) + "\n" if page_callback_prop
+            if page_callback_prop
+              code += indent("if (page != pageTold) {", depth + 3) + "\n"
+              code += indent("pageTold = page", depth + 4) + "\n"
+              code += indent(index_handler_call(page_callback_prop, json_data, 'page', receiver: 'pageChangeHandler'), depth + 4) + "\n"
+              code += indent("}", depth + 3) + "\n"
+            end
             code += indent("}", depth + 2) + "\n"
             code += indent("}", depth + 1) + "\n"
             code += indent("}", depth) + "\n"
