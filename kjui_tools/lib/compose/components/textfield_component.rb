@@ -656,6 +656,9 @@ module KjuiTools
             bg_color = Helpers::ResourceResolver.process_color(json_data['background'], required_imports)
             code += "\n" + indent("backgroundColor = #{bg_color},", depth + 1)
           end
+          if (disabled_bg = Helpers::ModifierBuilder.field_disabled_background(json_data, required_imports))
+            code += "\n" + indent("disabledBackgroundColor = #{disabled_bg},", depth + 1)
+          end
 
           # highlightBackground is not the focused background (jsonui-cli
           # 1.9.0): it is the colour while `highlighted` holds, which only a

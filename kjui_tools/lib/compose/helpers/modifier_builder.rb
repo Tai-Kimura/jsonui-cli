@@ -764,6 +764,23 @@ module KjuiTools
           gate == 'false' ? ->(_base) { disabled } : ->(base) { "if (#{gate}) #{base} else #{disabled}" }
         end
 
+        # A TextField's / TextView's disabledBackground as CustomTextField's
+        # disabledBackgroundColor, the background while the field is not enabled;
+        # nil when there is nothing to pass. `editable: false` shuts the same
+        # argument on a TextView and is not `enabled: false`: with `editable`
+        # declared the colour goes only while `enabled` itself is false, as iOS and
+        # the web draw it.
+        def self.field_disabled_background(json_data, required_imports)
+          colour = json_data['disabledBackground']
+          gate = enabled_expression(json_data)
+          return nil if colour.nil? || gate.nil?
+
+          disabled = ResourceResolver.process_color(colour, required_imports)
+          return disabled if gate == 'false' || !json_data.key?('editable')
+
+          "if (#{gate}) null else #{disabled}"
+        end
+
         # `press` is positional, not a keyword: a spec's brace-less hash
         # (`build_background('borderWidth' => 2)`) is taken as keywords by a
         # method that has any, and the call fails with no positional argument.

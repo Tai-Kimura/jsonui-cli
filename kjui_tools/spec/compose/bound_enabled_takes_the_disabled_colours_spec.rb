@@ -41,6 +41,39 @@ RSpec.describe 'kjui disabled colours follow a bound enabled' do
   def background(code) = code[/^\s*\.background\((.*)\)$/, 1]
   def font_colour(code) = code[/^\s*color = (.*),$/, 1]
 
+  # A text field hands both colours to CustomTextField, which draws the second while it is not enabled (jsonui-cli
+  # ticket textfield-textview-disabledbackground-narrower-than-common).
+  describe 'a text input' do
+    def input(type, extra)
+      emit({ 'type' => type, 'id' => 'f', 'background' => '#0000FF', 'disabledBackground' => '#999999' }.merge(extra))
+    end
+
+    def passed(code) = code[/^\s*disabledBackgroundColor = (.*),$/, 1]
+
+    %w[TextField TextView].each do |type|
+      it "#{type}: passes the colour when enabled can be false, the base beside it" do
+        [false, '@{on}'].each do |enabled|
+          code = input(type, 'enabled' => enabled)
+          expect(passed(code)).to eq(grey)
+          expect(code).to include("backgroundColor = #{blue},")
+        end
+        expect(passed(input(type, 'enabled' => '@{on}', 'disabledBackground' => '@{dbg}'))).to eq('data.dbg ?: Color.Unspecified')
+      end
+
+      it "#{type}: passes nothing when it is never disabled, or declares none" do
+        expect(passed(input(type, {}))).to be_nil
+        expect(passed(input(type, 'enabled' => true))).to be_nil
+        expect(passed(emit({ 'type' => type, 'id' => 'f', 'enabled' => '@{on}' }))).to be_nil
+      end
+    end
+
+    it 'a read-only TextView is not a disabled one: the colour goes while enabled itself is false' do
+      expect(passed(input('TextView', 'editable' => false))).to be_nil
+      expect(passed(input('TextView', 'editable' => false, 'enabled' => '@{on}'))).to eq("if (#{on_}) null else #{grey}")
+      expect(passed(input('TextView', 'editable' => false, 'enabled' => false))).to eq(grey)
+    end
+  end
+
   describe 'a View' do
     it 'a bound enabled: the base while true, disabledBackground while false (fixed and bound base)' do
       expect(background(view('background' => '#0000FF', 'enabled' => '@{on}'))).to eq("if (#{on_}) #{blue} else #{grey}")
