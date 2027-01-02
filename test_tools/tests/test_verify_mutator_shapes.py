@@ -527,6 +527,22 @@ def test_5_1_what_declares_no_type():
                                          "class TT {\n}\ntypealias T = Int\n"}) == ({}, NO_KT)
 
 
+@pytest.mark.parametrize("platform, ext, text", [
+    ("android", "kt", "data class T(val a: Int)\n"), ("android", "kt", "object T\n\nfun a() {\n    b()\n}\n"),
+    ("android", "kt", "class T(\n    val a: Int,\n    val f: () -> Int = { 1 },\n)\n")])
+def test_5_1_a_declaration_with_no_body_has_no_function(platform, ext, text):
+    """Found by its declaration, or in the file of its name: the type is there, and has nothing to mutate."""
+    for path in (f"app/src/main/java/x/Other.{ext}", f"app/src/main/java/x/T.{ext}"):
+        assert _helper(platform, {path: text}) == ({}, f"T: no function of T can be mutated in {path}")
+
+
+def test_5_1_the_file_of_its_name_without_the_declaration():
+    for platform, path, text in [
+            ("android", "app/src/main/java/x/T.kt", "class U {\n}\n// class T\nclass TT\n"),
+            ("ios", "Sources/X/T.swift", "enum U {\n}\nextension TT {\n}\n")]:
+        assert _helper(platform, {path: text}) == ({}, f"T: no type T in {path}")
+
+
 def test_5_1_a_launch_file_is_not_looked_in():
     job = F.job("android", {"metadata": {"name": "X"}, "unitContracts": [{"target": "T"}]}, [KT_OTHER])
     job.run["inputs"]["files"][0]["role"] = "launch"

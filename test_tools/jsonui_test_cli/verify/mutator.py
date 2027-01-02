@@ -306,7 +306,9 @@ def plan_scopes(job, *, repo_root=None, methods=None, targets=None, sources=None
             continue
         bodies = class_extent(sf.blocks, t, sf.language)
         if not bodies:
-            plan.missing[unit] = f"{t}: no type {t} in {path}"
+            # a declaration with no body (`data class T(val a: Int)`) is the type, with no function in it
+            plan.missing[unit] = (f"{t}: no function of {t} can be mutated in {path}"
+                                  if _declares(t, sf.language).search(sf.code) else f"{t}: no type {t} in {path}")
             continue
         made = False
         for f in sf.functions:
