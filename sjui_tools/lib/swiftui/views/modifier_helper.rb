@@ -80,8 +80,10 @@ module SjuiTools
         # The gradient as the surface's fill: with a disabledBackground, that colour in the gradient's place while
         # `enabled` is false — one fill, so nothing shows through a translucent colour.
         def gradient_fill
+          return gradient_expression unless @component['disabledBackground']
+
           bound_enabled = is_binding?(@component['enabled'])
-          return gradient_expression unless @component['disabledBackground'] && (bound_enabled || @component['enabled'] == false)
+          return gradient_expression unless bound_enabled || @component['enabled'] == false
 
           gradient = "AnyShapeStyle(#{gradient_expression})"
           colour = disabled_background_color(nil)
