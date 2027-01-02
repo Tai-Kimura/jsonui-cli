@@ -2679,7 +2679,7 @@ module RjuiTools
           enabled = attributes['enabled']
           return nil unless enabled.is_a?(String) && has_binding?(enabled)
 
-          "${!#{extract_binding_property(enabled)} ? 'opacity-50 pointer-events-none' : ''}"
+          "${!#{bound_enabled(enabled)} ? 'opacity-50 pointer-events-none' : ''}"
         end
 
         # userInteractionEnabled blocks the whole subtree, which is what
@@ -3173,7 +3173,7 @@ module RjuiTools
           return '' if enabled.nil?
 
           if has_binding?(enabled)
-            " aria-disabled={!#{extract_binding_property(enabled)}}"
+            " aria-disabled={!#{bound_enabled(enabled)}}"
           elsif enabled == false
             ' aria-disabled="true"'
           else
@@ -3469,6 +3469,15 @@ module RjuiTools
         def extract_binding_property(value)
           prop = extract_binding_value(value)
           add_viewmodel_data_prefix(prop)
+        end
+
+        # A bound `enabled` as an expression a `!` can stand before: with a `??` default in parentheses, as `!x ?? true`
+        # is `(!x) ?? true` and never reads the default. Its own `!` stays outside them, as iOS and Android emit it.
+        def bound_enabled(value)
+          expr = extract_binding_property(value)
+          return expr unless expr.to_s.include?('??')
+
+          expr.start_with?('!') ? "!(#{expr[1..]})" : "(#{expr})"
         end
 
         # Extract raw binding value without prefix (for internal use or special cases)
@@ -3910,7 +3919,7 @@ module RjuiTools
           class_expr = enabled_class_expression
           return jsx unless class_expr
 
-          gate = extract_binding_property(attributes['enabled'])
+          gate = bound_enabled(attributes['enabled'])
           return jsx if jsx.match?(/(?<![-\w])disabled=\{!\(?#{Regexp.escape(gate)}\)?\}/)
 
           append_class_to_element(jsx, class_expr, 'enabled')

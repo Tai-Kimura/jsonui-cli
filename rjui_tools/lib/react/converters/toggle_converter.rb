@@ -97,7 +97,7 @@ module RjuiTools
           if attributes['enabled'] == false
             classes << 'opacity-50 cursor-not-allowed'
           elsif has_binding?(attributes['enabled'])
-            binding_expr = extract_binding_property(attributes['enabled'])
+            binding_expr = bound_enabled(attributes['enabled'])
             classes << "${!#{binding_expr} ? 'opacity-50 cursor-not-allowed' : ''}"
           end
 
@@ -169,7 +169,7 @@ module RjuiTools
           return '' if enabled.nil?
 
           if has_binding?(enabled)
-            " disabled={!#{extract_binding_property(enabled)}}"
+            " disabled={!#{bound_enabled(enabled)}}"
           elsif enabled == false
             ' disabled'
           else

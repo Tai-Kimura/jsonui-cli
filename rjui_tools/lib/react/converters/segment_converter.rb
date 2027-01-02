@@ -42,7 +42,7 @@ module RjuiTools
             button_disabled = if attributes['enabled'] == false
                                 ' disabled'
                               elsif has_binding?(attributes['enabled'])
-                                " disabled={!#{extract_binding_property(attributes['enabled'])}}"
+                                " disabled={!#{bound_enabled(attributes['enabled'])}}"
                               else
                                 ''
                               end
@@ -126,7 +126,7 @@ module RjuiTools
           if attributes['enabled'] == false
             classes << 'opacity-50'
           elsif has_binding?(attributes['enabled'])
-            binding_expr = extract_binding_property(attributes['enabled'])
+            binding_expr = bound_enabled(attributes['enabled'])
             classes << "${!#{binding_expr} ? 'opacity-50' : ''}"
           end
 
@@ -340,7 +340,7 @@ module RjuiTools
           return '' if enabled.nil?
 
           if has_binding?(enabled)
-            " data-disabled={!#{extract_binding_property(enabled)}}"
+            " data-disabled={!#{bound_enabled(enabled)}}"
           elsif enabled == false
             ' data-disabled="true"'
           else

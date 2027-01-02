@@ -582,7 +582,7 @@ module RjuiTools
             expressions << "${#{prop} ? '#{normal_class}' : '#{hint_class}'}"
           end
           if has_binding?(attributes['enabled'])
-            expressions << "${!#{extract_binding_property(attributes['enabled'])} ? 'opacity-50 cursor-not-allowed' : ''}"
+            expressions << "${!#{bound_enabled(attributes['enabled'])} ? 'opacity-50 cursor-not-allowed' : ''}"
           end
 
           return "className=\"#{class_name}\"" if expressions.empty?
@@ -896,7 +896,7 @@ module RjuiTools
           return '' if enabled.nil?
 
           if has_binding?(enabled)
-            " disabled={!#{extract_binding_property(enabled)}}"
+            " disabled={!#{bound_enabled(enabled)}}"
           elsif enabled == false
             ' disabled'
           else

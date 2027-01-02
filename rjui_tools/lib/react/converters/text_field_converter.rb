@@ -479,7 +479,7 @@ module RjuiTools
           return '' if enabled.nil?
 
           if enabled.is_a?(String) && enabled.start_with?('@{') && enabled.end_with?('}')
-            " disabled={!#{extract_binding_property(enabled)}}"
+            " disabled={!#{bound_enabled(enabled)}}"
           elsif enabled == false
             ' disabled'
           else

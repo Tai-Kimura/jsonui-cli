@@ -147,7 +147,7 @@ module RjuiTools
             # Binding expression: @{isEnabled} -> disabled={!data.isEnabled}
             # (Bool data props generate as TS boolean — a string comparison
             # would be always-true and leave the control permanently disabled.)
-            " disabled={!#{extract_binding_property(enabled)}}"
+            " disabled={!#{bound_enabled(enabled)}}"
           elsif enabled == false
             ' disabled'
           else

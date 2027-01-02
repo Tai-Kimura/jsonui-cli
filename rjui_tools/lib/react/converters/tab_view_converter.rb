@@ -175,7 +175,7 @@ module RjuiTools
         def tab_disabled_attr
           enabled = attributes['enabled']
           if enabled.is_a?(String) && has_binding?(enabled)
-            " disabled={!#{extract_binding_property(enabled)}}"
+            " disabled={!#{bound_enabled(enabled)}}"
           elsif enabled == false
             ' disabled'
           else
