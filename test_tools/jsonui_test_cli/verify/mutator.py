@@ -40,7 +40,7 @@ from .source_scan import (
 
 #: Raised by one whenever a rule of chapter 07 §5 changes. Written to the state file as operatorSetVersion, for display
 #: only: 12.2 carries by the per-mutant content key, not by this.
-OPERATOR_SET_VERSION = 5
+OPERATOR_SET_VERSION = 6
 
 OPERATORS = ("guard_off", "cond_negate", "rel_swap", "logic_swap", "literal", "field_drop", "call_drop")
 OPERATOR_RANK = {op: i for i, op in enumerate(OPERATORS)}
@@ -97,6 +97,14 @@ def _by_name(paths: list[str], file_name: str) -> str | None:
         if p.rsplit("/", 1)[-1] == file_name:
             return p
     return None
+
+
+def _declares(name: str, language: str) -> re.Pattern:
+    """A declaration of the type `name` in masked code (§5.1): nested and without a body count, a Swift extension
+    does not."""
+    words = {"kotlin": "class|interface|object", "swift": "class|struct|enum|actor|protocol",
+             "ts": "class|interface|enum|namespace"}[language]
+    return re.compile(rf"(?<![\w.:])(?:{words})\s+{re.escape(name)}(?![\w$])")
 
 
 def _job_targets(job) -> list[str]:
@@ -184,18 +192,39 @@ def plan_scopes(job, *, repo_root=None, methods=None, targets=None, sources=None
     repo_root = Path(repo_root if repo_root is not None else (getattr(job, "repo_root", "") or "."))
     sources = sources or {}
 
-    def load(path: str) -> "SourceFile | None":
-        if path in plan.files:
-            return plan.files[path]
+    def read(path: str) -> str | None:
         text = sources.get(path)
         if text is None:
             try:
                 text = (repo_root / path).read_text(encoding="utf-8")
             except (OSError, UnicodeDecodeError):
                 return None
+        return text
+
+    def load(path: str) -> "SourceFile | None":
+        if path in plan.files:
+            return plan.files[path]
+        text = read(path)
+        if text is None:
+            return None
         sf = analyse(path, text, language_of(path))
         plan.files[path] = sf
         return sf
+
+    masked: dict[str, str] = {}
+
+    def declared(name: str) -> list[str]:
+        """The path of every declaration of the type `name`, one entry each."""
+        out = []
+        for path in paths:
+            if path not in masked:
+                if path in plan.files:
+                    masked[path] = plan.files[path].code
+                else:
+                    text = read(path)
+                    masked[path] = mask(text, language_of(path)) if text is not None else ""
+            out += [path] * len(_declares(name, language_of(path)).findall(masked[path]))
+        return out
 
     def add(path: str, scope: Scope) -> None:
         plan.setdefault(path, []).append(scope)
@@ -265,6 +294,12 @@ def plan_scopes(job, *, repo_root=None, methods=None, targets=None, sources=None
     for t in targets:
         unit = f"helper:{t}"
         path = _by_name(paths, f"{t}{ext}")
+        if path is None:
+            found = declared(t)
+            if len(found) > 1:
+                plan.missing[unit] = f"{t}: {len(found)} types named {t} among the run record's implementation files"
+                continue
+            path = found[0] if found else None
         sf = load(path) if path else None
         if sf is None:
             plan.missing[unit] = f"{t}: no file {t}{ext} among the run record's implementation files"

@@ -8,6 +8,7 @@ import pytest
 
 from jsonui_test_cli.verify import mutator as M
 from jsonui_test_cli.verify.mutate_types import CompileError
+from jsonui_test_cli.verify.record import mutant_id
 from jsonui_test_cli.verify.source_scan import blocks, function_extents, mask, same_file_callees
 
 from tests import _verify_mutator as F
@@ -469,3 +470,79 @@ def test_r2_the_closing_line_of_a_multi_line_string_can_continue_the_statement()
     body = '    const s = `a\n  b` +\n      this.data.go();\n    this.data.s = s;'
     source, mutants = F.small("web", body)
     assert [(line, op) for line, op, _e in F.described(source, mutants)] == [("this.data.s = s;", "field_drop")]
+
+
+# --- 07 §5.1, a helper class: its file, by name, else by the one declaration of the type ---
+
+KT_VM = "app/src/main/java/x/XViewModel.kt"
+KT_OTHER = "app/src/main/java/x/Other.kt"
+OBJECT_T = "object T {\n    fun of(a: Int): Int {\n        if (a == 1) { return 2 }\n        return 3\n    }\n}\n"
+
+
+def _helper(platform, sources, paths=None):
+    spec = {"metadata": {"name": "X"}, "branchContracts": {"methods": {}}, "unitContracts": [{"target": "T"}]}
+    plan = _plan(platform, sources, spec, paths or sorted(sources))
+    return {p: [(s.unit, s.function) for s in v] for p, v in plan.items() if v}, plan.missing.get("helper:T")
+
+
+@pytest.mark.parametrize("platform, path, text", [
+    ("android", KT_OTHER, "class Other {\n    fun a() {\n        b()\n    }\n}\n" + OBJECT_T),
+    ("android", KT_OTHER, "class Other {\n" + OBJECT_T + "}\n"),   # a nested T is a declaration
+    ("ios", "Sources/X/Other.swift", "struct Other {}\nenum T {\n    static func of(a: Int) -> Int {\n"
+     "        if a == 1 { return 2 }\n        return 3\n    }\n}\n"),
+    ("web", "src/other.ts", "export class Other {}\nexport class T {\n  of(a: number): number {\n"
+     "    if (a === 1) { return 2; }\n    return 3;\n  }\n}\n"),
+])
+def test_5_1_a_helper_that_shares_a_file_is_found_by_its_declaration(platform, path, text):
+    assert _helper(platform, {path: text}) == ({path: [("helper:T", "of")]}, None)
+
+
+def test_5_1_the_file_named_after_the_helper_comes_first():
+    named = "app/src/main/java/x/T.kt"
+    assert _helper("android", {KT_OTHER: OBJECT_T, named: OBJECT_T}) == ({named: [("helper:T", "of")]}, None)
+    # and one that holds no T is still the answer: the name decides the file
+    assert _helper("android", {KT_OTHER: OBJECT_T, named: "class U {\n}\n"}) == ({}, f"T: no type T in {named}")
+
+
+@pytest.mark.parametrize("sources, n", [
+    ({KT_OTHER: OBJECT_T, KT_VM: OBJECT_T}, 2),
+    ({KT_OTHER: "class A {\n" + OBJECT_T + "}\nclass B {\n" + OBJECT_T + "}\n"}, 2),   # in one file
+    ({KT_OTHER: OBJECT_T, KT_VM: "data class T(val a: Int)\n"}, 2),                     # with no body
+])
+def test_5_1_two_types_of_the_name_choose_none(sources, n):
+    assert _helper("android", sources) == (
+        {}, f"T: {n} types named T among the run record's implementation files")
+
+
+NO_KT, NO_SWIFT = (f"T: no file T.{e} among the run record's implementation files" for e in ("kt", "swift"))
+
+
+def test_5_1_what_declares_no_type():
+    extension = "extension T {\n    static func of(a: Int) -> Int {\n        if a == 1 { return 2 }\n        return 3\n    }\n}\n"
+    assert _helper("ios", {"Sources/X/Other.swift": extension}) == ({}, NO_SWIFT)
+    # an extension beside the declaration is no second declaration
+    both = "enum T {\n}\n" + extension
+    assert _helper("ios", {"Sources/X/Other.swift": both}) == ({"Sources/X/Other.swift": [("helper:T", "of")]}, None)
+    assert _helper("android", {KT_OTHER: '// class T\nval s = "object T {"\nfun f(t: T) {\n    g(T::class)\n}\n'
+                                         "class TT {\n}\ntypealias T = Int\n"}) == ({}, NO_KT)
+
+
+def test_5_1_a_launch_file_is_not_looked_in():
+    job = F.job("android", {"metadata": {"name": "X"}, "unitContracts": [{"target": "T"}]}, [KT_OTHER])
+    job.run["inputs"]["files"][0]["role"] = "launch"
+    plan = M.plan_scopes(job, sources={KT_OTHER: OBJECT_T})
+    assert not plan and plan.missing["helper:T"] == NO_KT
+
+
+@pytest.mark.parametrize("name, id_owner", [("Draft", "Draft"), ("Zone", "XViewModel")])
+def test_5_5_a_helper_nested_in_the_view_models_class(name, id_owner):
+    """07 §5.1's note on ids, with §5.5's example: both ranges hold the site."""
+    text = ("class XViewModel {\n    fun onTap() {\n        %s.of(1)\n    }\n" % name
+            + OBJECT_T.replace("object T", f"object {name}") + "}\n")
+    spec = {"metadata": {"name": "X"}, "branchContracts": {"methods": {"onTap": {}}},
+            "unitContracts": [{"target": name}, {"target": "XViewModel"}]}
+    _plan_, _sites, mutants = F.mutate("android", {KT_VM: text}, spec, [KT_VM])
+    inside = [m for m in mutants if f"helper:{name}" in m.units]
+    assert inside and all(m.owner == {"kind": "helper", "name": name} for m in inside)
+    m = next(m for m in inside if m.operator == "cond_negate")
+    assert m.id == mutant_id(KT_VM, "helper", id_owner, "cond_negate", m.site.before, 0)
