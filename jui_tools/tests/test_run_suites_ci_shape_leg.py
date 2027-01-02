@@ -76,15 +76,19 @@ def test_the_leg_runs_the_suite_on_that_node_and_nothing_else_does():
 
 # --- the census ---
 
-def run_census(tmp_path, log, rc):
-    """run-suites.sh's own functions, on a census log."""
+def run_report(tmp_path, function, log, rc):
+    """run-suites.sh's own functions, on a log."""
     text = RUN_SUITES.read_text()
     body = "".join(re.search(rf"^{name}\(\) .*?(?:^\}}|\}}$)", text, re.M | re.S).group(0) + "\n"
-                   for name in ("say", "bad", "keep_out", "census_report"))
-    (tmp_path / "census.log").write_text(log)
-    script = f'fail=0\n{body}census_report "{tmp_path}/census.log" {rc}\necho "fail=$fail"\n'
+                   for name in ("say", "bad", "keep_out", function))
+    (tmp_path / "leg.log").write_text(log)
+    script = f'fail=0\n{body}{function} "{tmp_path}/leg.log" {rc}\necho "fail=$fail"\n'
     return subprocess.run([shutil.which("bash"), "-c", script], capture_output=True, text=True,
                           env={"TMPDIR": str(tmp_path), "PATH": "/usr/bin:/bin"}).stdout
+
+
+def run_census(tmp_path, log, rc):
+    return run_report(tmp_path, "census_report", log, rc)
 
 
 DECLARED = "".join(f"[collection] declared skip reason 'reason {i}': 0\n" for i in range(12))
@@ -106,3 +110,30 @@ def test_a_green_census_prints_its_count_and_keeps_nothing(tmp_path):
     out = run_census(tmp_path, "[collection] testcases=3 skipped=0\n" + DECLARED, 0)
     assert "testcases=3" in out and "fail=0" in out and "full log" not in out
     assert not list(tmp_path.glob("run-suites.*"))
+
+
+# --- pytest ---
+
+PYTEST_RED = ("..F\n=== FAILURES ===\n>       assert still and took >= 1.2\nE       assert (False)\n\ntests/test_x.py:251: AssertionError\n"
+              "FAILED tests/test_x.py::test_waits - assert (False)\n1 failed, 2 passed in 3.10s\n")
+
+
+def test_a_red_pytest_names_the_test_and_keeps_the_whole_log(tmp_path):
+    out = run_report(tmp_path, "ci_pytest_report", PYTEST_RED, 1)
+    assert "1 failed, 2 passed in 3.10s  exit=1" in out
+    assert "FAILED tests/test_x.py::test_waits" in out and "fail=1" in out
+    kept = re.search(r"full log: (\S+?)\)", out)
+    assert kept and Path(kept.group(1)).read_text() == PYTEST_RED
+
+
+def test_a_green_pytest_keeps_nothing(tmp_path):
+    out = run_report(tmp_path, "ci_pytest_report", "...\n3 passed in 3.10s\n", 0)
+    assert "3 passed in 3.10s  exit=0" in out and "fail=0" in out and "full log" not in out
+    assert not list(tmp_path.glob("run-suites.*"))
+
+
+def test_the_leg_reports_its_pytest_that_way_before_it_removes_the_checkout():
+    text = RUN_SUITES.read_text()
+    call = 'ci_pytest_report "$CISHAPE/pytest.log" "$rc"'
+    assert text.count(call) == 1
+    assert text.index('> "$CISHAPE/pytest.log" 2>&1') < text.index(call) < text.index('rm -rf "$CISHAPE"\n')

@@ -54,6 +54,15 @@ census_report() {  # $1: the census's log, $2: its exit status
   bad "CI-shaped collection census: exit $2 (full log: $(keep_out ci-shape-census "$(cat "$1")"))"
 }
 
+# The CI-shaped pytest, as its log says it. A red one keeps the whole log: the ten names it printed said which test, and
+# the traceback went with the leg's checkout (2027-01-02, one test red once under load, and nothing on record said where).
+ci_pytest_report() {  # $1: pytest's log, $2: its exit status
+  say "   $(grep -E '^[0-9]+ (passed|failed)|passed,' "$1" | tail -1)  exit=$2"
+  [ "$2" = 0 ] && return 0
+  grep -E '^FAILED|^ERROR' "$1" | head -10
+  bad "CI-shaped pytest: exit $2 (full log: $(keep_out ci-shape-pytest "$(cat "$1")"))"
+}
+
 say "== start $(date -u +%FT%TZ) / $(date +%H:%M:%S) local"
 # What the Ruby suites will actually read with, not what was exported: the
 # answer of the ruby they run (RBENV_VERSION above).
@@ -850,8 +859,7 @@ else
          JSONUI_KOTLINJSONUI_PATH="${JSONUI_KOTLINJSONUI_PATH:-$(cd "$C/.." && pwd)/KotlinJsonUI}" \
          python3 -m pytest -q --junitxml="$CISHAPE/report.xml" -p no:cacheprovider ) > "$CISHAPE/pytest.log" 2>&1
     rc=$?
-    say "   $(grep -E '^[0-9]+ (passed|failed)|passed,' "$CISHAPE/pytest.log" | tail -1)  exit=$rc"
-    [ "$rc" = 0 ] || { bad "CI-shaped pytest: exit $rc"; grep -E '^FAILED|^ERROR' "$CISHAPE/pytest.log" | head -10; }
+    ci_pytest_report "$CISHAPE/pytest.log" "$rc"
     ( cd "$CISHAPE/repo/jui_tools" && python3 tools/check_pytest_collection.py "$CISHAPE/report.xml" ) > "$CISHAPE/census.log" 2>&1
     rc=$?
     census_report "$CISHAPE/census.log" "$rc"
