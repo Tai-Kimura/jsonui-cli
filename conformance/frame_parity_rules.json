@@ -161,6 +161,14 @@
       "reason": "TextField control chrome under a declared border: the platform's own control height (and the vertical position that centres it), the same idiom as TextField/*; the border fixtures (14adfcf4) live under common/, which that glob does not reach — triage K"
     },
     {
+      "fixture": "common/disabledBackground_on_TextField__*",
+      "id": "target",
+      "fields": [
+        "height"
+      ],
+      "reason": "TextField under a disabledBackground: the platform's own control height, the declared width drawn on every face, the same idiom as TextField/*; the disabledBackground fixtures live under common/, which that glob does not reach"
+    },
+    {
       "fixture": "common/border*_on_SelectBox__*",
       "id": "target",
       "fields": [
@@ -177,6 +185,14 @@
         "height"
       ],
       "reason": "SelectBox control chrome under a declared cornerRadius: the platform's own control height (and the vertical position that centres it), the same idiom as SelectBox/* and common/border*_on_SelectBox__*; the corner fixtures (2.5.45, ticket rjui-selectbox-default-corner-overrides-declared) live under common/, which neither glob reaches"
+    },
+    {
+      "fixture": "common/disabledBackground_on_SelectBox__*",
+      "id": "target",
+      "fields": [
+        "height"
+      ],
+      "reason": "SelectBox under a disabledBackground: each face's line height for the same font size, the declared width drawn on every face, the same idiom as SelectBox/*; the disabledBackground fixtures live under common/, which that glob does not reach"
     },
     {
       "fixture": "common/*_on_Segment__*",
@@ -341,6 +357,29 @@
         "height"
       ],
       "reason": "Switch control chrome: an unlabelled wrapContent Switch is the platform's own control — measured ios 61 x 28, android 52 x 48 (the switch centred in a 48 touch row), web 51 x 31; with a declared width the width is drawn on every face, and the expected sizes refuse anything else",
+      "expected": {
+        "ios": {
+          "width": 61,
+          "height": 28
+        },
+        "android": {
+          "width": 52,
+          "height": 48
+        },
+        "web": {
+          "width": 51,
+          "height": 31
+        }
+      }
+    },
+    {
+      "fixture": "common/disabledBackground_on_Switch__*",
+      "id": "target",
+      "fields": [
+        "width",
+        "height"
+      ],
+      "reason": "Switch under a disabledBackground: an unlabelled wrapContent Switch is the platform's own control, and the expected sizes refuse anything else, the same idiom as Switch/*; the disabledBackground fixtures live under common/, which that glob does not reach",
       "expected": {
         "ios": {
           "width": 61,
@@ -873,6 +912,25 @@
         }
       },
       "reason": "one undeclared line inside a border drawn over the content (borderContentBox): ruling 5 (user, 2026-10-05): each face's ordinary line is its own and the difference is allowed — one undeclared line is ios 20.33 (SF 17pt, the line SwiftUI lays out) / android 24 (Material3 bodyLarge 16sp on 24) / web 24 (Tailwind text-base); a wrapped iOS label adds its own 1.67 leading between lines (22 a line after the first), android and web 24 a line"
+    },
+    {
+      "fixture": "common/disabledBackground_on_Label__*",
+      "id": "target",
+      "fields": [
+        "height"
+      ],
+      "expected": {
+        "ios": {
+          "height": 20.33
+        },
+        "android": {
+          "height": 24
+        },
+        "web": {
+          "height": 24
+        }
+      },
+      "reason": "Label under a disabledBackground: one undeclared line, each face's own (ruling 5, user, 2026-10-05), and the expected heights refuse anything else, the same idiom as Label/*; the disabledBackground fixtures live under common/, which that glob does not reach"
     },
     {
       "fixture": "View/distribution__fill",

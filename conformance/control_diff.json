@@ -2194,12 +2194,6 @@
       ]
     },
     {
-      "fixture": "TextView/editable__false",
-      "platforms": [
-        "android"
-      ]
-    },
-    {
       "fixture": "TextView/flexible__true",
       "platforms": [
         "web"
@@ -2821,14 +2815,114 @@
       ]
     },
     {
+      "fixture": "common/disabledBackground_on_Image__binding",
+      "platforms": [
+        "android",
+        "ios",
+        "web"
+      ]
+    },
+    {
+      "fixture": "common/disabledBackground_on_Image__static",
+      "platforms": [
+        "android",
+        "ios",
+        "web"
+      ]
+    },
+    {
+      "fixture": "common/disabledBackground_on_Label__binding",
+      "platforms": [
+        "android",
+        "ios",
+        "web"
+      ]
+    },
+    {
+      "fixture": "common/disabledBackground_on_Label__static",
+      "platforms": [
+        "android",
+        "ios",
+        "web"
+      ]
+    },
+    {
+      "fixture": "common/disabledBackground_on_SelectBox__binding",
+      "platforms": [
+        "android",
+        "ios",
+        "web"
+      ]
+    },
+    {
+      "fixture": "common/disabledBackground_on_SelectBox__static",
+      "platforms": [
+        "android",
+        "ios",
+        "web"
+      ]
+    },
+    {
+      "fixture": "common/disabledBackground_on_Switch__binding",
+      "platforms": [
+        "android",
+        "ios",
+        "web"
+      ]
+    },
+    {
+      "fixture": "common/disabledBackground_on_Switch__static",
+      "platforms": [
+        "android",
+        "ios",
+        "web"
+      ]
+    },
+    {
+      "fixture": "common/disabledBackground_on_TextField__binding",
+      "platforms": [
+        "android",
+        "ios",
+        "web"
+      ]
+    },
+    {
       "fixture": "common/disabledBackground_on_TextField__static",
       "platforms": [
+        "android",
+        "ios",
+        "web"
+      ]
+    },
+    {
+      "fixture": "common/disabledBackground_on_TextView__binding",
+      "platforms": [
+        "android",
+        "ios",
         "web"
       ]
     },
     {
       "fixture": "common/disabledBackground_on_TextView__static",
       "platforms": [
+        "android",
+        "ios",
+        "web"
+      ]
+    },
+    {
+      "fixture": "common/disabledBackground_on_View__binding",
+      "platforms": [
+        "android",
+        "ios",
+        "web"
+      ]
+    },
+    {
+      "fixture": "common/disabledBackground_on_View__static",
+      "platforms": [
+        "android",
+        "ios",
         "web"
       ]
     },
