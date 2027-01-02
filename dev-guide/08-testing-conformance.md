@@ -146,7 +146,10 @@
   アカウントの macOS の同時実行の上限 5 本に収まる（3 だと 6 本で 1 本が待ち、2 より遅い）
 - ios / ios-codegen が赤のとき: `Name the failed tests` step が run の xcodebuild.log から失敗した
   `Test Case` と `file:line: error:` を印字し（`.github/scripts/name_failed_xctests.py`、注釈にも出る）、
-  xcodebuild.log と xcresult を artifact `failure-log-ios-k` / `failure-log-ios-codegen-k`（shard k）に上げる（14 日）。
+  xcodebuild.log を artifact `failure-log-ios-k` / `failure-log-ios-codegen-k`（shard k）に、xcresult を
+  `failure-xcresult-ios-k` / `failure-xcresult-ios-codegen-k` に上げる（14 日。log は suite の直後、大きい xcresult は最後）。
+  job が打ち切られた（cancelled）ときも同じ。suite の段は 120 分で切れ（job は 150 分）、固まった run は段の失敗になるので、
+  後ろの段が普通に動く。途中だったテストは `Record every XCTest result` が `started and has no verdict` で名前を出す。
   run_conformance.sh は `tail -40` しか印字しないので、jsonui-cli 1.9.9 より前は失敗名がログに残らなかった
 - **tap-repro**（dispatch で `tap_repro=true` のときだけ。ほかの 7 job はすべて止まる）: iOS Dynamic で 2 つの interactive
   fixture（Switch/onValueChange__callback_fire と common/clipToBounds__hit_overflow_true）を別 id の複製で交互に

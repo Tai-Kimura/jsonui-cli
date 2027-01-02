@@ -20,6 +20,9 @@ conformance-ios-passing-tests-leave-no-per-test-record).
   the job can upload it.
 - Prints one line per test class — `Class: N passed, M failed, K skipped` —
   and a total, so a named probe's result is in the job log itself.
+- Names every test that started and has no verdict: what was running when a run
+  was cut by its time limit (run 53216993249's ios (1) hung for 147 minutes and
+  nothing said in which test). The out file holds verdicts only.
 - Conservation: the total is compared with the run's own
   `Test Suite 'All tests'` → `Executed N tests` line. A mismatch is printed as
   a warning (the record step does not turn a run red); a log without that
@@ -37,6 +40,7 @@ from pathlib import Path
 
 CASE = re.compile(r"^Test Case '-\[(?P<module>[\w.]+?)\.(?P<cls>\w+) (?P<test>\w+)\]' "
                   r"(?P<verdict>passed|failed|skipped)\b")
+STARTED = re.compile(r"^Test Case '-\[[\w.]+?\.(?P<cls>\w+) (?P<test>\w+)\]' started\b")
 # 'Selected tests' is the same summary for an -only-testing run, which every
 # shard of conformance-mobile's iOS jobs is (CONFORMANCE_ONLY_TESTING): read
 # only 'All tests', each shard reported "the run stopped before it finished".
@@ -54,6 +58,7 @@ TAP_TIMING = re.compile(r"^TAP_TIMING (?P<fixture>\S+) (?P<id>\S+) \+(?P<at>[0-9
 
 def read_log(text: str) -> dict:
     cases: "OrderedDict[tuple[str, str], tuple[str, str]]" = OrderedDict()
+    running: "OrderedDict[tuple[str, str], None]" = OrderedDict()
     executed = None
     after_all = False
     for raw in text.splitlines():
@@ -63,6 +68,11 @@ def read_log(text: str) -> dict:
             key = (m.group("cls"), m.group("test"))
             cases.pop(key, None)  # a retried test keeps its last verdict
             cases[key] = (m.group("verdict"), line)
+            running.pop(key, None)
+            continue
+        m = STARTED.match(line)
+        if m:
+            running[(m.group("cls"), m.group("test"))] = None
             continue
         if ALL_TESTS.match(line):
             after_all = True
@@ -83,7 +93,7 @@ def read_log(text: str) -> dict:
                 "fixture": m.group("fixture"),
                 "id": m.group("id"),
             })
-    return {"cases": cases, "executed": executed, "taps": taps}
+    return {"cases": cases, "executed": executed, "taps": taps, "running": list(running)}
 
 
 def summarize(found: dict, out=sys.stdout) -> None:
@@ -98,6 +108,9 @@ def summarize(found: dict, out=sys.stdout) -> None:
     print(f"[xctest record] {recorded} test(s) in {len(per_class)} class(es): "
           f"{total['passed']} passed, {total['failed']} failed, {total['skipped']} skipped",
           file=out)
+    for cls, test in found["running"]:
+        print(f"[xctest record] started and has no verdict: {cls} {test}", file=out)
+        print(f"::error title=XCTest still running when the run stopped::{cls} {test}", file=out)
     executed = found["executed"]
     if executed is None:
         print("[xctest record] the log has no 'All tests' summary — the run stopped before "

@@ -84,6 +84,25 @@ class RecordXCTestsTest(unittest.TestCase):
         _, short, _ = self.run_on(selected.replace("Executed 3 tests", "Executed 4 tests"))
         self.assertIn("but the run says it executed 4", short)
 
+    # A run cut by a timeout: what was running when it stopped (run 53216993249, ios (1): one test finished in 147
+    # minutes, and no line said which one was hanging).
+    def test_a_test_that_started_and_never_finished_is_named(self):
+        hung = ("Test Case '-[ConformanceHostUITests.WrapMaxProbeUITests testHangs]' started.\n")
+        cut = GREEN_RUN.split("Test Suite 'All tests' passed")[0] + hung
+        rc, printed, record = self.run_on(cut)
+        self.assertEqual(rc, 0)
+        self.assertIn("started and has no verdict: WrapMaxProbeUITests testHangs", printed)
+        self.assertEqual(printed.count("started and has no verdict"), 1)
+        self.assertIn("::error title=XCTest still running when the run stopped::WrapMaxProbeUITests testHangs", printed)
+        self.assertNotIn("testHangs", record, "the record holds verdicts only: the shard merge reads it")
+
+    def test_a_retry_that_never_finished_is_named_and_a_finished_one_is_not(self):
+        again = "Test Case '-[ConformanceHostUITests.PagerIdentityProbeUITests testAPageKeepsItsPlace]' started.\n"
+        _, printed, _ = self.run_on(GREEN_RUN + again)
+        self.assertIn("started and has no verdict: PagerIdentityProbeUITests testAPageKeepsItsPlace", printed)
+        _, green, _ = self.run_on(GREEN_RUN)
+        self.assertNotIn("has no verdict", green)
+
     def test_a_missing_log_is_not_read_as_nothing_ran(self):
         with tempfile.TemporaryDirectory() as tmp:
             self.assertEqual(R.main(["/tmp/jsonui-conformance-ios.ci/xcodebuild.log.absent",
@@ -216,6 +235,47 @@ class PhaseTimes(unittest.TestCase):
             self.assertIn('--started-at "$(cat "$RUNNER_TEMP/suite-started" 2>/dev/null)"', record[0])
         tap = [st.get("run", "") for st in wf["jobs"]["tap-repro"]["steps"] if "record_xctests.py" in st.get("run", "")]
         self.assertTrue(tap and all("--started-at" not in r for r in tap), "tap-repro is unchanged")
+
+
+class ACutRunLeavesItsLog(unittest.TestCase):
+    """A job that reaches its own limit is cancelled, and `if: failure()` steps do not run: run 53216993249's ios (1)
+    left neither its xcodebuild.log nor the failed test's message (ticket
+    conformance-ios-timeout-keeps-no-xcodebuild-log)."""
+
+    JOBS = {"ios": "ios", "ios-codegen": "ios-codegen"}
+
+    def setUp(self):
+        import yaml
+        self.jobs = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "conformance-mobile.yml").read_text())["jobs"]
+
+    def _index(self, steps, name):
+        found = [i for i, st in enumerate(steps) if st.get("name") == name]
+        self.assertEqual(len(found), 1, name)
+        return found[0]
+
+    def test_the_suite_step_ends_before_its_job_does(self):
+        for job in self.JOBS:
+            suite = [st for st in self.jobs[job]["steps"] if "CONFORMANCE_SHARD" in (st.get("env") or {})]
+            self.assertEqual(len(suite), 1, job)
+            # 120: 1.36x the longest suite step measured (88.0 min), with 30 of the job's 150 left for the log. The
+            # number is pinned so that a shortened limit of a trial run does not stay in.
+            self.assertEqual(suite[0].get("timeout-minutes"), 120, job)
+            self.assertEqual(self.jobs[job]["timeout-minutes"], 150, job)
+
+    def test_the_log_goes_up_first_and_the_xcresult_last_on_a_failure_and_on_a_cancel(self):
+        for job, face in self.JOBS.items():
+            steps = self.jobs[job]["steps"]
+            suite = next(i for i, st in enumerate(steps) if "CONFORMANCE_SHARD" in (st.get("env") or {}))
+            log = self._index(steps, "Upload the xcodebuild log")
+            named = self._index(steps, "Name the failed tests")
+            xcresult = self._index(steps, "Upload the xcresult")
+            for i in (log, named, xcresult):
+                self.assertEqual(steps[i]["if"], "failure() || cancelled()", f"{job}: {steps[i]['name']}")
+            self.assertEqual(log, suite + 1, f"{job}: a cancelled job has minutes left, so the log is the first thing up")
+            self.assertEqual(xcresult, len(steps) - 1, job)
+            self.assertEqual(steps[log]["with"]["path"].split(), [f"/tmp/jsonui-conformance-{face}.*/xcodebuild.log"])
+            self.assertIn(".xcresult", steps[xcresult]["with"]["path"])
+            self.assertNotEqual(steps[log]["with"]["name"], steps[xcresult]["with"]["name"])
 
 
 if __name__ == "__main__":

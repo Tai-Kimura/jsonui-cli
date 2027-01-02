@@ -399,6 +399,11 @@ jobs:
           fi
           echo "spec=xcode=${xcode} (${build});sdk=iphonesimulator${sdk};simulator_os=iOS ${runtime};device=${SIMULATOR_NAME}" >> "$GITHUB_OUTPUT"
       - name: Run iOS conformance suite (headless simulator)
+        # Under the job's 150, so that a hang is this step's failure and not the job's cancel: the steps below run, with
+        # 30 minutes left for them. 120 is 1.36x the longest of these steps in the runs of 2026-11-22 .. 2027-01-02
+        # (88.0 min, ios-codegen (2)). Run 53216993249's ios (1) hung, was cancelled at 150, and left no xcodebuild.log
+        # (ticket conformance-ios-timeout-keeps-no-xcodebuild-log).
+        timeout-minutes: 120
         env:
           SIMULATOR_NAME: iPhone 16 Pro
           # Pinned, not "whatever is newest" — see run_conformance.sh.
@@ -434,6 +439,18 @@ jobs:
           fi
           echo "shard $CONFORMANCE_SHARD: $(echo $CONFORMANCE_ONLY_TESTING | wc -w | tr -d ' ') test classes — $CONFORMANCE_ONLY_TESTING"
           SwiftJsonUI/ConformanceHost/scripts/run_conformance.sh
+      # First of all after the suite, on a cancel too (the job's own limit, or a dispatch someone stopped).
+      - name: Upload the xcodebuild log
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@v4
+        with:
+          name: failure-log-ios-${{ matrix.shard }}
+          if-no-files-found: warn
+          retention-days: 14
+          path: /tmp/jsonui-conformance-ios.*/xcodebuild.log
+      - name: Name the failed tests
+        if: failure() || cancelled()
+        run: python3 .github/scripts/name_failed_xctests.py /tmp/jsonui-conformance-ios.*/xcodebuild.log
       - name: Record every XCTest result
         if: always()
         run: python3 .github/scripts/record_xctests.py /tmp/jsonui-conformance-ios.ci/xcodebuild.log /tmp/jsonui-conformance-ios.ci/xctests.txt --started-at "$(cat "$RUNNER_TEMP/suite-started" 2>/dev/null)"
@@ -460,19 +477,15 @@ jobs:
           if-no-files-found: error
           retention-days: 7
           path: ${{ runner.temp }}/shard/
-      - name: Name the failed tests
-        if: failure()
-        run: python3 .github/scripts/name_failed_xctests.py /tmp/jsonui-conformance-ios.*/xcodebuild.log
-      - name: Upload the xcodebuild log and the xcresult
-        if: failure()
+      # Last, and apart from the log: it is large, and a cancelled job has only minutes left.
+      - name: Upload the xcresult
+        if: failure() || cancelled()
         uses: actions/upload-artifact@v4
         with:
-          name: failure-log-ios-${{ matrix.shard }}
+          name: failure-xcresult-ios-${{ matrix.shard }}
           if-no-files-found: warn
           retention-days: 14
-          path: |
-            /tmp/jsonui-conformance-ios.*/xcodebuild.log
-            SwiftJsonUI/ConformanceHost/build/DerivedData/Logs/Test/*.xcresult
+          path: SwiftJsonUI/ConformanceHost/build/DerivedData/Logs/Test/*.xcresult
 
   # ------------------------------------------------------------------ #
   # iOS codegen — the SAME fixtures through the sjui-GENERATED SwiftUI
@@ -542,6 +555,8 @@ jobs:
       - name: Generate ConformanceHost.xcodeproj (codegen sources)
         run: ruby SwiftJsonUI/ConformanceHost/scripts/generate_project.rb
       - name: Run iOS codegen suite (headless simulator)
+        # As the ios job's: under the job's 150, so that a hang leaves its log.
+        timeout-minutes: 120
         env:
           SIMULATOR_NAME: iPhone 16 Pro
           # Pinned, not "whatever is newest" — see run_conformance.sh.
@@ -576,6 +591,17 @@ jobs:
           fi
           echo "shard $CONFORMANCE_SHARD: $(echo $CONFORMANCE_ONLY_TESTING | wc -w | tr -d ' ') test classes — $CONFORMANCE_ONLY_TESTING"
           SwiftJsonUI/ConformanceHost/scripts/run_conformance.sh
+      - name: Upload the xcodebuild log
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@v4
+        with:
+          name: failure-log-ios-codegen-${{ matrix.shard }}
+          if-no-files-found: warn
+          retention-days: 14
+          path: /tmp/jsonui-conformance-ios-codegen.*/xcodebuild.log
+      - name: Name the failed tests
+        if: failure() || cancelled()
+        run: python3 .github/scripts/name_failed_xctests.py /tmp/jsonui-conformance-ios-codegen.*/xcodebuild.log
       - name: Record every XCTest result
         if: always()
         run: python3 .github/scripts/record_xctests.py /tmp/jsonui-conformance-ios-codegen.ci/xcodebuild.log /tmp/jsonui-conformance-ios-codegen.ci/xctests.txt --started-at "$(cat "$RUNNER_TEMP/suite-started" 2>/dev/null)"
@@ -600,19 +626,15 @@ jobs:
           if-no-files-found: error
           retention-days: 7
           path: ${{ runner.temp }}/shard/
-      - name: Name the failed tests
-        if: failure()
-        run: python3 .github/scripts/name_failed_xctests.py /tmp/jsonui-conformance-ios-codegen.*/xcodebuild.log
-      - name: Upload the xcodebuild log and the xcresult
-        if: failure()
+      # Last, and apart from the log: it is large, and a cancelled job has only minutes left.
+      - name: Upload the xcresult
+        if: failure() || cancelled()
         uses: actions/upload-artifact@v4
         with:
-          name: failure-log-ios-codegen-${{ matrix.shard }}
+          name: failure-xcresult-ios-codegen-${{ matrix.shard }}
           if-no-files-found: warn
           retention-days: 14
-          path: |
-            /tmp/jsonui-conformance-ios-codegen.*/xcodebuild.log
-            SwiftJsonUI/ConformanceHost/build/DerivedData/Logs/Test/*.xcresult
+          path: SwiftJsonUI/ConformanceHost/build/DerivedData/Logs/Test/*.xcresult
 
   # ------------------------------------------------------------------ #
   # Android — KotlinJsonUI Compose dynamic host on a headless emulator
