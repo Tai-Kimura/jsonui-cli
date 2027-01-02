@@ -81,8 +81,11 @@ module SjuiTools
               add_line "hintColor: #{get_swiftui_color(@component['hintColor'])},"
             end
 
-            if @component['background']
-              bg_color = get_swiftui_color(@component['background'])
+            # disabledBackground while disabled, fixed or bound (disabled_aware_color), over SelectBoxView's own
+            # default where no background is declared; the view draws it inside its corners.
+            base_bg = @component['background'] && get_swiftui_color(@component['background'])
+            bg_color = disabled_aware_color(base_bg || 'Color(UIColor.systemGray6)')
+            if base_bg || bg_color != 'Color(UIColor.systemGray6)'
               add_line "backgroundColor: #{bg_color},"
             end
 

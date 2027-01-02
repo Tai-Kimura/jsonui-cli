@@ -138,6 +138,22 @@ RSpec.describe 'sjui disabled colours follow a bound enabled' do
     end
   end
 
+  # jsonui-cli ticket ios-android-disabledbackground-four-older-differences: a SelectBox hands its background to SelectBoxView.
+  it 'a SelectBox: the list and the date box choose the same way' do
+    [{ 'items' => %w[a b] }, { 'selectItemType' => 'Date' }].each do |kind|
+      box = ->(extra) { emit({ 'type' => 'SelectBox', 'id' => 's' }.merge(kind, extra)) }
+      both = { 'background' => '#0000FF', 'disabledBackground' => '#999999' }
+      expect(box.(both.merge('enabled' => '@{on}'))).to include("backgroundColor: #{choice(base_bg, grey)},")
+      expect(box.(both.merge('background' => '@{bg}', 'enabled' => '@{on}'))).to include("backgroundColor: #{choice(bound_bg, grey)},")
+      expect(box.(both.merge('enabled' => false))).to include("backgroundColor: #{grey},")
+      expect(box.(both)).to include("backgroundColor: #{base_bg},")
+      none = { 'disabledBackground' => '#999999' }
+      expect(box.(none.merge('enabled' => '@{on}'))).to include("backgroundColor: #{choice('Color(UIColor.systemGray6)', grey)},")
+      expect(box.(none)).not_to include('backgroundColor:')
+      expect(box.('background' => '#0000FF', 'enabled' => '@{on}')).to include("backgroundColor: #{base_bg},")
+    end
+  end
+
   # ⚠️ Against stubs: PressedFill / tracksPress are transcribed from SwiftJsonUI
   # PressedBackground.swift (as tap_background_is_the_pressed_background_spec
   # transcribes them), and getColor(for:) takes Any in the library — the
