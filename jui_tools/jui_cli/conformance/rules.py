@@ -2771,6 +2771,9 @@ CASE_BASE_ATTRS: dict[tuple[str, str, str], dict[str, Any]] = {
     ("TextView", "disabledBackground", "binding"): {"enabled": "@{conformanceEnabled}"},
     ("SelectBox", "disabledBackground", "binding"): {"enabled": "@{conformanceEnabled}"},
     ("View", "disabledBackground", "binding"): {"enabled": "@{conformanceEnabled}"},
+    ("Label", "disabledBackground", "binding"): {"enabled": "@{conformanceEnabled}"},
+    ("Switch", "disabledBackground", "binding"): {"enabled": "@{conformanceEnabled}"},
+    ("Image", "disabledBackground", "binding"): {"enabled": "@{conformanceEnabled}"},
     ("common", "distribution", "fill"): {"child": _FILL_CHILDREN},
     ("common", "distribution", "fillequally"): {"child": _FILL_CHILDREN},
     ("View", "distribution", "fill"): {"child": _FILL_CHILDREN},
@@ -3536,8 +3539,9 @@ COMMON_EXTRA_HOSTS: dict[str, tuple[str, ...]] = {
     # kept these fixtures off iOS and Android. And on a SelectBox, whose box is
     # its own on every face and drew it on none, and on a View, the common
     # stage itself, which KotlinJsonUI's Dynamic left out of it (ticket
-    # ios-android-disabledbackground-four-older-differences).
-    "disabledBackground": ("TextField", "TextView", "SelectBox", "View"),
+    # ios-android-disabledbackground-four-older-differences). A Label, a Switch
+    # and an Image: the web read it on none of the three (the same ticket).
+    "disabledBackground": ("TextField", "TextView", "SelectBox", "View", "Label", "Switch", "Image"),
     # The offset, on the components whose SwiftJsonUI Dynamic chain is built
     # by hand (2026-10-06): Label, Button, TextView and SelectBox ran their own
     # modifier chain without the offset stage, so offsetX / offsetY moved
