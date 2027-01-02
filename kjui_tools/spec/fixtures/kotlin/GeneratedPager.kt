@@ -99,10 +99,18 @@ fun GeneratedPager(data: GeneratedPagerData, viewModel: GeneratedPagerViewModel)
     val scrollToScope = key(pagerState) { rememberCoroutineScope() }
     val scrollToLanding = remember { arrayOfNulls<kotlinx.coroutines.Job>(1) }
     val scrollToDebug = (androidx.compose.ui.platform.LocalContext.current.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
-    LaunchedEffect(data.target) {
+    val scrollToTaken = remember { arrayOf<Any?>(scrollToArmed) } // no value yet
+    val scrollToHadPages = remember { booleanArrayOf(false) }
+    LaunchedEffect(data.target, pagerState) {
+        // Pages that are gone for a while: the last value set meanwhile is taken when they come.
+        if (pageCount == 0 && scrollToHadPages[0]) return@LaunchedEffect
+        if (pageCount > 0) scrollToHadPages[0] = true
+        val scrollToSame = scrollToTaken[0] == data.target
+        scrollToTaken[0] = data.target
         scrollToMemory?.record("pager", data.target)
         // A change scrolls; the value the Collection first composes with does not (jsonui-cli 1.9.0).
         if (!scrollToArmed.value) { scrollToArmed.value = true; return@LaunchedEffect }
+        if (scrollToSame) return@LaunchedEffect
         val raw = data.target?.toString().orEmpty()
         if (raw.isEmpty()) return@LaunchedEffect
         val scrollValue: Any? = data.target

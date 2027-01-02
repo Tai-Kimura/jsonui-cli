@@ -728,7 +728,8 @@ module KjuiTools
           end
           # A pager with a bound page takes a new state when its pages go: a
           # landing on the old one ends there, with its scope, and tells nothing.
-          scope = pager_legs && pager_legs[:page_prop] ? 'key(pagerState) { rememberCoroutineScope() }' : 'rememberCoroutineScope()'
+          bound_pager = pager_legs && pager_legs[:page_prop]
+          scope = bound_pager ? 'key(pagerState) { rememberCoroutineScope() }' : 'rememberCoroutineScope()'
           code += indent("val scrollToScope = #{scope}", depth) + "\n"
           code += indent('val scrollToLanding = remember { arrayOfNulls<kotlinx.coroutines.Job>(1) }', depth) + "\n"
           if target != :flow && !only_non_lazy
@@ -740,10 +741,28 @@ module KjuiTools
             code += indent('val scrollAnchorDebug = (androidx.compose.ui.platform.LocalContext.current.applicationInfo.flags and ' \
                            'android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0', depth) + "\n"
           end
-          code += indent("LaunchedEffect(data.#{prop}) {", depth) + "\n"
+          # With no pages no cell can be named, so a value set then waits: the
+          # effect runs again for the state the pages bring, and the last value
+          # is the request if it is not the one last taken (as Dynamic's pager,
+          # which leaves the composition meanwhile and asks the scroll memory).
+          # A pager that has had no pages yet is opening: what it holds then is
+          # the value it is drawn with, and scrolls nowhere.
+          if bound_pager
+            code += indent('val scrollToTaken = remember { arrayOf<Any?>(scrollToArmed) } // no value yet', depth) + "\n"
+            code += indent('val scrollToHadPages = remember { booleanArrayOf(false) }', depth) + "\n"
+          end
+          code += indent("LaunchedEffect(data.#{prop}#{', pagerState' if bound_pager}) {", depth) + "\n"
+          if bound_pager
+            code += indent('// Pages that are gone for a while: the last value set meanwhile is taken when they come.', depth + 1) + "\n"
+            code += indent('if (pageCount == 0 && scrollToHadPages[0]) return@LaunchedEffect', depth + 1) + "\n"
+            code += indent('if (pageCount > 0) scrollToHadPages[0] = true', depth + 1) + "\n"
+            code += indent("val scrollToSame = scrollToTaken[0] == data.#{prop}", depth + 1) + "\n"
+            code += indent("scrollToTaken[0] = data.#{prop}", depth + 1) + "\n"
+          end
           code += indent("scrollToMemory?.record(#{memory_id.inspect}, data.#{prop})", depth + 1) + "\n" if memory_id
           code += indent('// A change scrolls; the value the Collection first composes with does not (jsonui-cli 1.9.0).', depth + 1) + "\n"
           code += indent('if (!scrollToArmed.value) { scrollToArmed.value = true; return@LaunchedEffect }', depth + 1) + "\n"
+          code += indent('if (scrollToSame) return@LaunchedEffect', depth + 1) + "\n" if bound_pager
           code += indent("val raw = data.#{prop}#{Helpers::BoundValue.string_typed?(prop) ? '.orEmpty()' : '?.toString().orEmpty()'}", depth + 1) + "\n"
           code += indent('if (raw.isEmpty()) return@LaunchedEffect', depth + 1) + "\n"
           code += scroll_anchor_now_line(json_data, depth + 1) if bound_anchor

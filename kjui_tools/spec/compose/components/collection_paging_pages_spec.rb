@@ -405,6 +405,16 @@ RSpec.describe 'kjui codegen: a bound pager tells a change once and does not can
     %w[programmaticScroll pageTold pageAsked].each { |name| expect(scrolled).to match(/va[lr] #{name} (by|=) remember\(pagerState\) \{/) }
   end
 
+  it 'keeps a scrollTo made with no pages for the pages that come, with an id and without' do
+    [{}, { 'id' => 'pager' }].each do |id|
+      code = emit({ 'currentPage' => '@{page}', 'scrollTo' => '@{target}', 'cellIdProperty' => 'id' }.merge(id))
+      effect = block(code, 'LaunchedEffect(data.target, pagerState)')
+      waits = effect.index('if (pageCount == 0 && scrollToHadPages[0]) return@LaunchedEffect')
+      expect(waits).to be < effect.index('scrollToTaken[0] = data.target')
+      expect(effect.index('if (scrollToSame) return@LaunchedEffect')).to be > effect.index('if (!scrollToArmed.value)')
+    end
+  end
+
   # Nothing would put it back on its page, so the handler hears the 0 it falls to. (Dynamic's tells nothing: a
   # difference from before this ticket.)
   it 'without a bound page keeps its state when the pages go, and tells the page it falls to' do
@@ -448,7 +458,7 @@ RSpec.describe 'kjui codegen: a bound pager tells a change once and does not can
   # and wrote 5 and 6 back (measured). With this emit: [6], and 6.
   it 'scrolls a scrollTo the way it scrolls currentPage: quiet in flight, the landing told once' do
     scrolled = emit('currentPage' => '@{page}', 'onPageChanged' => '@{onPage}', 'scrollTo' => '@{target}', 'cellIdProperty' => 'id')
-    effect = block(scrolled, 'LaunchedEffect(data.target)')
+    effect = block(scrolled, 'LaunchedEffect(data.target, pagerState)')
     expect(effect.gsub(/\s+/, ' ')).to include(scroll_of('scrollTo', 'index', 'return@launch'))
     expect(effect).to include('if (data.page != pagerState.currentPage) viewModel.updateData(mapOf("page" to pagerState.currentPage))')
     expect(effect).to match(/if \(pagerState\.currentPage != pageTold \|\| offBound\) \{\s+pageTold = pagerState\.currentPage\s+pageChangeHandler/)
