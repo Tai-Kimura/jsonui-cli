@@ -65,9 +65,11 @@ module SjuiTools
         end
 
         # A literal `enabled: false` beside a disabledBackground: the surface is that colour and no gradient is drawn
-        # (jsonui-cli ticket ios-android-disabledbackground-four-older-differences). Without one the gradient stays.
+        # (jsonui-cli ticket ios-android-disabledbackground-four-older-differences). Without one the gradient stays —
+        # and a bound one may have no value, so gradient_fill chooses there.
         def gradient_disabled?
-          !@component['disabledBackground'].nil? && @component['enabled'] == false
+          disabled = @component['disabledBackground']
+          !disabled.nil? && !is_binding?(disabled) && @component['enabled'] == false
         end
 
         # Whether the gradient is this view's fill, rather than its background or disabledBackground.
@@ -75,13 +77,17 @@ module SjuiTools
           gradient_wins_over_background? && !gradient_disabled?
         end
 
-        # The gradient as the surface's fill: with a bound `enabled` and a disabledBackground, that colour in the
-        # gradient's place while it is false — one fill, so nothing shows through a translucent colour.
+        # The gradient as the surface's fill: with a disabledBackground, that colour in the gradient's place while
+        # `enabled` is false — one fill, so nothing shows through a translucent colour.
         def gradient_fill
-          return gradient_expression unless @component['disabledBackground'] && is_binding?(@component['enabled'])
+          bound_enabled = is_binding?(@component['enabled'])
+          return gradient_expression unless @component['disabledBackground'] && (bound_enabled || @component['enabled'] == false)
 
-          disabled = get_swiftui_color(@component['disabledBackground'])
-          "(#{tap_gate_expr(@component['enabled'])} ? AnyShapeStyle(#{gradient_expression}) : AnyShapeStyle(#{disabled}))"
+          gradient = "AnyShapeStyle(#{gradient_expression})"
+          colour = disabled_background_color(nil)
+          optional = is_binding?(@component['disabledBackground']) && disabled_background_color('nil') != colour
+          disabled = optional ? "(#{colour}.map { AnyShapeStyle($0) } ?? #{gradient})" : "AnyShapeStyle(#{colour})"
+          bound_enabled ? "(#{tap_gate_expr(@component['enabled'])} ? #{gradient} : #{disabled})" : disabled
         end
 
         def apply_safe_area_insets

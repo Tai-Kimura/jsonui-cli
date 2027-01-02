@@ -916,9 +916,9 @@ module SjuiTools
 
           # 背景色（Rectangleの場合はfillで設定済みなのでスキップ）
           # enabled状態に応じて背景色を変更
-          if @component['enabled'] == false && @component['disabledBackground']
+          if @component['enabled'] == false && @component['disabledBackground'] && !gradient_drawn?
             # 無効状態の背景色
-            color = get_swiftui_color(@component['disabledBackground'])
+            color = disabled_background_color(background_base_color || 'Color.clear')
             @modifier_bag.register(:background, ".background(#{color})")
           elsif @component['disabledBackground'] && is_binding?(@component['enabled']) && !gradient_wins_over_background? && !@modifier_bag.key?(:background)
             # A bound `enabled` (ticket 2026-10-23-bound-enabled-disabled-colors-three-faces):
@@ -926,8 +926,7 @@ module SjuiTools
             # true — disabled, then pressed, then the base, as Button and the web
             # draw it. It used to take the base always: only a literal false showed
             # the disabled colour.
-            disabled = get_swiftui_color(@component['disabledBackground'])
-            @modifier_bag.register(:background, background_line("(#{tap_gate_expr(@component['enabled'])} ? #{background_base_color || 'Color.clear'} : #{disabled})"))
+            @modifier_bag.register(:background, background_line(disabled_aware_color(background_base_color)))
           elsif gradient_wins_over_background?
             # `backgroundFill` ruling (2026-08-07): one fill per surface and
             # the more specific declaration wins, so a declared gradient makes
@@ -1446,10 +1445,17 @@ module SjuiTools
         def disabled_aware_color(base)
           disabled = @component['disabledBackground']
           return base unless disabled
-          return get_swiftui_color(disabled) if @component['enabled'] == false
+          return disabled_background_color(base || 'Color.clear') if @component['enabled'] == false
           return base unless is_binding?(@component['enabled'])
 
-          "(#{tap_gate_expr(@component['enabled'])} ? #{base || 'Color.clear'} : #{get_swiftui_color(disabled)})"
+          "(#{tap_gate_expr(@component['enabled'])} ? #{base || 'Color.clear'} : #{disabled_background_color(base || 'Color.clear')})"
+        end
+
+        # disabledBackground as a Color; a bound one with no value is none, and `base`, what is drawn without one, stays.
+        # nil base: the Color? itself.
+        def disabled_background_color(base)
+          disabled = @component['disabledBackground']
+          is_binding?(disabled) ? bound_swiftui_color(disabled, fallback: base) : get_swiftui_color(disabled)
         end
 
         # The base background as a colour expression (fixed or bound), nil when none.

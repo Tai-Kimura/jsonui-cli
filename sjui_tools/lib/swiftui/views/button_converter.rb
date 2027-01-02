@@ -241,7 +241,7 @@ module SjuiTools
               add_line "disabledFontColor: #{get_swiftui_color(@component['disabledFontColor'])},"
             end
             if @component['disabledBackground']
-              add_line "disabledBackground: #{get_swiftui_color(@component['disabledBackground'])},"
+              add_line "disabledBackground: #{disabled_background_color(nil)},"
             end
 
             # Corner radius and border - all applied inside StateAwareButtonView

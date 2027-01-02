@@ -165,6 +165,23 @@ RSpec.describe 'sjui disabled colours follow a bound enabled' do
     end
   end
 
+  # A bound disabledBackground with no value is none: what the part draws without one (same ticket).
+  it 'a bound disabledBackground with no value falls back to the background, a Button to its own disabled look' do
+    dbg = 'SwiftJsonUIConfiguration.shared.getColor(for: data.dbg)'
+    bound = { 'disabledBackground' => '@{dbg}', 'background' => '#0000FF' }
+    { 'View' => {}, 'Label' => { 'text' => 'x' }, 'TextField' => {}, 'TextView' => {}, 'SelectBox' => { 'items' => ['a'] } }.each do |type, extra|
+      part = { 'type' => type, 'id' => 'p', 'width' => 60, 'height' => 40 }.merge(bound, extra)
+      expect(emit(part.merge('enabled' => false))).to include("#{dbg} ?? #{base_bg}")
+      expect(emit(part.merge('enabled' => '@{on}'))).to include(": #{dbg} ?? #{base_bg})")
+      expect(emit(part.merge('enabled' => '@{on}'))).not_to include("#{dbg} ?? Color.clear")
+    end
+    expect(emit({ 'type' => 'Button', 'text' => 'x', 'enabled' => false }.merge(bound))).to include("disabledBackground: #{dbg},")
+    gradient = bound.merge('gradient' => %w[#00FF00 #00FF00])
+    expect(view(gradient.merge('enabled' => false))).to include("fill((#{dbg}.map { AnyShapeStyle($0) } ?? AnyShapeStyle(LinearGradient(")
+    expect(view(gradient.merge('enabled' => false)).scan(dbg).size).to eq(1)
+    expect(view(gradient.merge('enabled' => '@{on}'))).to match(/fill\(\(\(data\.on \?\? false\) \? AnyShapeStyle\(LinearGradient.* : \(#{Regexp.escape(dbg)}\.map/)
+  end
+
   # jsonui-cli ticket ios-android-disabledbackground-four-older-differences: a SelectBox hands its background to SelectBoxView.
   it 'a SelectBox: the list and the date box choose the same way' do
     [{ 'items' => %w[a b] }, { 'selectItemType' => 'Date' }].each do |kind|
@@ -207,6 +224,9 @@ RSpec.describe 'sjui disabled colours follow a bound enabled' do
       view('background' => '#0000FF', 'enabled' => '@{on}', 'tapBackground' => '#00FF00', 'onClick' => '@{go}'),
       view('background' => '#0000FF', 'enabled' => '@{on}', 'gradient' => %w[#00FF00 #00FF00]),
       view('enabled' => '@{on}', 'gradient' => %w[#00FF00 #00FF00]),
+      view('enabled' => '@{on}', 'gradient' => %w[#00FF00 #00FF00], 'background' => '#0000FF', 'disabledBackground' => '@{fg}'),
+      view('enabled' => false, 'gradient' => %w[#00FF00 #00FF00], 'disabledBackground' => '@{bg}'),
+      view('enabled' => '@{on}', 'background' => '@{bg}', 'disabledBackground' => '@{fg}'),
       label('fontColor' => '#123456', 'enabled' => '@{on}'),
       label('fontColor' => '@{fg}', 'enabled' => '@{on}'),
       label('background' => '#0000FF', 'disabledBackground' => '#999999', 'enabled' => '@{on}')
