@@ -88,6 +88,11 @@ RSpec.describe 'kjui disabled colours follow a bound enabled' do
   end
 
   describe 'a View' do
+    it 'a highlight with no base gives way to the disabled colour too' do
+      code = view('highlighted' => true, 'highlightBackground' => '#123456', 'enabled' => '@{on}')
+      expect(background(code)).to eq("if (#{on_}) #{ink} else #{grey}")
+    end
+
     it 'a bound enabled: the base while true, disabledBackground while false (fixed and bound base)' do
       expect(background(view('background' => '#0000FF', 'enabled' => '@{on}'))).to eq("if (#{on_}) #{blue} else #{grey}")
       expect(background(view('background' => '@{bg}', 'enabled' => '@{on}'))).to eq("if (#{on_}) data.bg ?: Color.Unspecified else #{grey}")

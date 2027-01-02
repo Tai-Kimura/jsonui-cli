@@ -764,7 +764,7 @@ module KjuiTools
           gate == 'false' ? ->(_base) { disabled } : ->(base) { "if (#{gate}) #{base} else #{disabled}" }
         end
 
-        # A TextField's / TextView's disabledBackground as CustomTextField's
+        # A TextField's / TextView's / SelectBox's disabledBackground as its composable's
         # disabledBackgroundColor, the background while the field is not enabled;
         # nil when there is nothing to pass. `editable: false` shuts the same
         # argument on a TextView and is not `enabled: false`: with `editable`
@@ -827,6 +827,7 @@ module KjuiTools
             required_imports&.add(:background)
             hl = ResourceResolver.process_color(highlight_bg, required_imports)
             expr = highlight_cond == 'true' ? hl : "if (#{highlight_cond}) #{hl} else Color.Transparent"
+            expr = disabled.call(expr) if disabled
             modifiers << background_stage(expr, pressed, required_imports)
           elsif disabled
             # No base background: the disabled colour while disabled, nothing otherwise
