@@ -87,6 +87,16 @@ RSpec.describe 'kjui disabled colours follow a bound enabled' do
     end
   end
 
+  # A bound disabledBackground with no value is none: what the part draws without one (same ticket).
+  it 'a bound disabledBackground with no value falls back to the background' do
+    bound = { 'disabledBackground' => '@{dbg}', 'background' => '#0000FF' }
+    expect(background(view(bound.merge('enabled' => false)))).to eq("data.dbg ?: #{blue}")
+    expect(background(view(bound.merge('enabled' => '@{on}')))).to eq("if (#{on_}) #{blue} else data.dbg ?: #{blue}")
+    expect(background(view('disabledBackground' => '@{dbg}', 'enabled' => '@{on}'))).to eq("if (#{on_}) Color.Transparent else data.dbg ?: Color.Transparent")
+    button = emit({ 'type' => 'Button', 'id' => 'b', 'text' => 'a', 'enabled' => false }.merge(bound))
+    expect(button).to include("disabledContainerColor = data.dbg ?: #{blue}.copy(alpha = 0.5f)")
+  end
+
   describe 'a View' do
     it 'a highlight with no base gives way to the disabled colour too' do
       code = view('highlighted' => true, 'highlightBackground' => '#123456', 'enabled' => '@{on}')

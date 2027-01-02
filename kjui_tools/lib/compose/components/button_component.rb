@@ -281,11 +281,10 @@ module KjuiTools
           # `common_disabledBackground__static` (d=9, only the content slot —
           # its container is declared and therefore already matched). The
           # distance difference is itself the corroboration.
-          disabled_bg = if json_data['disabledBackground']
-                          Helpers::ResourceResolver.process_color(json_data['disabledBackground'], required_imports)
-                        else
-                          "#{base_bg}.copy(alpha = 0.5f)"
-                        end
+          disabled_bg = "#{base_bg}.copy(alpha = 0.5f)"
+          if json_data['disabledBackground']
+            disabled_bg = Helpers::ModifierBuilder.disabled_colour(json_data['disabledBackground'], disabled_bg, required_imports)
+          end
           color_params << "disabledContainerColor = #{disabled_bg}"
 
           base_font = if json_data['fontColor']

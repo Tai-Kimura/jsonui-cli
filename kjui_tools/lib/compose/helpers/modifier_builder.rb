@@ -760,8 +760,17 @@ module KjuiTools
           gate = enabled_expression(json_data)
           return nil if gate.nil?
 
-          disabled = ResourceResolver.process_color(colour, required_imports)
-          gate == 'false' ? ->(_base) { disabled } : ->(base) { "if (#{gate}) #{base} else #{disabled}" }
+          ->(base) {
+            disabled = disabled_colour(colour, base, required_imports)
+            gate == 'false' ? disabled : "if (#{gate}) #{base} else #{disabled}"
+          }
+        end
+
+        # A disabledBackground as a colour: a bound one with no value is none, and `base`, what is drawn without one,
+        # stays (ResourceResolver's own fallback is Color.Unspecified, which draws nothing). The composables that take
+        # disabledBackgroundColor read Unspecified as none themselves.
+        def self.disabled_colour(colour, base, required_imports)
+          ResourceResolver.process_color(colour, required_imports).sub(/\?: Color\.Unspecified\z/) { "?: #{base}" }
         end
 
         # A TextField's / TextView's / SelectBox's disabledBackground as its composable's
