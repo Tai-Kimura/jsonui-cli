@@ -53,6 +53,10 @@
 # declared is red as before. Added 2026-11-16 for the v2.5.46 hotfix, cut while
 # a v2.5.47 commit already sat on a branch: the off-tag check had no way to say
 # "this one is meant", and the gate is not loosened by tagging over a red.
+# A commit that the release carries under another patch-id is declared here too:
+# a cherry-pick whose generated files (manifest, lineage) were made again is not
+# the same patch, so its original is off the tag. Its reason is
+# "superseded by <sha on the tag>" (v2.6.27: 8c31878b2, superseded by 7e9438b41).
 #
 # <remote-branch> (default: <branch>) is the branch on <remote> that must be an
 # ancestor of the tag. Pass it when the release was assembled on a worktree
