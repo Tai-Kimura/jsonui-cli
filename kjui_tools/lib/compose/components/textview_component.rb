@@ -50,9 +50,12 @@ module KjuiTools
 
           args = []
           args << "text = #{placeholder}"
-          if color
-            args << "color = #{Helpers::ResourceResolver.process_color(color, required_imports)}"
-          end
+          # No hintColor takes TextField's default (ticket
+          # kjui-textview-hint-without-hintcolor-takes-material-default):
+          # Material's own placeholder colour is another one, and a third while
+          # disabled.
+          required_imports&.add(:configuration) unless color
+          args << "color = #{color ? Helpers::ResourceResolver.process_color(color, required_imports) : 'Configuration.TextField.defaultPlaceholderColor'}"
           hint_drawn = size ? Helpers::FontScale.wrap(Helpers::BoundValue.sp(size), json_data, required_imports) : nil
           args << "fontSize = #{hint_drawn}" if size
           args << "letterSpacing = #{Helpers::FontScale.letter_spacing(json_data, required_imports)}" if size
@@ -84,8 +87,6 @@ module KjuiTools
             required_imports&.add(:local_text_style)
             args << "style = LocalTextStyle.current.copy(lineHeight = #{Helpers::FontScale.line_height(json_data, required_imports, font: hint_drawn)})"
           end
-
-          return "\n" + indent("placeholder = { Text(#{placeholder}) },", depth + 1) if args.length == 1
 
           code = "\n" + indent("placeholder = {", depth + 1)
           code += "\n" + indent("Text(", depth + 2)

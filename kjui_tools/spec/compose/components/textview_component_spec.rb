@@ -67,13 +67,13 @@ RSpec.describe KjuiTools::Compose::Components::TextViewComponent do
     it 'generates TextField with placeholder' do
       json_data = { 'type' => 'TextView', 'placeholder' => 'Enter text here' }
       result = described_class.generate(json_data, 0, required_imports)
-      expect(result).to include('placeholder = { Text("Enter text here") }')
+      expect(result).to match(/placeholder = \{\s+Text\(\s+text = "Enter text here",\s+color = Configuration\.TextField\.defaultPlaceholderColor\s+\)/)
     end
 
     it 'generates TextField with hint as placeholder' do
       json_data = { 'type' => 'TextView', 'hint' => 'Type something' }
       result = described_class.generate(json_data, 0, required_imports)
-      expect(result).to include('placeholder = { Text("Type something") }')
+      expect(result).to include('text = "Type something"')
     end
 
     it 'generates TextField with cornerRadius' do
@@ -582,8 +582,14 @@ RSpec.describe KjuiTools::Compose::Components::TextViewComponent, 'hintAttribute
     expect(field('hintFontSize' => 14, 'hintLineHeightMultiple' => 1.4)).not_to include('19.5999')
   end
 
-  it 'keeps the one-liner when nothing styles the hint' do
-    expect(field({})).to include('placeholder = { Text("Write here") },')
+  # jsonui-cli ticket kjui-textview-hint-without-hintcolor-takes-material-default: as a TextField's hint.
+  it 'takes the default placeholder colour when nothing colours the hint' do
+    default = 'color = Configuration.TextField.defaultPlaceholderColor'
+    [{}, { 'enabled' => false }, { 'editable' => false }, { 'hintFontSize' => 14 }].each { |extra| expect(field(extra)).to include(default) }
+    expect(required_imports).to include(:configuration)
+    [{ 'hintColor' => '#999999' }, { 'hintAttributes' => { 'fontColor' => '#999999' } }].each do |extra|
+      expect(field(extra)).not_to include(default)
+    end
   end
 
   # Regression: sjui-kjui-textview-enabled-binding-gaps-after-common-enabled-fix
