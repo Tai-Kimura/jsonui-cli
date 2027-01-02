@@ -84,6 +84,7 @@ RSpec.describe 'kjui codegen: a paging Collection draws a page per cell of every
     // The screen's ViewModel: the pager writes the page it shows back here.
     class ScreenModel { val written = mutableListOf<Map<String, Any>>(); fun updateData(updates: Map<String, Any>) { written += updates } }
     inline fun <T> remember(calculation: () -> T): T = calculation()
+    inline fun <T> key(vararg keys: Any?, block: () -> T): T = block()
     // KotlinJsonUI CollectionScrollMemory, transcribed (kjui-collection-
     // scrollto-ignored-after-visibility-gone): no provider here, so the
     // first-draw rule.
@@ -207,7 +208,9 @@ RSpec.describe 'kjui codegen: a paging Collection draws a page per cell of every
 
   # The bound pager's two effects are the text since
   # kjui-paging-collection-interrupted-tab-animation-stays-between-pages (the
-  # describes below): through 2.6.27 a scroll that was cut told nothing.
+  # describes below): through 2.6.27 a scroll that was cut told nothing. The
+  # state is a new one when the pages go and come, since
+  # kjui-generated-pager-loses-bound-page-when-pages-go-to-zero.
   it 'one declared section: the emit it always had (the faces carousel shape)' do
     node = { 'type' => 'Collection', 'id' => 'carousel', 'layout' => 'horizontal', 'paging' => true, 'items' => '@{cards}',
              'currentPage' => '@{currentPage}', 'itemSpacing' => 8, 'sections' => [{ 'cell' => 'card_cell' }],
@@ -215,19 +218,16 @@ RSpec.describe 'kjui codegen: a paging Collection draws a page per cell of every
     %i[info debug warn].each { |m| allow(KjuiTools::Core::Logger).to receive(m) }
     expect(KjuiTools::Compose::Components::CollectionComponent.generate(node, 1, Set.new, nil)).to eq(<<~'KOTLIN'.chomp.gsub(/^/, '    '))
       val pageCount = data.cards?.sections?.firstOrNull()?.cells?.data?.size ?: 0
-      val pagerState = rememberPagerState(initialPage = (data.currentPage).coerceIn(0, (pageCount - 1).coerceAtLeast(0))) { pageCount }
-      var programmaticScroll by remember { mutableStateOf<String?>(null) }
-      val pageAsked = remember { arrayOfNulls<Int>(1) }
+      val pagerState = key(pageCount == 0) { rememberPagerState(initialPage = (data.currentPage).coerceIn(0, (pageCount - 1).coerceAtLeast(0))) { pageCount } }
+      var programmaticScroll by remember(pagerState) { mutableStateOf<String?>(null) }
+      val pageAsked = remember(pagerState) { arrayOfNulls<Int>(1) }
       LaunchedEffect(data.currentPage, pageCount) {
+          if (pageCount == 0) return@LaunchedEffect
           val askedBefore = pageAsked[0]
-          pageAsked[0] = if (pageCount == 0) null else data.currentPage
-          if (pageCount == 0) {
-              if (programmaticScroll == "currentPage") programmaticScroll = null
-              return@LaunchedEffect
-          }
+          pageAsked[0] = data.currentPage
           if (askedBefore == data.currentPage && programmaticScroll == "scrollTo") return@LaunchedEffect
           val target = data.currentPage.coerceIn(0, pageCount - 1)
-          if (pagerState.currentPage != target || programmaticScroll != null || (askedBefore == null && pagerState.currentPageOffsetFraction != 0f)) {
+          if (pagerState.currentPage != target || programmaticScroll != null) {
               programmaticScroll = "currentPage"
               try {
                   pagerState.stopScroll()
@@ -352,10 +352,9 @@ RSpec.describe 'kjui codegen: a bound pager tells a change once and does not can
   end
 
   it 'names the leg that scrolls, and releases the flag when the pager rests' do
-    expect(code).to include('var programmaticScroll by remember { mutableStateOf<String?>(null) }')
+    expect(code).to include('var programmaticScroll by remember(pagerState) { mutableStateOf<String?>(null) }')
     expect(effect.gsub(/\s+/, ' ')).to include(scroll_of('currentPage', 'target'))
-    expect(effect).to include('if (pagerState.currentPage != target || programmaticScroll != null || ' \
-                              '(askedBefore == null && pagerState.currentPageOffsetFraction != 0f)) {')
+    expect(effect).to include('if (pagerState.currentPage != target || programmaticScroll != null) {')
   end
 
   it 'the file KotlinJsonUI runs is what the generator emits' do
@@ -378,7 +377,7 @@ RSpec.describe 'kjui codegen: a bound pager tells a change once and does not can
     write = lines.index { |l| l.include?('if (data.page != pagerState.currentPage) viewModel.updateData(mapOf("page" to pagerState.currentPage))') }
     call = lines.index { |l| l.include?('pageChangeHandler?.invoke(pagerState.currentPage)') }
     expect([write, call]).to all(be > released)
-    expect(code).to include('var pageTold by remember { mutableStateOf(pagerState.currentPage) }')
+    expect(code).to include('var pageTold by remember(pagerState) { mutableStateOf(pagerState.currentPage) }')
     expect(effect).to match(/if \(pagerState\.currentPage != pageTold \|\| offBound\) \{\s+pageTold = pagerState\.currentPage\s+pageChangeHandler/)
   end
 
@@ -393,8 +392,22 @@ RSpec.describe 'kjui codegen: a bound pager tells a change once and does not can
 
   it 'waits for the pages: a page bound before they exist is scrolled to when they arrive' do
     expect(effect.lines.first).to include('LaunchedEffect(data.page, pageCount) {')
-    # With no pages no scroll takes the flag over, so the one this effect left is released.
-    expect(effect).to match(/if \(pageCount == 0\) \{\s+if \(programmaticScroll == "currentPage"\) programmaticScroll = null\s+return@LaunchedEffect\s+\}/)
+    expect(effect.lines[1]).to include('if (pageCount == 0) return@LaunchedEffect')
+  end
+
+  # kjui-generated-pager-loses-bound-page-when-pages-go-to-zero: with no pages a
+  # pager that kept its state fell to page 0, which was written back and told.
+  # (Run on real Compose: KotlinJsonUI's PagerInterruptedScrollTest.)
+  it 'takes a new state when the pages go and when they come, and all it remembers with it' do
+    scrolled = emit('currentPage' => '@{page}', 'onPageChanged' => '@{onPage}', 'scrollTo' => '@{target}', 'cellIdProperty' => 'id')
+    expect(scrolled).to include('val pagerState = key(pageCount == 0) { rememberPagerState(initialPage = (data.page)')
+    expect(scrolled).to include('val scrollToScope = key(pagerState) { rememberCoroutineScope() }')
+    %w[programmaticScroll pageTold pageAsked].each { |name| expect(scrolled).to match(/va[lr] #{name} (by|=) remember\(pagerState\) \{/) }
+    expect(emit('onPageChanged' => '@{onPage}')).to include('val pagerState = key(pageCount == 0) { rememberPagerState { pageCount } }')
+    # Control: with no leg nothing is written or told, and the pager is as it was.
+    plain = emit('scrollTo' => '@{target}', 'cellIdProperty' => 'id')
+    expect(plain).to include('val pagerState = rememberPagerState { pageCount }')
+    expect(plain).to include('val scrollToScope = rememberCoroutineScope()')
   end
 
   it 'without currentPage bound: the callback hears a change, not the appearance page' do

@@ -13,6 +13,7 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -56,22 +57,19 @@ fun PageCellView(viewModel: PageCellViewModel, modifier: Modifier = Modifier) {
 @Composable
 fun GeneratedPager(data: GeneratedPagerData, viewModel: GeneratedPagerViewModel) {
     val pageCount = data.items?.sections?.firstOrNull()?.cells?.data?.size ?: 0
-    val pagerState = rememberPagerState(initialPage = (data.currentPage).coerceIn(0, (pageCount - 1).coerceAtLeast(0))) { pageCount }
-    var programmaticScroll by remember { mutableStateOf<String?>(null) }
+    val pagerState = key(pageCount == 0) { rememberPagerState(initialPage = (data.currentPage).coerceIn(0, (pageCount - 1).coerceAtLeast(0))) { pageCount } }
+    var programmaticScroll by remember(pagerState) { mutableStateOf<String?>(null) }
     val pageChangeHandler by rememberUpdatedState(data.onPage)
-    var pageTold by remember { mutableStateOf(pagerState.currentPage) }
-    val pageAsked = remember { arrayOfNulls<Int>(1) }
+    var pageTold by remember(pagerState) { mutableStateOf(pagerState.currentPage) }
+    val pageAsked = remember(pagerState) { arrayOfNulls<Int>(1) }
     LaunchedEffect(data.currentPage, pageCount) {
+        if (pageCount == 0) return@LaunchedEffect
         val askedBefore = pageAsked[0]
-        pageAsked[0] = if (pageCount == 0) null else data.currentPage
-        if (pageCount == 0) {
-            if (programmaticScroll == "currentPage") programmaticScroll = null
-            return@LaunchedEffect
-        }
+        pageAsked[0] = data.currentPage
         if (askedBefore == data.currentPage && programmaticScroll == "scrollTo") return@LaunchedEffect
         val target = data.currentPage.coerceIn(0, pageCount - 1)
         var byFinger = false
-        if (pagerState.currentPage != target || programmaticScroll != null || (askedBefore == null && pagerState.currentPageOffsetFraction != 0f)) {
+        if (pagerState.currentPage != target || programmaticScroll != null) {
             programmaticScroll = "currentPage"
             try {
                 pagerState.stopScroll()
@@ -98,7 +96,7 @@ fun GeneratedPager(data: GeneratedPagerData, viewModel: GeneratedPagerViewModel)
     }
     val scrollToMemory = LocalCollectionScrollMemory.current
     val scrollToArmed = remember { mutableStateOf(scrollToMemory?.isRequestOnEntry("pager", data.target) == true) }
-    val scrollToScope = rememberCoroutineScope()
+    val scrollToScope = key(pagerState) { rememberCoroutineScope() }
     val scrollToLanding = remember { arrayOfNulls<kotlinx.coroutines.Job>(1) }
     val scrollToDebug = (androidx.compose.ui.platform.LocalContext.current.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
     LaunchedEffect(data.target) {

@@ -726,7 +726,10 @@ module KjuiTools
           else
             code = indent('val scrollToArmed = remember { mutableStateOf(false) }', depth) + "\n"
           end
-          code += indent('val scrollToScope = rememberCoroutineScope()', depth) + "\n"
+          # A pager with legs takes a new state when its pages go: a landing on
+          # the old one ends there, with its scope, and tells nothing.
+          scope = pager_legs ? 'key(pagerState) { rememberCoroutineScope() }' : 'rememberCoroutineScope()'
+          code += indent("val scrollToScope = #{scope}", depth) + "\n"
           code += indent('val scrollToLanding = remember { arrayOfNulls<kotlinx.coroutines.Job>(1) }', depth) + "\n"
           if target != :flow && !only_non_lazy
             code += indent('val scrollToDebug = (androidx.compose.ui.platform.LocalContext.current.applicationInfo.flags and ' \
@@ -2396,12 +2399,28 @@ module KjuiTools
             code += indent("val pageCount = 0", depth) + "\n"
           end
 
-          # PagerState
-          if page_prop
-            code += indent("val pagerState = rememberPagerState(initialPage = (data.#{page_prop}).coerceIn(0, (pageCount - 1).coerceAtLeast(0))) { pageCount }", depth) + "\n"
-          else
-            code += indent("val pagerState = rememberPagerState { pageCount }", depth) + "\n"
-          end
+          pager_legs = (page_prop || page_callback_prop) && { page_prop: page_prop, handled: !page_callback_prop.nil?,
+                                                              page_callback: page_callback_prop, node: json_data }
+
+          # PagerState. No pages is no page change: with none, a pager that
+          # keeps its state falls to page 0, which was written to the bound
+          # page and told, and the page that was selected was lost at every
+          # reload that empties the list first
+          # (kjui-generated-pager-loses-bound-page-when-pages-go-to-zero;
+          # through jsonui-cli 2.6.28). So the state is a new one when the
+          # pages go and when they come (`key`), as KotlinJsonUI Dynamic's is:
+          # it appears on the bound page, clamped to the new count, and an
+          # appearance is told to no one. What the legs below remember is
+          # remembered for that state. (Without legs nothing is told, and the
+          # pager is left as it was.)
+          state = if page_prop
+                    "rememberPagerState(initialPage = (data.#{page_prop}).coerceIn(0, (pageCount - 1).coerceAtLeast(0))) { pageCount }"
+                  else
+                    'rememberPagerState { pageCount }'
+                  end
+          state = "key(pageCount == 0) { #{state} }" if pager_legs
+          required_imports&.add(:compose_key) if pager_legs
+          code += indent("val pagerState = #{state}", depth) + "\n"
 
           # Sync data binding -> pager. While this programmatic scroll is in
           # flight the pager -> VM leg below stays quiet: the pager's
@@ -2427,41 +2446,31 @@ module KjuiTools
           # outlive the composition they start in, and through 1.9.5 they
           # called the handler the data held then — a handler the ViewModel
           # set after the pager appeared was never called (measured).
-          pager_legs = (page_prop || page_callback_prop) && { page_prop: page_prop, handled: !page_callback_prop.nil?,
-                                                              page_callback: page_callback_prop, node: json_data }
           if pager_legs
             required_imports&.add(:programmatic_scroll)
-            code += indent("var programmaticScroll by remember { mutableStateOf<String?>(null) }", depth) + "\n"
+            code += indent("var programmaticScroll by remember(pagerState) { mutableStateOf<String?>(null) }", depth) + "\n"
           end
           if page_callback_prop
             required_imports&.add(:remember_updated_state)
             code += indent("val pageChangeHandler by rememberUpdatedState(data.#{page_callback_prop})", depth) + "\n"
-            code += indent("var pageTold by remember { mutableStateOf(pagerState.currentPage) }", depth) + "\n"
+            code += indent("var pageTold by remember(pagerState) { mutableStateOf(pagerState.currentPage) }", depth) + "\n"
           end
           #
           # A scroll that was cut is taken over, wherever the pager is
           # (`programmaticScroll != null`): `currentPage` is the target again
-          # before the pager is back on it. Two exceptions: with no pages there
-          # is nothing to take over with, and the flag this effect left is
-          # released; and a page count that changes in a scrollTo's landing is
-          # no request for the bound page (`pageAsked`).
-          # Pages that come back after there were none (`askedBefore == null`)
-          # find the offset of the scroll they went away in, on page 0: that
-          # offset is scrolled out too. Only then — an offset at any other time
-          # is a finger's drag or its fling, which is not this effect's.
+          # before the pager is back on it. One exception: a page count that
+          # changes in a scrollTo's landing is no request for the bound page
+          # (`pageAsked`). With no pages there is nothing to scroll to, and
+          # nothing to write back.
           if page_prop
-            code += indent("val pageAsked = remember { arrayOfNulls<Int>(1) }", depth) + "\n"
+            code += indent("val pageAsked = remember(pagerState) { arrayOfNulls<Int>(1) }", depth) + "\n"
             code += indent("LaunchedEffect(data.#{page_prop}, pageCount) {", depth) + "\n"
+            code += indent("if (pageCount == 0) return@LaunchedEffect", depth + 1) + "\n"
             code += indent("val askedBefore = pageAsked[0]", depth + 1) + "\n"
-            code += indent("pageAsked[0] = if (pageCount == 0) null else data.#{page_prop}", depth + 1) + "\n"
-            code += indent("if (pageCount == 0) {", depth + 1) + "\n"
-            code += indent('if (programmaticScroll == "currentPage") programmaticScroll = null', depth + 2) + "\n"
-            code += indent("return@LaunchedEffect", depth + 2) + "\n"
-            code += indent("}", depth + 1) + "\n"
+            code += indent("pageAsked[0] = data.#{page_prop}", depth + 1) + "\n"
             code += indent("if (askedBefore == data.#{page_prop} && programmaticScroll == \"scrollTo\") return@LaunchedEffect", depth + 1) + "\n"
             code += indent("val target = data.#{page_prop}.coerceIn(0, pageCount - 1)", depth + 1) + "\n"
-            code += pager_programmatic_scroll('pagerState.animateScrollToPage(target)', 'pagerState.currentPage != target || programmaticScroll != null || ' \
-                                              '(askedBefore == null && pagerState.currentPageOffsetFraction != 0f)',
+            code += pager_programmatic_scroll('pagerState.animateScrollToPage(target)', 'pagerState.currentPage != target || programmaticScroll != null',
                                               pager_legs, 'currentPage', depth + 1)
             code += indent("}", depth) + "\n"
           end
