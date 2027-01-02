@@ -10,7 +10,6 @@ JSONUI_REQUIRE_ANDROID_GRADLE set. Records go under tmp_path (JSONUI_TEST_VERIFY
 from __future__ import annotations
 
 import json
-import re
 import subprocess
 from pathlib import Path
 
@@ -51,9 +50,9 @@ def _verify(app):
 def _offline_gap(pair) -> str | None:
     """The first coordinate Gradle could not find offline, from the pair's Gradle log, if that is why it failed."""
     for note in pair.notes or []:
-        m = re.search(r"No cached version of (\S+) available for offline mode", note)
-        if m:
-            return m.group(1)
+        gap = native._gap_in(note)
+        if gap:
+            return gap
     return None
 
 
@@ -94,3 +93,26 @@ def test_register_twice(app, tmp_path):
 
     assert _status(app) == []
     assert list((tmp_path / "base" / "_tmp").iterdir()) == []
+
+
+@pytest.mark.parametrize("pin, lacks", [
+    ({"AGP": "8.13.999"}, "com.android.application:com.android.application.gradle.plugin:8.13.999"),
+    ({"KOTLIN": "2.2.999"}, "org.jetbrains.kotlin.android:org.jetbrains.kotlin.android.gradle.plugin:2.2.999"),
+    ({"MAIN_LIBS": [("com.squareup.okhttp3/okhttp", "4.999.0")]}, "com.squareup.okhttp3:okhttp:4.999.0"),
+    ({"ANDROID_ALL": "15-robolectric-0"}, "org.robolectric:android-all-instrumented:15-robolectric-0"),
+], ids=["agp", "kotlin", "library", "android-all"])
+def test_what_the_gradle_cache_lacks_is_named(tmp_path, monkeypatch, pin, lacks):
+    """06 §19.3: a pinned version no cache has stops the project with its coordinate and how to fill the cache."""
+    for name, value in pin.items():
+        monkeypatch.setattr(native, name, value)
+    monkeypatch.delenv(native.ONLINE, raising=False)
+    monkeypatch.setenv("JSONUI_REQUIRE_ANDROID_GRADLE", "1")
+    if "AGP" in pin:   # its aapt2 is looked for before Gradle is asked
+        aapt2 = tmp_path / "cache" / "com.android.tools.build" / "aapt2" / f"{pin['AGP']}-0"
+        aapt2.mkdir(parents=True)
+        monkeypatch.setattr(native, "GRADLE_CACHE", tmp_path / "cache")
+    root = native.copy_app(tmp_path / "app")
+    with pytest.raises(pytest.fail.Exception) as stopped:
+        native.android_project(root)
+    assert str(stopped.value) == (f"the Gradle cache lacks {lacks} — run test_verify_run_executes_android.py once with "
+                                  f"{native.ONLINE}=1")

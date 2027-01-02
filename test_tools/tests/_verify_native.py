@@ -8,6 +8,7 @@ A missing tool skips, or fails when CI or the platform's JSONUI_REQUIRE_* variab
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -96,8 +97,45 @@ def gradle_dist() -> Path | None:
     return None
 
 
-def _cached(group_artifact: str, version: str) -> bool:
-    return (GRADLE_CACHE / group_artifact / version).is_dir()
+#: Resolves what the project's build and its tests take, and nothing else (no compile).
+RESOLVE = """allprojects { p ->
+    if (p.path != ':app') return
+    p.tasks.register('jsonuiResolve') {
+        doLast {
+            ['debugCompileClasspath', 'debugRuntimeClasspath', 'debugUnitTestCompileClasspath',
+             'debugUnitTestRuntimeClasspath', 'robolectricRuntime'].each { name ->
+                p.configurations.getByName(name).incoming.artifactView {
+                    attributes { attribute(Attribute.of('artifactType', String), 'jar') }
+                }.files.files
+            }
+        }
+    }
+}
+"""
+
+
+def _gap_in(out: str) -> str | None:
+    """The first coordinate Gradle's output says it does not have offline."""
+    m = (re.search(r"could not resolve plugin artifact '([^']+)'", out)
+         or re.search(r"No cached version of (\S+) available for offline mode", out)
+         or re.search(r"Could not download \S+ \((\S+)\)", out))
+    return m.group(1) if m else None
+
+
+def _offline_gap(android: Path) -> str | None:
+    """What Gradle --offline lacks for this project, by asking Gradle; None when it resolves everything.
+
+    Not by looking for the files: Gradle drops a .pom it has not read for a while and goes on from what it parsed of it,
+    so a plugin whose marker has no file left still resolves (2027-01-02: AGP 8.13.2, and the whole test passed)."""
+    init = android / ".gradle" / "jsonui-resolve.init.gradle"   # in .gitignore
+    init.parent.mkdir(exist_ok=True)
+    init.write_text(RESOLVE, encoding="utf-8")
+    run = subprocess.run([str(android / "gradlew"), "--no-daemon", "--console=plain", "-I", str(init), ":app:jsonuiResolve"],
+                         cwd=android, capture_output=True, text=True)
+    if run.returncode == 0:
+        return None
+    out = run.stdout + run.stderr
+    return _gap_in(out) or "something (Gradle: " + " ".join(out.partition("* What went wrong:")[2].split())[:400] + ")"
 
 
 def _jdk_major(home: Path) -> str:
@@ -123,11 +161,10 @@ def jdk17() -> Path | None:
 
 def android_project(app: Path) -> None:
     """Gradle's files in app/android (06 section 19.3). A missing Android SDK, Gradle distribution, JDK 17, AGP,
-    Kotlin or TEST_LIBS jar skips or fails (JSONUI_REQUIRE_ANDROID_GRADLE). With JSONUI_VERIFY_NATIVE_ONLINE=1 the
-    cache is not checked and gradlew goes without --offline (the one run that fills the cache)."""
+    Kotlin or TEST_LIBS jar skips or fails (JSONUI_REQUIRE_ANDROID_GRADLE). With JSONUI_VERIFY_NATIVE_ONLINE=1
+    Gradle is not asked and gradlew goes without --offline (the one run that fills the cache)."""
     need = "JSONUI_REQUIRE_ANDROID_GRADLE"
     online = os.environ.get(ONLINE) == "1"
-    check_cache = not online
     sdk = android_sdk()
     if sdk is None or not (sdk / "platforms" / f"android-{COMPILE_SDK}").is_dir():
         _missing(f"no Android SDK with platforms/android-{COMPILE_SDK}", need)
@@ -137,18 +174,9 @@ def android_project(app: Path) -> None:
     java = jdk17()
     if java is None:
         _missing("no JDK 17 (JAVA_HOME, or /opt/homebrew/opt/openjdk@17)", need)
-    for artifact, version in (() if not check_cache else (("com.android.tools.build/gradle", AGP),
-                              ("com.android.application/com.android.application.gradle.plugin", AGP))):
-        if not _cached(artifact, version):
-            _missing(f"{artifact.split('/')[1]}:{version} is not in the Gradle cache", need)
-    if check_cache and not any((GRADLE_CACHE / "com.android.tools.build" / "aapt2").glob(f"{AGP}-*")):
+    # taken while the app is built, which the question to Gradle below does not do
+    if not online and not any((GRADLE_CACHE / "com.android.tools.build" / "aapt2").glob(f"{AGP}-*")):
         _missing(f"aapt2 {AGP} is not in the Gradle cache", need)
-    if check_cache and not _cached("org.jetbrains.kotlin/kotlin-gradle-plugin", KOTLIN):
-        _missing(f"org.jetbrains.kotlin:kotlin-gradle-plugin:{KOTLIN} is not in the Gradle cache", need)
-    for artifact, version in ([*TEST_LIBS, *MAIN_LIBS, REFLECT, ("org.robolectric/robolectric", ROBOLECTRIC),
-                               ("org.robolectric/android-all-instrumented", ANDROID_ALL)] if check_cache else []):
-        if not _cached(artifact, version):
-            _missing(f"{artifact}:{version} is not in the Gradle cache", need)
     a = app / "android"
     (a / "app").mkdir(parents=True, exist_ok=True)
     (a / "settings.gradle.kts").write_text(
@@ -209,6 +237,9 @@ def android_project(app: Path) -> None:
     gradlew.write_text(f'#!/bin/sh\nexport JAVA_HOME="{java}"\nexec "{dist}/bin/gradle"{offline} "$@"\n', encoding="utf-8")
     gradlew.chmod(0o755)
     (a / ".gitignore").write_text(IGNORE, encoding="utf-8")
+    gap = None if online else _offline_gap(a)
+    if gap:
+        _missing(f"the Gradle cache lacks {gap} — run test_verify_run_executes_android.py once with {ONLINE}=1", need)
 
 
 def ios_package(app: Path) -> None:
