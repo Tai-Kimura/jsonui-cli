@@ -1995,12 +1995,6 @@
       ]
     },
     {
-      "fixture": "TextField/disabledBackground__static",
-      "platforms": [
-        "web"
-      ]
-    },
-    {
       "fixture": "TextField/fieldPadding__static",
       "platforms": [
         "ios"
@@ -2189,12 +2183,6 @@
       "platforms": [
         "android",
         "ios",
-        "web"
-      ]
-    },
-    {
-      "fixture": "TextView/disabledBackground__static",
-      "platforms": [
         "web"
       ]
     },
@@ -2829,6 +2817,18 @@
       "platforms": [
         "android",
         "ios",
+        "web"
+      ]
+    },
+    {
+      "fixture": "common/disabledBackground_on_TextField__static",
+      "platforms": [
+        "web"
+      ]
+    },
+    {
+      "fixture": "common/disabledBackground_on_TextView__static",
+      "platforms": [
         "web"
       ]
     },
