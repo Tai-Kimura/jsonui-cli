@@ -108,7 +108,7 @@ RSpec.describe SjuiTools::SwiftUI::Binding::TextFieldBindingHandler do
       # .disabled takes Bool (read-only), so uses data. not $data.
       it 'returns disabled modifier' do
         result = handler.handle_specific_binding(component, 'enabled', '@{isEnabled}')
-        expect(result).to eq('.disabled(!data.isEnabled)')
+        expect(result).to eq('.disabled(!(data.isEnabled ?? false))')
       end
     end
 

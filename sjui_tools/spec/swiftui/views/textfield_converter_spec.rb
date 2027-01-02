@@ -392,7 +392,7 @@ RSpec.describe SjuiTools::SwiftUI::Views::TextFieldConverter do
         code = described_class.new({
           'type' => 'TextField', 'hint' => 'Test', 'enabled' => '@{isInputEnabled}'
         }).convert
-        expect(code).to include('.disabled(!data.isInputEnabled)')
+        expect(code).to include('.disabled(!(data.isInputEnabled ?? false))')
       end
     end
 

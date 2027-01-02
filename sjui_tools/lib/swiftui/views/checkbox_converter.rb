@@ -119,8 +119,7 @@ module SjuiTools
             # Enabled state
             if @component.key?('enabled')
               if is_binding?(@component['enabled'])
-                enabled_binding = extract_binding_property(@component['enabled'])
-                add_line "isEnabled: data.#{enabled_binding},"
+                add_line "isEnabled: #{tap_gate_expr(@component['enabled'])},"
               elsif @component['enabled'] == false
                 add_line "isEnabled: false,"
               end

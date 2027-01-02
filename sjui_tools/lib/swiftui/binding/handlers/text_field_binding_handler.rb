@@ -17,8 +17,7 @@ module SjuiTools
             end
           when 'enabled'
             if is_binding?(value)
-              binding = parse_binding(value, read_only: true)
-              ".disabled(!#{binding})"
+              ".disabled(!#{BindingExpression.swift_bool_expr(value[2..-2])})"
             end
           when 'secure'
             if is_binding?(value)
