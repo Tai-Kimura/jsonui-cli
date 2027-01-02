@@ -12,6 +12,7 @@ require 'react/converters/label_converter'
 require 'react/converters/button_converter'
 require 'react/converters/text_field_converter'
 require 'react/converters/text_view_converter'
+require 'react/converters/select_box_converter'
 
 # The disabled colours follow `enabled` whether it is written or bound (ticket
 # 2026-10-23-bound-enabled-disabled-colors-three-faces). A View's
@@ -29,6 +30,7 @@ module BoundEnabledDisabledColours
   SUPPORT = File.expand_path('../support', __dir__)
   BG = '#0000ff'
   FG = '#123456'
+  SELECT = { 'type' => 'SelectBox', 'width' => 60, 'height' => 40, 'items' => %w[a b], 'enabled' => '@{on}' }.freeze
   CASES = {
     # [converter, json, CSS property, the colour while enabled, the colour while disabled]
     'viewBound' => [CONV::ViewConverter, { 'type' => 'View', 'width' => 60, 'height' => 40, 'background' => '@{bg}', 'disabledBackground' => '#999999', 'enabled' => '@{on}' },
@@ -50,6 +52,13 @@ module BoundEnabledDisabledColours
     'areaFixed' => [CONV::TextViewConverter, { 'type' => 'TextView', 'width' => 60, 'height' => 40, 'background' => '#0000ff', 'disabledBackground' => '#999999', 'enabled' => '@{on}' },
                     'backgroundColor', BG, '#999999'],
     'areaColour' => [CONV::TextViewConverter, { 'type' => 'TextView', 'width' => 60, 'height' => 40, 'background' => '@{bg}', 'disabledBackground' => '@{dbg}', 'enabled' => '@{on}' },
+                     'backgroundColor', BG, '#999999'],
+    # A SelectBox's, the list and the date input (ios-android-disabledbackground-four-older-differences): read by nothing.
+    'selectFixed' => [CONV::SelectBoxConverter, SELECT.merge('background' => '#0000ff', 'disabledBackground' => '#999999'), 'backgroundColor', BG, '#999999'],
+    'selectColour' => [CONV::SelectBoxConverter, SELECT.merge('background' => '@{bg}', 'disabledBackground' => '@{dbg}'), 'backgroundColor', BG, '#999999'],
+    'selectNoBase' => [CONV::SelectBoxConverter, SELECT.merge('disabledBackground' => '#999999'), 'backgroundColor', '#ffffff', '#999999'],
+    'selectUndeclared' => [CONV::SelectBoxConverter, SELECT.merge('background' => '#0000ff'), 'backgroundColor', BG, BG],
+    'selectDate' => [CONV::SelectBoxConverter, SELECT.merge('selectItemType' => 'Date', 'background' => '#0000ff', 'disabledBackground' => '#999999'),
                      'backgroundColor', BG, '#999999'],
   }.freeze
 end
@@ -149,7 +158,8 @@ RSpec.describe 'rjui disabled colours follow a bound enabled (in a browser)' do
   end
 
   it 'the emit compiles as TypeScript', :typescript_compile do
-    elements = BoundEnabledDisabledColours::CASES.map { |id, (conv, json, _)| jsx(id, conv, json, typescript: true) }
+    # (the date input's own handlers take their parameter's type from React's JSX types, which the ambient has not)
+    elements = BoundEnabledDisabledColours::CASES.except('selectDate').map { |id, (conv, json, _)| jsx(id, conv, json, typescript: true) }
     ambient = TypeScriptCompiler::AMBIENT + <<~TS
       declare const data: Record<string, any>;
       declare const ColorManager: { cssColor(c: unknown): string ; resolveColor(c: unknown): string };

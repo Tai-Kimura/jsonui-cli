@@ -152,6 +152,12 @@ module RjuiTools
           if attributes['enabled'] == false
             classes << 'cursor-not-allowed'
           end
+          # disabledBackground on the control itself, the list's <select> and the date's <input> (both take `disabled`);
+          # without one the box keeps its background.
+          if (attributes['enabled'] == false || has_binding?(attributes['enabled'])) && (disabled_bg = attributes['disabledBackground'])
+            classes << (bound_state_color_class(disabled_bg, custom_property: '--jui-disabled-bg', prefix: 'disabled:bg') ||
+                        TailwindMapper.map_color(disabled_bg, 'disabled:bg'))
+          end
 
           finalize_classes(classes)
         end
