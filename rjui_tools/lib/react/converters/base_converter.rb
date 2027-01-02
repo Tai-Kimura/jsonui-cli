@@ -2027,6 +2027,19 @@ module RjuiTools
           "#{prefix}-[var(#{custom_property})]"
         end
 
+        # The class that draws disabledBackground while the element is disabled. A bound one rides --jui-disabled-bg, and
+        # with no value it is none: the background stays (an empty variable made the whole declaration transparent).
+        # `undeclared`: the background the control draws with none declared, when that is a colour.
+        def disabled_background_class(prefix: 'disabled:bg', undeclared: nil)
+          value = attributes['disabledBackground']
+          bound = bound_state_color_class(value, custom_property: '--jui-disabled-bg', prefix: prefix)
+          return TailwindMapper.map_color(value, prefix) unless bound
+
+          base = attributes['background'] || undeclared
+          dynamic_styles['--jui-disabled-bg'] += " ?? #{color_style_expr(base)}" if base
+          bound
+        end
+
         # A JSX attribute in CODE position: `min={…}`, `rows={…}`, `step={…}`.
         # Returns the JS expression to place inside the braces — the binding
         # reference when bound, the value's own literal spelling otherwise.

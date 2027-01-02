@@ -266,8 +266,7 @@ module RjuiTools
           # beats the base background, fixed or bound, as iOS and Android draw it.
           disabled_bg = attributes['disabledBackground']
           if disabled_bg && !attributes['enabled'].nil? && attributes['enabled'] != true
-            classes << (bound_state_color_class(disabled_bg, custom_property: '--jui-disabled-bg', prefix: 'aria-disabled:bg') ||
-                        TailwindMapper.map_color(disabled_bg, 'aria-disabled:bg'))
+            classes << disabled_background_class(prefix: 'aria-disabled:bg')
           end
 
           # Highlighted state (initial highlight).

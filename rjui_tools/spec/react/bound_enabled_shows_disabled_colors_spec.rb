@@ -60,6 +60,32 @@ module BoundEnabledDisabledColours
     'selectUndeclared' => [CONV::SelectBoxConverter, SELECT.merge('background' => '#0000ff'), 'backgroundColor', BG, BG],
     'selectDate' => [CONV::SelectBoxConverter, SELECT.merge('selectItemType' => 'Date', 'background' => '#0000ff', 'disabledBackground' => '#999999'),
                      'backgroundColor', BG, '#999999'],
+    # A bound disabledBackground with no value is none: the background stays (same ticket).
+    'viewNoneFixed' => [CONV::ViewConverter, { 'type' => 'View', 'width' => 60, 'height' => 40, 'background' => '#0000ff', 'disabledBackground' => '@{none}', 'enabled' => '@{on}' },
+      'backgroundColor', BG, BG],
+    'viewNoneBound' => [CONV::ViewConverter, { 'type' => 'View', 'width' => 60, 'height' => 40, 'background' => '@{bg}', 'disabledBackground' => '@{none}', 'enabled' => '@{on}' },
+      'backgroundColor', BG, BG],
+    'labelNoneFixed' => [CONV::LabelConverter, { 'type' => 'Label', 'text' => 'x', 'width' => 60, 'height' => 40, 'background' => '#0000ff', 'disabledBackground' => '@{none}', 'enabled' => '@{on}' },
+      'backgroundColor', BG, BG],
+    'labelNoneBound' => [CONV::LabelConverter, { 'type' => 'Label', 'text' => 'x', 'width' => 60, 'height' => 40, 'background' => '@{bg}', 'disabledBackground' => '@{none}', 'enabled' => '@{on}' },
+      'backgroundColor', BG, BG],
+    'buttonNoneFixed' => [CONV::ButtonConverter, { 'type' => 'Button', 'text' => 'Go', 'width' => 60, 'height' => 40, 'background' => '#0000ff', 'disabledBackground' => '@{none}', 'enabled' => '@{on}' },
+      'backgroundColor', BG, BG],
+    'buttonNoneBound' => [CONV::ButtonConverter, { 'type' => 'Button', 'text' => 'Go', 'width' => 60, 'height' => 40, 'background' => '@{bg}', 'disabledBackground' => '@{none}', 'enabled' => '@{on}' },
+      'backgroundColor', BG, BG],
+    'fieldNoneFixed' => [CONV::TextFieldConverter, { 'type' => 'TextField', 'width' => 60, 'height' => 40, 'background' => '#0000ff', 'disabledBackground' => '@{none}', 'enabled' => '@{on}' },
+      'backgroundColor', BG, BG],
+    'fieldNoneBound' => [CONV::TextFieldConverter, { 'type' => 'TextField', 'width' => 60, 'height' => 40, 'background' => '@{bg}', 'disabledBackground' => '@{none}', 'enabled' => '@{on}' },
+      'backgroundColor', BG, BG],
+    'areaNoneFixed' => [CONV::TextViewConverter, { 'type' => 'TextView', 'width' => 60, 'height' => 40, 'background' => '#0000ff', 'disabledBackground' => '@{none}', 'enabled' => '@{on}' },
+      'backgroundColor', BG, BG],
+    'areaNoneBound' => [CONV::TextViewConverter, { 'type' => 'TextView', 'width' => 60, 'height' => 40, 'background' => '@{bg}', 'disabledBackground' => '@{none}', 'enabled' => '@{on}' },
+      'backgroundColor', BG, BG],
+    'selectNoneFixed' => [CONV::SelectBoxConverter, { 'type' => 'SelectBox', 'items' => %w[a b], 'width' => 60, 'height' => 40, 'background' => '#0000ff', 'disabledBackground' => '@{none}', 'enabled' => '@{on}' },
+      'backgroundColor', BG, BG],
+    'selectNoneBound' => [CONV::SelectBoxConverter, { 'type' => 'SelectBox', 'items' => %w[a b], 'width' => 60, 'height' => 40, 'background' => '@{bg}', 'disabledBackground' => '@{none}', 'enabled' => '@{on}' },
+      'backgroundColor', BG, BG],
+    'selectNoneNoBase' => [CONV::SelectBoxConverter, SELECT.merge('disabledBackground' => '@{none}'), 'backgroundColor', '#ffffff', '#ffffff'],
   }.freeze
 end
 
@@ -162,7 +188,7 @@ RSpec.describe 'rjui disabled colours follow a bound enabled (in a browser)' do
     elements = BoundEnabledDisabledColours::CASES.except('selectDate').map { |id, (conv, json, _)| jsx(id, conv, json, typescript: true) }
     ambient = TypeScriptCompiler::AMBIENT + <<~TS
       declare const data: Record<string, any>;
-      declare const ColorManager: { cssColor(c: unknown): string ; resolveColor(c: unknown): string };
+      declare const ColorManager: { cssColor(c: unknown): string | undefined ; resolveColor(c: unknown): string };
       #{elements.join.scan(/ref=\{(\w+)\}/).flatten.uniq.map { |r| "declare const #{r}: any;" }.join(' ')}
       declare namespace React { type CSSProperties = { [property: string]: string | number | undefined } }
     TS
