@@ -139,7 +139,9 @@ module RjuiTools
           # Disabled state
           if attributes['enabled'] == false || attributes['enabled'].is_a?(String)
             if attributes['disabledBackground']
-              classes << "disabled:#{TailwindMapper.map_color(attributes['disabledBackground'], 'bg')}"
+              # A bound colour through a custom property, as Button's: in a class name it is no colour.
+              classes << (bound_state_color_class(attributes['disabledBackground'], custom_property: '--jui-disabled-bg', prefix: 'disabled:bg') ||
+                          TailwindMapper.map_color(attributes['disabledBackground'], 'disabled:bg'))
             else
               classes << 'disabled:bg-gray-100'
             end

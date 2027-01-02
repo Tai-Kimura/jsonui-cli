@@ -10,6 +10,8 @@ require_relative '../support/typescript_compiler'
 require 'react/converters/view_converter'
 require 'react/converters/label_converter'
 require 'react/converters/button_converter'
+require 'react/converters/text_field_converter'
+require 'react/converters/text_view_converter'
 
 # The disabled colours follow `enabled` whether it is written or bound (ticket
 # 2026-10-23-bound-enabled-disabled-colors-three-faces). A View's
@@ -39,6 +41,16 @@ module BoundEnabledDisabledColours
                      'color', FG, '#555555'],
     'buttonBound' => [CONV::ButtonConverter, { 'type' => 'Button', 'text' => 'Go', 'background' => '@{bg}', 'disabledBackground' => '#999999', 'enabled' => '@{on}', 'onClick' => '@{go}' },
                       'backgroundColor', BG, '#999999'],
+    # A text input's disabledBackground, fixed and bound (jsonui-cli ticket
+    # textfield-textview-disabledbackground-narrower-than-common): a bound one went into the class name.
+    'fieldFixed' => [CONV::TextFieldConverter, { 'type' => 'TextField', 'width' => 60, 'height' => 40, 'background' => '#0000ff', 'disabledBackground' => '#999999', 'enabled' => '@{on}' },
+                     'backgroundColor', BG, '#999999'],
+    'fieldColour' => [CONV::TextFieldConverter, { 'type' => 'TextField', 'width' => 60, 'height' => 40, 'background' => '@{bg}', 'disabledBackground' => '@{dbg}', 'enabled' => '@{on}' },
+                      'backgroundColor', BG, '#999999'],
+    'areaFixed' => [CONV::TextViewConverter, { 'type' => 'TextView', 'width' => 60, 'height' => 40, 'background' => '#0000ff', 'disabledBackground' => '#999999', 'enabled' => '@{on}' },
+                    'backgroundColor', BG, '#999999'],
+    'areaColour' => [CONV::TextViewConverter, { 'type' => 'TextView', 'width' => 60, 'height' => 40, 'background' => '@{bg}', 'disabledBackground' => '@{dbg}', 'enabled' => '@{on}' },
+                     'backgroundColor', BG, '#999999'],
   }.freeze
 end
 
@@ -67,8 +79,9 @@ RSpec.describe 'rjui disabled colours follow a bound enabled (in a browser)' do
       raise "tailwindcss: #{log}" unless st.success?
 
       renders = parts.map do |_, on, element|
-        "(() => { const data = { bg: '#{BoundEnabledDisabledColours::BG}', fg: '#{BoundEnabledDisabledColours::FG}', on: #{on}, go: () => {} }; return (#{element}); })()"
+        "(() => { const data = { bg: '#{BoundEnabledDisabledColours::BG}', dbg: '#999999', fg: '#{BoundEnabledDisabledColours::FG}', on: #{on}, go: () => {} }; return (#{element}); })()"
       end
+      refs = parts.map(&:last).join.scan(/ref=\{(\w+)\}/).flatten.uniq # a text input names a ref
       File.write(File.join(dir, 'app.jsx'), <<~JSX)
         #{ConfigurationRuntime.global_js}
         const h = (tag, props, ...kids) => {
@@ -84,6 +97,7 @@ RSpec.describe 'rjui disabled colours follow a bound enabled (in a browser)' do
           return el;
         };
         const ColorManager = { resolveColor: (c) => c, cssColor: (c) => c };
+        #{refs.map { |r| "const #{r} = {};" }.join(' ')}
         for (const el of [#{renders.join(",\n")}]) { const box = document.createElement('div'); box.style.margin = '8px'; box.append(el); document.body.append(box); }
       JSX
       log, st = Open3.capture2e(File.join(node_modules, '.bin/esbuild'), File.join(dir, 'app.jsx'), '--bundle', '--jsx-factory=h', '--outfile=' + File.join(dir, 'app.js'))
@@ -111,7 +125,7 @@ RSpec.describe 'rjui disabled colours follow a bound enabled (in a browser)' do
     end
   end
 
-  it 'draws the base colour while enabled and the disabled colour once a bound enabled is false' do
+  it 'draws the base colour while enabled and the disabled colour once a bound enabled is false', :aggregate_failures do
     HeadlessChromium.ensure!(self)
     unless tools_ready?
       reason = 'esbuild / tailwindcss / playwright are not installed under spec/support'
@@ -139,6 +153,7 @@ RSpec.describe 'rjui disabled colours follow a bound enabled (in a browser)' do
     ambient = TypeScriptCompiler::AMBIENT + <<~TS
       declare const data: Record<string, any>;
       declare const ColorManager: { cssColor(c: unknown): string ; resolveColor(c: unknown): string };
+      #{elements.join.scan(/ref=\{(\w+)\}/).flatten.uniq.map { |r| "declare const #{r}: any;" }.join(' ')}
       declare namespace React { type CSSProperties = { [property: string]: string | number | undefined } }
     TS
     expect(TypeScriptCompiler.component(*elements)).to compile_as_typescript.with_ambient(ambient)
