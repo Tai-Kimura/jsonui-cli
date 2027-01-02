@@ -7,7 +7,7 @@
     "web"
   ],
   "counts": {
-    "entries": 116,
+    "entries": 117,
     "unreviewed": 0
   },
   "entries": [
@@ -912,6 +912,21 @@
       "adjudicatedFamily": "sibling-value-active"
     },
     {
+      "fixture": "TextView/editable__false",
+      "component": "TextView",
+      "attribute": "editable",
+      "inertOn": [
+        "android",
+        "ios",
+        "web"
+      ],
+      "kind": "uniform-inert-undeclared-value",
+      "family": "untriaged",
+      "reason": "adjudicated interaction-only: a read-only text area looks like an editable one at rest on every face; what differs is whether the caret can enter. Android was active until the undeclared hint color became 888888 on both: the picture told the two apart only by Material's faded hint, not by the field (run 53278121276). Moved here from cross_effect.json, where android alone was active. Family: interaction-only.",
+      "note": "",
+      "adjudicatedFamily": "interaction-only"
+    },
+    {
       "fixture": "TextView/editable__true",
       "component": "TextView",
       "attribute": "editable",
@@ -922,10 +937,9 @@
       ],
       "kind": "uniform-inert-undeclared-value",
       "family": "untriaged",
-      "reason": "adjudicated off-face-equals-control: the control omits the attribute entirely, and the absent state IS the value this fixture writes, so the pair is structurally incapable of differing however correctly the platform implements it. true is the default state of a text area on all three platforms (the control renders an editable field), which is why the DISCRIMINATING face is editable__false — measured active on android and adjudicated in cross_effect.json this round. codegen-effect --paired at HEAD 2026-08-07 (CI's own arguments, 863 probes) reports no defect for this attribute, so the converter emits the spelling — the inert verdict is a render-stage or fixture-shape fact, not a dropped spelling. The discriminating face is the sibling fixture, which is measured and not in this queue. Family: off-face-equals-control.",
+      "reason": "adjudicated off-face-equals-control: the control omits the attribute entirely, and the absent state IS the value this fixture writes, so the pair is structurally incapable of differing however correctly the platform implements it. true is the default state of a text area on all three platforms (the control renders an editable field), and editable__false is inert on all three too since android draws an undeclared hint color 888888 whether the field is editable or not (run 53278121276; it was active on android before), so neither face has an active sibling and this one stays in the comparison. codegen-effect --paired at HEAD 2026-08-07 (CI's own arguments, 863 probes) reports no defect for this attribute, so the converter emits the spelling — the inert verdict is a render-stage or fixture-shape fact, not a dropped spelling. Family: off-face-equals-control.",
       "note": "",
-      "adjudicatedFamily": "off-face-equals-control",
-      "controlDiffExclusion": "off-face-equals-control"
+      "adjudicatedFamily": "off-face-equals-control"
     },
     {
       "fixture": "TextView/flexible__false",

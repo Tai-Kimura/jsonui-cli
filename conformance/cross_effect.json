@@ -564,16 +564,6 @@
       "note": ""
     },
     {
-      "fixture": "TextView/editable__false",
-      "platforms": {
-        "android": "active",
-        "ios": "inert",
-        "web": "inert"
-      },
-      "reason": "adjudicated platform idiom: a read-only text area is not a still-visible state on web or ios (measured on web at HEAD: both editable__true and editable__false move 0 px against the same control — the browser draws a readOnly textarea identically), while Compose restyles a non-editable field, which is why android alone is active. The codegen differential --paired reads the spelling on all three, so this is neither a dropped spelling nor a value gap; the observable is an interaction (can the caret enter), which the interactive probe owns. Family: editable-not-still-visible.",
-      "note": ""
-    },
-    {
       "fixture": "TextView/flexible__true",
       "platforms": {
         "android": "inert",

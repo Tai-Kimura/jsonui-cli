@@ -422,8 +422,12 @@ class OffFaceExclusionTest(unittest.TestCase):
         self.assertTrue(excluded, "the off-face class derived empty — sentinel drift?")
         self.assertEqual(
             held,
-            {"ScrollView/scrollBehavior__auto", "TextView/selectable__true"},
-            "the orchestrator's two holds are a consequence of the safety rule; "
+            {
+                "ScrollView/scrollBehavior__auto",
+                "TextView/editable__true",  # since android draws editable__false as its control (run 53278121276)
+                "TextView/selectable__true",
+            },
+            "the three holds are a consequence of the safety rule; "
             "if this set moved, a sibling's active assertion changed",
         )
 

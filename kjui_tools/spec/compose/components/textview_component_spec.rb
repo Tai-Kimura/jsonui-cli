@@ -592,6 +592,19 @@ RSpec.describe KjuiTools::Compose::Components::TextViewComponent, 'hintAttribute
     end
   end
 
+  # The picture of a read-only TextView is the plain one's since an undeclared hint color is the same on both, so
+  # conformance cannot see this argument go: it is held here (the Dynamic side: editableAndsIntoTheEnabledArgument).
+  it 'passes editable as enabled, and the two together as one' do
+    enabled = ->(extra) { described_class.generate({ 'type' => 'TextView' }.merge(extra), 0, Set.new)[/^\s*enabled = (.*?),?$/, 1] }
+    expect(enabled.call({})).to be_nil
+    expect(enabled.call('editable' => false)).to eq('false')
+    expect(enabled.call('editable' => true)).to eq('true')
+    expect(enabled.call('editable' => '@{canEdit}')).to eq('(data.canEdit ?: false)')
+    expect(enabled.call('editable' => '@{canEdit}', 'enabled' => '@{on}')).to eq('((data.on ?: false) && (data.canEdit ?: false))')
+    expect(enabled.call('editable' => false, 'enabled' => '@{on}')).to eq('false')
+    expect(enabled.call('editable' => '@{canEdit}', 'enabled' => false)).to eq('false')
+  end
+
   # Regression: sjui-kjui-textview-enabled-binding-gaps-after-common-enabled-fix
   # (follow-through) — the tail chunks prefixed ",\n" while the args before
   # them carried their own trailing comma, so any shape without fontColor
