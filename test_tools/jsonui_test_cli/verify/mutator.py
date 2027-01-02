@@ -74,13 +74,15 @@ class Scope:
 
 class ScopePlan(dict):
     """path -> [Scope], plus the units (in order), the per-unit reasons a unit
-    has no scope (§5.1 sentences) and the analysed files."""
+    has no scope (§5.1 sentences), the analysed files and the screen's ViewModel
+    class (§5.5; None for the app contracts)."""
 
     def __init__(self) -> None:
         super().__init__()
         self.units: list[str] = []
         self.missing: dict[str, str] = {}
         self.files: dict[str, "SourceFile"] = {}
+        self.vm_class: str | None = None
 
 
 def _implementation_paths(run: dict) -> list[str]:
@@ -209,9 +211,10 @@ def plan_scopes(job, *, repo_root=None, methods=None, targets=None, sources=None
         targets = [t for t in targets if t in selected_targets]
     plan.units = [f"method:{m}" for m in methods] + [f"helper:{t}" for t in targets]
 
+    vm_class = f'{(spec.get("metadata") or {}).get("name")}ViewModel'
+    if job.screen != "_app":
+        plan.vm_class = vm_class
     if methods:
-        name = (spec.get("metadata") or {}).get("name")
-        vm_class = f"{name}ViewModel"
         vm_path = _by_name(paths, f"{vm_class}{ext}")
         sf = load(vm_path) if vm_path else None
         if sf is None:
@@ -1944,7 +1947,7 @@ class Mutant:
     """One site as one pair sees it."""
     site: Site
     id: str
-    owner: dict                 # {"kind", "name"}
+    owner: dict                 # {"kind", "name"}: the one the record shows (§5.5); the id may be made from another
     units: dict                 # unit -> min depth
     line: int
     column: int
@@ -1985,34 +1988,45 @@ def order_key(m: Mutant) -> tuple:
     return (m.site.path.encode("utf-8"), m.line, m.column, OPERATOR_RANK[m.site.operator], m.id)
 
 
+def owners(units: dict, vm_class: str | None, rank: dict) -> tuple[dict, dict]:
+    """§5.5: (the owner the record shows, the owner the id is made from) of a site in these units. They differ where
+    the ViewModel's class is a helper too: its methods' mutants show the method, and keep the helper's id."""
+    helpers = sorted(u[len("helper:"):] for u in units if u.startswith("helper:"))
+    methods = {u[len("method:"):]: d for u, d in units.items() if u.startswith("method:")}
+    method = None
+    if methods:
+        low = min(methods.values())
+        name = min((n for n, d in methods.items() if d == low), key=lambda n: (rank.get(n, len(rank)), n))
+        method = {"kind": "method", "name": name}
+    other = next((h for h in helpers if h != vm_class), None)
+    shown = {"kind": "helper", "name": other} if other is not None else method or {"kind": "helper", "name": vm_class}
+    return shown, {"kind": "helper", "name": helpers[0]} if helpers else method
+
+
 def assign(pair_scopes: ScopePlan, sites_by_path: dict, method_order: list[str]) -> tuple[list[Mutant], bool]:
     """The pair's mutants (every site inside one of its scopes) in §5.6 order, and whether
     the 1,500 cap dropped any. method_order: the methods in run.expected order (owner ties)."""
     from .source_scan import to_record
     made: list[Mutant] = []
+    id_owner: dict[int, dict] = {}   # id() of a mutant -> the owner its id is made from
+    rank = {m: i for i, m in enumerate(method_order)}
     for path, scopes in pair_scopes.items():
         sf = pair_scopes.files.get(path)
         for s in sites_by_path.get(path, []):
             units = site_units(s, scopes)
             if not units:
                 continue
-            helpers = sorted(u for u in units if u.startswith("helper:"))
-            if helpers:
-                owner = {"kind": "helper", "name": helpers[0][len("helper:"):]}
-            else:
-                low = min(units.values())
-                names = [u[len("method:"):] for u, d in units.items() if d == low]
-                rank = {m: i for i, m in enumerate(method_order)}
-                names.sort(key=lambda n: (rank.get(n, len(rank)), n))
-                owner = {"kind": "method", "name": names[0]}
+            owner, of_id = owners(units, pair_scopes.vm_class, rank)
             line, col = to_record(sf.source, s.start)
             eline, ecol = to_record(sf.source, s.end)
             made.append(Mutant(s, "", owner, units, line, col, eline, ecol,
                                status="skipped_equivalent" if s.equivalent else None))
-    # occurrence within (path, owner, operator, before) by (line, column)
+            id_owner[id(made[-1])] = of_id
+    # occurrence within (path, the id's owner, operator, before) by (line, column)
     groups: dict[tuple, list[Mutant]] = {}
     for m in made:
-        k = (m.site.path, m.owner["kind"], m.owner["name"], m.site.operator, cut(m.site.before))
+        o = id_owner[id(m)]
+        k = (m.site.path, o["kind"], o["name"], m.site.operator, cut(m.site.before))
         groups.setdefault(k, []).append(m)
     for k, items in groups.items():
         items.sort(key=lambda m: (m.line, m.column, m.end_line, m.end_column))
