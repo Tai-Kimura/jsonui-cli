@@ -34,6 +34,13 @@ RSpec.describe 'sjui bound enabled with no value' do
     end
   end
 
+  it 'the negation of a negation is in parentheses (`!!x` is not Swift)' do
+    factory = SjuiTools::SwiftUI::ConverterFactory.new
+    code = factory.create_converter({ 'type' => 'TextField', 'id' => 'q', 'enabled' => '@{!on}' }, 0, nil, factory).convert.to_s
+    expect(code).to include('.disabled(!(!(data.on ?? false)))')
+    expect(code).not_to include('!!')
+  end
+
   it 'a Bool the data declares as one is read bare, as before' do
     allow(SjuiTools::SwiftUI::Binding::BindingExpression).to receive(:non_optional?).and_return(true)
     { 'Button' => 'isEnabled: data.on', 'TextField' => '.disabled(!data.on)', 'CheckBox' => 'isEnabled: data.on,' }.each do |part, line|

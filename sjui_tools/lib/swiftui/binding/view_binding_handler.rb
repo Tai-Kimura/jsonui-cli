@@ -42,6 +42,12 @@ module SjuiTools
           end
         end
 
+        # `.disabled` for a bound `enabled`: no value is disabled. A negated one in parentheses, as `!!x` is not Swift.
+        def disabled_modifier(value)
+          enabled = BindingExpression.swift_bool_expr(value[2..-2])
+          ".disabled(!#{enabled.start_with?('!') ? "(#{enabled})" : enabled})"
+        end
+
         # Check if a value is a binding expression
         def is_binding?(value)
           value.is_a?(String) && value.start_with?('@{') && value.end_with?('}')

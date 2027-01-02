@@ -14,7 +14,7 @@ module SjuiTools
             nil
           when 'enabled'
             if is_binding?(value)
-              ".disabled(!#{BindingExpression.swift_bool_expr(value[2..-2])})"
+              disabled_modifier(value)
             end
           when 'fontColor'
             if is_binding?(value)
