@@ -90,6 +90,54 @@ RSpec.describe 'sjui disabled colours follow a bound enabled' do
     end
   end
 
+  # A Label writes its own background line too, and had left disabledBackground out of it.
+  it 'a Label: the background is a choice by the binding, the disabled colour alone for a literal false' do
+    expect(label('background' => '#0000FF', 'disabledBackground' => '#999999', 'enabled' => '@{on}')).to include(".background(#{choice(base_bg, grey)})")
+    expect(label('disabledBackground' => '#999999', 'enabled' => '@{on}')).to include(".background(#{choice('Color.clear', grey)})")
+    expect(label('background' => '#0000FF', 'disabledBackground' => '#999999', 'enabled' => false)).to include(".background(#{grey})")
+    expect(label('background' => '#0000FF', 'disabledBackground' => '#999999')).to include(".background(#{base_bg})")
+  end
+
+  # jsonui-cli ticket textfield-textview-disabledbackground-narrower-than-common: both text inputs build their own
+  # background and had left disabledBackground out.
+  describe 'a text input' do
+    def input(type, extra)
+      emit({ 'type' => type, 'id' => 'f', 'width' => 60, 'height' => 40, 'disabledBackground' => '#999999' }.merge(extra))
+    end
+
+    def drawn(type, colour) = type == 'TextField' ? ".background(#{colour})" : "backgroundColor: #{colour},"
+
+    %w[TextField TextView].each do |type|
+      it "#{type}: a bound enabled chooses, over a fixed and a bound base" do
+        expect(input(type, 'background' => '#0000FF', 'enabled' => '@{on}')).to include(drawn(type, choice(base_bg, grey)))
+        expect(input(type, 'background' => '@{bg}', 'enabled' => '@{on}')).to include(drawn(type, choice(bound_bg, grey)))
+      end
+
+      it "#{type}: a literal false takes the disabled colour alone" do
+        code = input(type, 'background' => '#0000FF', 'enabled' => false)
+        expect(code).to include(drawn(type, grey))
+        expect(code).not_to include('#0000FF')
+      end
+
+      it "#{type}: not disabled, or none declared, the base alone" do
+        expect(input(type, 'background' => '#0000FF')).to include(drawn(type, base_bg))
+        plain = emit({ 'type' => type, 'id' => 'f', 'background' => '#0000FF', 'enabled' => '@{on}' })
+        expect(plain).to include(drawn(type, base_bg))
+      end
+    end
+
+    it 'no base: the other side is what the input draws without a background' do
+      expect(input('TextField', 'enabled' => '@{on}')).to include(drawn('TextField', choice('Color.clear', grey)))
+      expect(input('TextView', 'enabled' => '@{on}')).to include(drawn('TextView', choice('Color(UIColor.systemBackground)', grey)))
+      expect(input('TextField', {})).not_to include('.background(')
+      expect(input('TextView', {})).not_to include('backgroundColor:')
+    end
+
+    it 'a read-only TextView is not a disabled one' do
+      expect(input('TextView', 'background' => '#0000FF', 'editable' => false)).to include(drawn('TextView', base_bg))
+    end
+  end
+
   # ⚠️ Against stubs: PressedFill / tracksPress are transcribed from SwiftJsonUI
   # PressedBackground.swift (as tap_background_is_the_pressed_background_spec
   # transcribes them), and getColor(for:) takes Any in the library — the
@@ -115,7 +163,8 @@ RSpec.describe 'sjui disabled colours follow a bound enabled' do
       view('background' => '#0000FF', 'enabled' => '@{on}', 'child' => [{ 'type' => 'Label', 'text' => 'x' }]),
       view('background' => '#0000FF', 'enabled' => '@{on}', 'tapBackground' => '#00FF00', 'onClick' => '@{go}'),
       label('fontColor' => '#123456', 'enabled' => '@{on}'),
-      label('fontColor' => '@{fg}', 'enabled' => '@{on}')
+      label('fontColor' => '@{fg}', 'enabled' => '@{on}'),
+      label('background' => '#0000FF', 'disabledBackground' => '#999999', 'enabled' => '@{on}')
     ].each do |code|
       expect(compilable_view(code, data: data, stubs: stubs)).to compile_as_swift
     end

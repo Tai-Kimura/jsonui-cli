@@ -166,8 +166,11 @@ module SjuiTools
             end
 
             # background
-            if @component['background']
-              bg_color = get_swiftui_color(@component['background'])
+            # disabledBackground while disabled, fixed or bound (disabled_aware_color); without a
+            # background the other side of the choice is TextViewWithPlaceholder's own default.
+            base_bg = @component['background'] && get_swiftui_color(@component['background'])
+            bg_color = disabled_aware_color(base_bg || 'Color(UIColor.systemBackground)')
+            if base_bg || bg_color != 'Color(UIColor.systemBackground)'
               add_line "backgroundColor: #{bg_color},"
             end
 

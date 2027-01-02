@@ -361,8 +361,9 @@ module SjuiTools
           apply_frame_size
 
           # Apply background
-          if @component['background']
-            color = get_swiftui_color(@component['background'])
+          # disabledBackground while disabled, fixed or bound (disabled_aware_color)
+          color = disabled_aware_color(@component['background'] && get_swiftui_color(@component['background']))
+          if color
             @modifier_bag.register(:background, ".background(#{color})")
           end
 

@@ -446,7 +446,8 @@ module SjuiTools
           # This ensures the background includes the padding area
           # A pressed colour (a Label with a tap and a tapBackground) replaces
           # it while the Label is pressed (background_line).
-          line = background_line(@component['background'] ? get_swiftui_color(@component['background']) : nil)
+          # disabledBackground while disabled, fixed or bound (disabled_aware_color).
+          line = background_line(disabled_aware_color(@component['background'] ? get_swiftui_color(@component['background']) : nil))
           @modifier_bag.register(:background, line) if line
 
           if @component['cornerRadius']
