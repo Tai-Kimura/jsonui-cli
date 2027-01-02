@@ -696,13 +696,14 @@ class ConformanceGeneratorRealDefinitionsTest(unittest.TestCase):
         self.assertNotIn("canTap", button)
         self.assertNotIn("onClick", button)
 
-    def test_disabledbackground_is_also_drawn_on_the_text_inputs(self):
+    def test_disabledbackground_is_also_drawn_on_the_text_inputs_a_selectbox_and_a_view(self):
         """disabledBackground's second hosts (rules.COMMON_EXTRA_HOSTS, ticket
-        textfield-textview-disabledbackground-narrower-than-common): a fixed
+        textfield-textview-disabledbackground-narrower-than-common; the SelectBox
+        and the View: ios-android-disabledbackground-four-older-differences): a fixed
         colour under a literal `enabled: false`, a bound one under a bound
         `enabled` whose value is false, on every platform."""
         entries = {f["id"]: f for f in self.manifest["fixtures"]}
-        for host in ("TextField", "TextView"):
+        for host in ("TextField", "TextView", "SelectBox", "View"):
             self.assertNotIn(f"{host}/disabledBackground__static", entries)
             for case, colour, enabled in (("static", "#FF0000", False),
                                           ("binding", "@{boundDisabledBackground}", "@{conformanceEnabled}")):
