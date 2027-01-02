@@ -9,7 +9,6 @@ require_relative 'common_attributes'
 module JsonUI
   module Generated
     # Typed attribute extraction for the `TextView` component.
-    # Overrides the common definition of: `disabledBackground`.
     module TextViewAttributes
       # Declared-attribute rows — part of the public metadata
       # contract together with `rows` / `declared?` / `alias_map`
@@ -25,8 +24,6 @@ module JsonUI
         { name: 'containerInset', kind: :raw }.freeze,
         # Data detector types
         { name: 'dataDetectorTypes', kind: :string }.freeze,
-        # Background color when disabled - hex string or color name from colors.json
-        { name: 'disabledBackground', kind: :string }.freeze,
         # The UIKit spelling of containerInset (content inset). Same accepted shapes: a single number, or an array of 1/2/4 numbers. Was declared deprecated on kotlin ("Compose Text has no edgeInset"); retracted 2026-08-05 because Label.edgeInset maps to .padding() on Compose in both the codegen and the dynamic renderer. Unimplemented on the Compose TextView path, not impossible. [accepts: number | array]
         { name: 'edgeInset', kind: :raw }.freeze,
         # Enable/disable editing. Binding supported ("@{name}").

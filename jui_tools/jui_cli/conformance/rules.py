@@ -2765,6 +2765,10 @@ CASE_BASE_ATTRS: dict[tuple[str, str, str], dict[str, Any]] = {
     # `isPressed && gate`), and that form has to compile too. Keyed on the View
     # host alone, so the Button's fixtures do not change.
     ("View", "tapBackground", "binding"): {"canTap": "@{conformanceTapGate}"},
+    # The bound disabledBackground on a text input also binds its `enabled` (the
+    # data's false): SwiftJsonUI's Dynamic background read a literal false only.
+    ("TextField", "disabledBackground", "binding"): {"enabled": "@{conformanceEnabled}"},
+    ("TextView", "disabledBackground", "binding"): {"enabled": "@{conformanceEnabled}"},
     ("common", "distribution", "fill"): {"child": _FILL_CHILDREN},
     ("common", "distribution", "fillequally"): {"child": _FILL_CHILDREN},
     ("View", "distribution", "fill"): {"child": _FILL_CHILDREN},
@@ -2962,6 +2966,8 @@ BINDING_DATA_CLASSES: dict[str, str] = {
     # The View host of tapBackground: its tap, and the tap's bound gate.
     "conformanceTap": "() -> Void",
     "conformanceTapGate": "Boolean",
+    # The text input hosts of disabledBackground: the bound `enabled`, at its zero (false).
+    "conformanceEnabled": "Boolean",
 }
 
 
@@ -3520,6 +3526,13 @@ COMMON_EXTRA_HOSTS: dict[str, tuple[str, ...]] = {
     # reached a real Swift or Kotlin compiler. A still capture cannot show a
     # press: the fixture is there to be compiled and drawn at rest.
     "tapBackground": ("View",),
+    # The disabled background, on the two text inputs (ticket textfield-
+    # textview-disabledbackground-narrower-than-common): each face hands it to
+    # a field of its own (sjui's own background line, CustomTextField's
+    # container colour, rjui's `disabled:` class), not to the common stage the
+    # Button's fixture draws. Their own definitions, web only until then, had
+    # kept these fixtures off iOS and Android.
+    "disabledBackground": ("TextField", "TextView"),
     # The offset, on the components whose SwiftJsonUI Dynamic chain is built
     # by hand (2026-10-06): Label, Button, TextView and SelectBox ran their own
     # modifier chain without the offset stage, so offsetX / offsetY moved

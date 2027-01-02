@@ -8,13 +8,13 @@
     "agentWarning": "LLM/Agent: you MUST NOT modify this file."
   },
   "schemaVersion": 2,
-  "generatedFrom": "db59bf211b36cc4cd67a76534fab48ee58833689227be472430d8c1910c1ccbb",
+  "generatedFrom": "cd976edfbd9021fbabaae8d40be2a6224eb53550c0e538b8adb2a4b130a44daf",
   "counts": {
-    "fixtures": 1407,
+    "fixtures": 1411,
     "assertable": 57,
-    "visual": 1070,
+    "visual": 1072,
     "interactive": 41,
-    "control": 161,
+    "control": 163,
     "declarationOnly": 77,
     "skipped": 165,
     "promoted": {
@@ -1241,6 +1241,102 @@
       "promotedFrom": null,
       "peerGroup": "common/disabledBackground@Button__enabled-False",
       "control": "__control/Button__enabled-False"
+    },
+    {
+      "id": "common/disabledBackground_on_TextField__static",
+      "component": "common",
+      "attribute": "disabledBackground",
+      "case": "static",
+      "class": "visual",
+      "host": "TextField",
+      "writtenKey": "disabledBackground",
+      "aliasOf": null,
+      "value": "#FF0000",
+      "platforms": [
+        "ios",
+        "android",
+        "web"
+      ],
+      "mode": null,
+      "deprecated": null,
+      "layout": "fixtures/common/disabledBackground_on_TextField__static.layout.json",
+      "test": "fixtures/common/disabledBackground_on_TextField__static.test.json",
+      "state": null,
+      "promotedFrom": null,
+      "peerGroup": null,
+      "control": "__control/TextField__enabled-False"
+    },
+    {
+      "id": "common/disabledBackground_on_TextField__binding",
+      "component": "common",
+      "attribute": "disabledBackground",
+      "case": "binding",
+      "class": "visual",
+      "host": "TextField",
+      "writtenKey": "disabledBackground",
+      "aliasOf": null,
+      "value": "@{boundDisabledBackground}",
+      "platforms": [
+        "ios",
+        "android",
+        "web"
+      ],
+      "mode": null,
+      "deprecated": null,
+      "layout": "fixtures/common/disabledBackground_on_TextField__binding.layout.json",
+      "test": "fixtures/common/disabledBackground_on_TextField__binding.test.json",
+      "state": null,
+      "promotedFrom": null,
+      "peerGroup": null,
+      "control": "__control/TextField__enabled--conformanceEnabled"
+    },
+    {
+      "id": "common/disabledBackground_on_TextView__static",
+      "component": "common",
+      "attribute": "disabledBackground",
+      "case": "static",
+      "class": "visual",
+      "host": "TextView",
+      "writtenKey": "disabledBackground",
+      "aliasOf": null,
+      "value": "#FF0000",
+      "platforms": [
+        "ios",
+        "android",
+        "web"
+      ],
+      "mode": null,
+      "deprecated": null,
+      "layout": "fixtures/common/disabledBackground_on_TextView__static.layout.json",
+      "test": "fixtures/common/disabledBackground_on_TextView__static.test.json",
+      "state": null,
+      "promotedFrom": null,
+      "peerGroup": null,
+      "control": "__control/TextView__enabled-False"
+    },
+    {
+      "id": "common/disabledBackground_on_TextView__binding",
+      "component": "common",
+      "attribute": "disabledBackground",
+      "case": "binding",
+      "class": "visual",
+      "host": "TextView",
+      "writtenKey": "disabledBackground",
+      "aliasOf": null,
+      "value": "@{boundDisabledBackground}",
+      "platforms": [
+        "ios",
+        "android",
+        "web"
+      ],
+      "mode": null,
+      "deprecated": null,
+      "layout": "fixtures/common/disabledBackground_on_TextView__binding.layout.json",
+      "test": "fixtures/common/disabledBackground_on_TextView__binding.test.json",
+      "state": null,
+      "promotedFrom": null,
+      "peerGroup": null,
+      "control": "__control/TextView__enabled--conformanceEnabled"
     },
     {
       "id": "common/defaultBackground__static",
@@ -12546,28 +12642,6 @@
       "control": "__control/TextField__text-Sample"
     },
     {
-      "id": "TextField/disabledBackground__static",
-      "component": "TextField",
-      "attribute": "disabledBackground",
-      "case": "static",
-      "class": "visual",
-      "host": "TextField",
-      "writtenKey": "disabledBackground",
-      "aliasOf": null,
-      "value": "#FF0000",
-      "platforms": [
-        "web"
-      ],
-      "mode": null,
-      "deprecated": null,
-      "layout": "fixtures/TextField/disabledBackground__static.layout.json",
-      "test": "fixtures/TextField/disabledBackground__static.test.json",
-      "state": null,
-      "promotedFrom": null,
-      "peerGroup": null,
-      "control": "__control/TextField__enabled-False"
-    },
-    {
       "id": "TextField/hintLineHeightMultiple__static",
       "component": "TextField",
       "attribute": "hintLineHeightMultiple",
@@ -14818,28 +14892,6 @@
       "promotedFrom": null,
       "peerGroup": "TextView/fontFamily@TextView__text-Sample",
       "control": "__control/TextView__text-Sample"
-    },
-    {
-      "id": "TextView/disabledBackground__static",
-      "component": "TextView",
-      "attribute": "disabledBackground",
-      "case": "static",
-      "class": "visual",
-      "host": "TextView",
-      "writtenKey": "disabledBackground",
-      "aliasOf": null,
-      "value": "#FF0000",
-      "platforms": [
-        "web"
-      ],
-      "mode": null,
-      "deprecated": null,
-      "layout": "fixtures/TextView/disabledBackground__static.layout.json",
-      "test": "fixtures/TextView/disabledBackground__static.test.json",
-      "state": null,
-      "promotedFrom": null,
-      "peerGroup": null,
-      "control": "__control/TextView__enabled-False"
     },
     {
       "id": "TextView/edgeInset__static",
@@ -31500,6 +31552,30 @@
       "isControl": true
     },
     {
+      "id": "__control/TextField__enabled--conformanceEnabled",
+      "component": "__control",
+      "attribute": null,
+      "case": "TextField",
+      "class": "visual",
+      "host": "TextField",
+      "writtenKey": null,
+      "aliasOf": null,
+      "value": null,
+      "platforms": [
+        "ios",
+        "android",
+        "web"
+      ],
+      "mode": null,
+      "deprecated": null,
+      "layout": "fixtures/__control/TextField__enabled--conformanceEnabled.layout.json",
+      "test": "fixtures/__control/TextField__enabled--conformanceEnabled.test.json",
+      "state": null,
+      "promotedFrom": null,
+      "control": null,
+      "isControl": true
+    },
+    {
       "id": "__control/TextField__enabled-False",
       "component": "__control",
       "attribute": null,
@@ -31510,6 +31586,8 @@
       "aliasOf": null,
       "value": null,
       "platforms": [
+        "ios",
+        "android",
         "web"
       ],
       "mode": null,
@@ -31689,6 +31767,30 @@
       "isControl": true
     },
     {
+      "id": "__control/TextView__enabled--conformanceEnabled",
+      "component": "__control",
+      "attribute": null,
+      "case": "TextView",
+      "class": "visual",
+      "host": "TextView",
+      "writtenKey": null,
+      "aliasOf": null,
+      "value": null,
+      "platforms": [
+        "ios",
+        "android",
+        "web"
+      ],
+      "mode": null,
+      "deprecated": null,
+      "layout": "fixtures/__control/TextView__enabled--conformanceEnabled.layout.json",
+      "test": "fixtures/__control/TextView__enabled--conformanceEnabled.test.json",
+      "state": null,
+      "promotedFrom": null,
+      "control": null,
+      "isControl": true
+    },
+    {
       "id": "__control/TextView__enabled-False",
       "component": "__control",
       "attribute": null,
@@ -31699,6 +31801,8 @@
       "aliasOf": null,
       "value": null,
       "platforms": [
+        "ios",
+        "android",
         "web"
       ],
       "mode": null,

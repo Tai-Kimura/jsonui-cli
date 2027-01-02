@@ -2116,11 +2116,6 @@
       ],
       "description": "Font family name (e.g., 'Noto Sans JP'). Passed as the `family` field of `FontSpec` to `Configuration.Font.fontProvider`. Coexists with `font` (weight) and `fontSize` which are passed in the same FontSpec."
     },
-    "disabledBackground": {
-      "type": "string",
-      "description": "Background color when disabled - hex string or color name from colors.json",
-      "platform": "react"
-    },
     "hideOnFocused": {
       "type": "boolean",
       "description": "Hide other elements while the field is focused.",
@@ -2463,11 +2458,6 @@
         "binding"
       ],
       "description": "Font family name (e.g., 'Noto Sans JP'). Passed as the `family` field of `FontSpec` to `Configuration.Font.fontProvider`. Coexists with `font` (weight) and `fontSize` which are passed in the same FontSpec."
-    },
-    "disabledBackground": {
-      "type": "string",
-      "description": "Background color when disabled - hex string or color name from colors.json",
-      "platform": "react"
     },
     "edgeInset": {
       "type": [

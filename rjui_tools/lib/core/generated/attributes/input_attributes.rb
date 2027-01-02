@@ -10,7 +10,7 @@ module JsonUI
   module Generated
     # Typed attribute extraction for the `Input` component.
     # Component alias of `TextField` — full clone of the canonical table (the runtime selects tables by raw spelling).
-    # Overrides the common definition of: `borderStyle`, `disabledBackground`, `tintColor`.
+    # Overrides the common definition of: `borderStyle`, `tintColor`.
     module InputAttributes
       # Declared-attribute rows — part of the public metadata
       # contract together with `rows` / `declared?` / `alias_map`
@@ -40,8 +40,6 @@ module JsonUI
         { name: 'clearButtonMode', kind: :string }.freeze,
         # Content type for autofill (binding supported). The enum is the set of tokens at least one platform actually maps: iOS to .textContentType, web to the autoComplete attribute, Android to the keyboard type. `email` (not emailAddress) and `telephoneNumber` (not tel) are the canonical spellings — the web converter only matches those two, so the alternates are normalized before conversion. Tokens no platform maps are deliberately absent: declaring UIKit's full UITextContentType list would enumerate values that cannot reach any output. `usernameWebauthn` is a username field that also offers passkeys: the web writes autoComplete="username webauthn" (WebAuthn conditional mediation), iOS the .username content type (the app's performAutoFillAssistedRequests brings the passkeys), and Android draws it as `username` — a Compose field takes no Credential Manager request (PendingGetCredentialRequest is View-only), so the app offers passkeys through CredentialManager.getCredential.
         { name: 'contentType', kind: :enum, bindable: true, values: ['username', 'usernameWebauthn', 'password', 'newPassword', 'oneTimeCode', 'email', 'emailAddress', 'name', 'givenName', 'familyName', 'telephoneNumber', 'tel', 'phone', 'streetAddress', 'postalCode', 'country', 'creditCardNumber', 'URL'].freeze }.freeze,
-        # Background color when disabled - hex string or color name from colors.json
-        { name: 'disabledBackground', kind: :string }.freeze,
         # Text of the input accessory toolbar's Done button. UIKit only (see accessoryBackground).
         { name: 'doneText', kind: :string }.freeze,
         # false draws the input readOnly (rjui text_field_converter). Binding supported ("@{name}").

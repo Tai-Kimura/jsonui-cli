@@ -696,6 +696,25 @@ class ConformanceGeneratorRealDefinitionsTest(unittest.TestCase):
         self.assertNotIn("canTap", button)
         self.assertNotIn("onClick", button)
 
+    def test_disabledbackground_is_also_drawn_on_the_text_inputs(self):
+        """disabledBackground's second hosts (rules.COMMON_EXTRA_HOSTS, ticket
+        textfield-textview-disabledbackground-narrower-than-common): a fixed
+        colour under a literal `enabled: false`, a bound one under a bound
+        `enabled` whose value is false, on every platform."""
+        entries = {f["id"]: f for f in self.manifest["fixtures"]}
+        for host in ("TextField", "TextView"):
+            self.assertNotIn(f"{host}/disabledBackground__static", entries)
+            for case, colour, enabled in (("static", "#FF0000", False),
+                                          ("binding", "@{boundDisabledBackground}", "@{conformanceEnabled}")):
+                fixture_id = f"common/disabledBackground_on_{host}__{case}"
+                self.assertEqual(entries[fixture_id]["platforms"], ["ios", "android", "web"], fixture_id)
+                layout = json.loads((self.out_dir / "fixtures" / f"{fixture_id}.layout.json").read_text(encoding="utf-8"))
+                target = next(c for c in layout["child"] if c.get("id") == rules.TARGET_ID)
+                self.assertEqual((target["type"], target["disabledBackground"], target["enabled"]), (host, colour, enabled))
+                if case == "binding":
+                    data = {e["name"]: e for e in layout["data"]}
+                    self.assertEqual((data["conformanceEnabled"]["class"], data["conformanceEnabled"]["defaultValue"]), ("Boolean", False))
+
     def test_unique_ids_and_case_insensitive_paths(self):
         ids = [f["id"] for f in self.manifest["fixtures"]]
         self.assertEqual(len(ids), len(set(ids)))
