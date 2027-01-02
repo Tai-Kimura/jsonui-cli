@@ -77,6 +77,33 @@ RSpec.describe 'sjui disabled colours follow a bound enabled' do
     end
   end
 
+  # jsonui-cli ticket ios-android-disabledbackground-four-older-differences: a View's gradient gives way to
+  # disabledBackground while disabled, whatever is declared beside it, and stays where none is declared.
+  describe 'a View with a gradient' do
+    def gradient = 'LinearGradient('
+
+    { 'empty, with a background' => { 'background' => '#0000FF' }, 'empty, without one' => {},
+      'with a child' => { 'background' => '#0000FF', 'child' => [{ 'type' => 'Label', 'text' => 'x' }] } }.each do |name, extra|
+      it "#{name}: fixed, bound, enabled and undeclared" do
+        both = { 'gradient' => %w[#00FF00 #00FF00] }.merge(extra)
+        off = view(both.merge('enabled' => false))
+        expect(off).to match(/\.(fill|background)\(#{Regexp.escape(grey)}\)/)
+        expect(off).not_to include(gradient)
+
+        bound = view(both.merge('enabled' => '@{on}'))
+        expect(bound).to match(/\.(fill|background)\(\(#{Regexp.escape(on_)} \? AnyShapeStyle\(LinearGradient\(.*\)\) : AnyShapeStyle\(#{Regexp.escape(grey)}\)\)\)/)
+        expect(bound.scan(gradient).size).to eq(1)
+
+        expect(view(both)).to match(/\.(fill|background)\(LinearGradient/)
+        [false, '@{on}'].each do |enabled|
+          plain = emit({ 'type' => 'View', 'width' => 60, 'height' => 40, 'enabled' => enabled }.merge(both))
+          expect(plain).to match(/\.(fill|background)\(LinearGradient/)
+          expect(plain).not_to include('AnyShapeStyle')
+        end
+      end
+    end
+  end
+
   describe 'a Label' do
     it 'a bound enabled: fontColor while true, disabledFontColor while false (fixed and bound base)' do
       expect(label('fontColor' => '#123456', 'enabled' => '@{on}')).to include("fontColor: #{choice(base_fg, dim)},")
@@ -178,6 +205,8 @@ RSpec.describe 'sjui disabled colours follow a bound enabled' do
       view('background' => '@{bg}', 'enabled' => '@{on}'),
       view('background' => '#0000FF', 'enabled' => '@{on}', 'child' => [{ 'type' => 'Label', 'text' => 'x' }]),
       view('background' => '#0000FF', 'enabled' => '@{on}', 'tapBackground' => '#00FF00', 'onClick' => '@{go}'),
+      view('background' => '#0000FF', 'enabled' => '@{on}', 'gradient' => %w[#00FF00 #00FF00]),
+      view('enabled' => '@{on}', 'gradient' => %w[#00FF00 #00FF00]),
       label('fontColor' => '#123456', 'enabled' => '@{on}'),
       label('fontColor' => '@{fg}', 'enabled' => '@{on}'),
       label('background' => '#0000FF', 'disabledBackground' => '#999999', 'enabled' => '@{on}')

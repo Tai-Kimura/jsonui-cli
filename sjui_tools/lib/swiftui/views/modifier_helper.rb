@@ -12,9 +12,9 @@ module SjuiTools
         def apply_gradient
           # The childless-Rectangle path may already have used the gradient as
           # the shape's own fill; a second copy behind it is dead paint.
-          return if @gradient_consumed_as_fill
+          return if @gradient_consumed_as_fill || gradient_disabled?
 
-          @modifier_bag.register(:gradient, ".background(#{gradient_expression})")
+          @modifier_bag.register(:gradient, ".background(#{gradient_fill})")
         end
 
         # The `LinearGradient(...)` on its own, so the childless-View path can
@@ -62,6 +62,26 @@ module SjuiTools
         def gradient_wins_over_background?
           g = @component['gradient']
           g.is_a?(Array) && !g.empty?
+        end
+
+        # A literal `enabled: false` beside a disabledBackground: the surface is that colour and no gradient is drawn
+        # (jsonui-cli ticket ios-android-disabledbackground-four-older-differences). Without one the gradient stays.
+        def gradient_disabled?
+          !@component['disabledBackground'].nil? && @component['enabled'] == false
+        end
+
+        # Whether the gradient is this view's fill, rather than its background or disabledBackground.
+        def gradient_drawn?
+          gradient_wins_over_background? && !gradient_disabled?
+        end
+
+        # The gradient as the surface's fill: with a bound `enabled` and a disabledBackground, that colour in the
+        # gradient's place while it is false — one fill, so nothing shows through a translucent colour.
+        def gradient_fill
+          return gradient_expression unless @component['disabledBackground'] && is_binding?(@component['enabled'])
+
+          disabled = get_swiftui_color(@component['disabledBackground'])
+          "(#{tap_gate_expr(@component['enabled'])} ? AnyShapeStyle(#{gradient_expression}) : AnyShapeStyle(#{disabled}))"
         end
 
         def apply_safe_area_insets

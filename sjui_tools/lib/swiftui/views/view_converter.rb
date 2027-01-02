@@ -199,7 +199,7 @@ module SjuiTools
           if children.empty?
             # 子要素がない場合
             # backgroundが設定されている場合はRectangleを使用（dividerなど）
-            if @component['background'] && !gradient_wins_over_background? && press_view?
+            if @component['background'] && !gradient_drawn? && press_view?
               # A moving View's fill fades while pressed (SwiftJsonUI PressFill),
               # and takes the pressed colour in its place if there is one.
               pressed = press_view_pressed_color
@@ -207,7 +207,7 @@ module SjuiTools
                        "#{pressed ? ", pressed: #{pressed}" : ''})"
               @modifier_bag.register(:background, "")
               @fill_is_the_content = true
-            elsif @component['background'] && !gradient_wins_over_background? && pressed_background_color
+            elsif @component['background'] && !gradient_drawn? && pressed_background_color
               # The fill takes the pressed colour while the view is pressed
               # (base_view_converter#pressed_background_color).
               add_line "PressedFill(pressed: #{pressed_background_color}, base: #{disabled_aware_color(get_swiftui_color(@component['background']))})"
@@ -222,8 +222,8 @@ module SjuiTools
               # specific declaration wins). Without a gradient this is
               # unchanged, and so is the gradient-only case below, which never
               # reached this branch and already drew correctly.
-              if gradient_wins_over_background?
-                add_modifier_line ".fill(#{gradient_expression})"
+              if gradient_drawn?
+                add_modifier_line ".fill(#{gradient_fill})"
                 @gradient_consumed_as_fill = true
               else
                 # disabledBackground while disabled, fixed or bound: the fill is this view's surface
