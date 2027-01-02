@@ -44,6 +44,16 @@ keep_out() {  # $1: a name for the leg, $2: what the leg printed; prints the log
   printf '%s' "$log"
 }
 
+# The collection census, as its log says it. A red one names the tests and their reasons on its ::error:: lines; they were
+# cut off behind the declared reasons (the first 8 lines), and the log was removed with the leg's checkout.
+census_report() {  # $1: the census's log, $2: its exit status
+  grep -E '^\[collection\]' "$1" | head -8 | sed 's/^/   /'
+  say "   collection census exit=$2"
+  [ "$2" = 0 ] && return 0
+  grep -E '^::error::' "$1" | sed 's/^/   /'
+  bad "CI-shaped collection census: exit $2 (full log: $(keep_out ci-shape-census "$(cat "$1")"))"
+}
+
 say "== start $(date -u +%FT%TZ) / $(date +%H:%M:%S) local"
 # What the Ruby suites will actually read with, not what was exported: the
 # answer of the ruby they run (RBENV_VERSION above).
@@ -817,7 +827,12 @@ CI_CAIROSVG=$(python3 -c 'try:
     print("importable")
 except (ImportError, OSError):
     print("blocked")' 2>/dev/null)
-say "   shape: sha=$(git -C "$CISHAPE/repo" rev-parse --short HEAD 2>/dev/null) tags=$CI_TAGS depth=$CI_DEPTH docs=$CI_DOCS pillow=$CI_PIL rsvg=$CI_RSVG cairosvg=$CI_CAIROSVG"
+# 🔻 AND THE NODE. ci.yml installs the version in .github/python-suite.node-version; the official build of it, put where
+# ci_shape_node.py looks, goes first on PATH for this leg's pytest only. Homebrew's node has another CLDR at the same
+# version, and the plural table's test skips on it.
+CI_NODE=$(python3 "$CISHAPE/repo/dev-guide/release/ci_shape_node.py" "$CISHAPE/repo" 2>&1)
+CI_NODE_RC=$?
+say "   shape: sha=$(git -C "$CISHAPE/repo" rev-parse --short HEAD 2>/dev/null) tags=$CI_TAGS depth=$CI_DEPTH docs=$CI_DOCS pillow=$CI_PIL rsvg=$CI_RSVG cairosvg=$CI_CAIROSVG node=$([ "$CI_NODE_RC" = 0 ] && "$CI_NODE/node" -p 'process.version + "/cldr" + process.versions.cldr' || echo absent)"
 if [ "$CI_TAGS" != "0" ] || [ "$CI_DEPTH" != "1" ] || [ "$CI_DOCS" != "absent" ] || [ "$CI_PIL" != "importable" ]; then
     bad "CI shape: the checkout does not look like CI's — this leg would measure the wrong thing"
 elif ! grep -q "pip install -e '.\[conformance\]'" "$CISHAPE/repo/.github/workflows/ci.yml"; then
@@ -826,9 +841,11 @@ elif [ "$CI_RSVG" != "present" ] || [ "$CI_CAIROSVG" != "importable" ]; then
     bad "CI shape: rsvg-convert / cairosvg missing here, and CI has both — the iOS image arms would skip in this leg only"
 elif ! python3 "$CISHAPE/repo/dev-guide/release/check_ci_image_deps.py" "$CISHAPE/repo/.github/workflows/ci.yml"; then
     bad "CI shape: ci.yml no longer installs librsvg2-bin / cairosvg — the iOS image arms would skip in CI"
+elif [ "$CI_NODE_RC" != 0 ]; then
+    bad "CI shape: $CI_NODE"
 else
     ( cd "$CISHAPE/repo/jui_tools" \
-      && PYTHONPATH="$CISHAPE/repo/jui_tools" \
+      && PATH="$CI_NODE:$PATH" PYTHONPATH="$CISHAPE/repo/jui_tools" \
          JSONUI_SWIFTJSONUI_PATH="${JSONUI_SWIFTJSONUI_PATH:-$(cd "$C/.." && pwd)/SwiftJsonUI}" \
          JSONUI_KOTLINJSONUI_PATH="${JSONUI_KOTLINJSONUI_PATH:-$(cd "$C/.." && pwd)/KotlinJsonUI}" \
          python3 -m pytest -q --junitxml="$CISHAPE/report.xml" -p no:cacheprovider ) > "$CISHAPE/pytest.log" 2>&1
@@ -837,9 +854,7 @@ else
     [ "$rc" = 0 ] || { bad "CI-shaped pytest: exit $rc"; grep -E '^FAILED|^ERROR' "$CISHAPE/pytest.log" | head -10; }
     ( cd "$CISHAPE/repo/jui_tools" && python3 tools/check_pytest_collection.py "$CISHAPE/report.xml" ) > "$CISHAPE/census.log" 2>&1
     rc=$?
-    sed 's/^/   /' "$CISHAPE/census.log" | grep -E 'collection|error' | head -8
-    say "   collection census exit=$rc"
-    [ "$rc" = 0 ] || bad "CI-shaped collection census: exit $rc"
+    census_report "$CISHAPE/census.log" "$rc"
 fi
 rm -rf "$CISHAPE"
 

@@ -192,6 +192,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+      # The whole version, in a file run-suites.sh reads too. The tests that run node took the runner image's, and the
+      # plural table's test compares the table with that node's CLDR: an image whose node has another CLDR would skip it,
+      # and the collection gate below would stop the run with no change here (ticket jui-tools-plural-table-cldr-48-
+      # skips-on-node-with-cldr-49). To move it: a node whose process.versions.cldr is plural_rules.json's `cldr`, or
+      # both together.
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .github/python-suite.node-version
       - name: Install jui_tools
         # 🔴 `[conformance]` PULLS IN PILLOW, AND WITHOUT IT 86 ARMS SKIP HERE.
         # This was the only one of the three jui_tools installs on the bare
@@ -346,8 +354,8 @@ jobs:
         working-directory: jui_tools
         run: python -m unittest tests.test_build_sync_e2e.SyncProtocolE2ETests.test_idempotency
       # The test_tools suite hands its emitted TypeScript to a compiler, and
-      # the compiler has to be here for that to mean anything. node ships on
-      # the ubuntu runner image; only the pinned tsc is installed, and it is
+      # the compiler has to be here for that to mean anything. node is the
+      # one this job installs; only the pinned tsc is installed, and it is
       # the same one the rjui specs use — it lives under `spec/`, which `jui
       # sync_tool` deletes and the distribution does not ship, so pinning it
       # cannot reach a consumer.
@@ -399,7 +407,7 @@ jobs:
       #
       # The ninth (P2e) is web-only but RUNS the generated test the way
       # `test_branch_act_window_and_bound.py` does — node with native type
-      # stripping, which this image's node predates — and reuses that file's
+      # stripping, which the image's node predated (this job's own, 24, has it) — and reuses that file's
       # stand-ins, so it sits in the same step. The tenth (P2e(b), condition
       # controls) runs the web face, compiles and runs a Kotlin control and
       # type-checks the Swift one against XCTest — the same three as P2d's.
