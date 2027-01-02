@@ -726,9 +726,9 @@ module KjuiTools
           else
             code = indent('val scrollToArmed = remember { mutableStateOf(false) }', depth) + "\n"
           end
-          # A pager with legs takes a new state when its pages go: a landing on
-          # the old one ends there, with its scope, and tells nothing.
-          scope = pager_legs ? 'key(pagerState) { rememberCoroutineScope() }' : 'rememberCoroutineScope()'
+          # A pager with a bound page takes a new state when its pages go: a
+          # landing on the old one ends there, with its scope, and tells nothing.
+          scope = pager_legs && pager_legs[:page_prop] ? 'key(pagerState) { rememberCoroutineScope() }' : 'rememberCoroutineScope()'
           code += indent("val scrollToScope = #{scope}", depth) + "\n"
           code += indent('val scrollToLanding = remember { arrayOfNulls<kotlinx.coroutines.Job>(1) }', depth) + "\n"
           if target != :flow && !only_non_lazy
@@ -2411,15 +2411,18 @@ module KjuiTools
           # pages go and when they come (`key`), as KotlinJsonUI Dynamic's is:
           # it appears on the bound page, clamped to the new count, and an
           # appearance is told to no one. What the legs below remember is
-          # remembered for that state. (Without legs nothing is told, and the
-          # pager is left as it was.)
+          # remembered for that state.
+          # Without a bound page the pager is left as it was: one that only
+          # tells its changes falls to page 0 and tells it, since nothing would
+          # put it back. A difference from Dynamic that was there before.
           state = if page_prop
                     "rememberPagerState(initialPage = (data.#{page_prop}).coerceIn(0, (pageCount - 1).coerceAtLeast(0))) { pageCount }"
                   else
                     'rememberPagerState { pageCount }'
                   end
-          state = "key(pageCount == 0) { #{state} }" if pager_legs
-          required_imports&.add(:compose_key) if pager_legs
+          state = "key(pageCount == 0) { #{state} }" if page_prop
+          required_imports&.add(:compose_key) if page_prop
+          per_state = page_prop ? '(pagerState)' : ''
           code += indent("val pagerState = #{state}", depth) + "\n"
 
           # Sync data binding -> pager. While this programmatic scroll is in
@@ -2448,12 +2451,12 @@ module KjuiTools
           # set after the pager appeared was never called (measured).
           if pager_legs
             required_imports&.add(:programmatic_scroll)
-            code += indent("var programmaticScroll by remember(pagerState) { mutableStateOf<String?>(null) }", depth) + "\n"
+            code += indent("var programmaticScroll by remember#{per_state} { mutableStateOf<String?>(null) }", depth) + "\n"
           end
           if page_callback_prop
             required_imports&.add(:remember_updated_state)
             code += indent("val pageChangeHandler by rememberUpdatedState(data.#{page_callback_prop})", depth) + "\n"
-            code += indent("var pageTold by remember(pagerState) { mutableStateOf(pagerState.currentPage) }", depth) + "\n"
+            code += indent("var pageTold by remember#{per_state} { mutableStateOf(pagerState.currentPage) }", depth) + "\n"
           end
           #
           # A scroll that was cut is taken over, wherever the pager is

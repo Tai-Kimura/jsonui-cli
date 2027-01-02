@@ -403,11 +403,22 @@ RSpec.describe 'kjui codegen: a bound pager tells a change once and does not can
     expect(scrolled).to include('val pagerState = key(pageCount == 0) { rememberPagerState(initialPage = (data.page)')
     expect(scrolled).to include('val scrollToScope = key(pagerState) { rememberCoroutineScope() }')
     %w[programmaticScroll pageTold pageAsked].each { |name| expect(scrolled).to match(/va[lr] #{name} (by|=) remember\(pagerState\) \{/) }
-    expect(emit('onPageChanged' => '@{onPage}')).to include('val pagerState = key(pageCount == 0) { rememberPagerState { pageCount } }')
-    # Control: with no leg nothing is written or told, and the pager is as it was.
-    plain = emit('scrollTo' => '@{target}', 'cellIdProperty' => 'id')
-    expect(plain).to include('val pagerState = rememberPagerState { pageCount }')
-    expect(plain).to include('val scrollToScope = rememberCoroutineScope()')
+  end
+
+  # Nothing would put it back on its page, so the handler hears the 0 it falls to. (Dynamic's tells nothing: a
+  # difference from before this ticket.)
+  it 'without a bound page keeps its state when the pages go, and tells the page it falls to' do
+    unbound = emit('onPageChanged' => '@{onPage}', 'scrollTo' => '@{target}', 'cellIdProperty' => 'id')
+    expect(unbound).to include('val pagerState = rememberPagerState { pageCount }')
+    expect(unbound).to include('val scrollToScope = rememberCoroutineScope()')
+    expect(unbound).to include('var programmaticScroll by remember { mutableStateOf<String?>(null) }')
+    expect(unbound).to include('var pageTold by remember { mutableStateOf(pagerState.currentPage) }')
+    expect(unbound).not_to match(/key\((pageCount|pagerState)/)
+    # no page is kept from it: the collector has no word for an empty pager
+    collector = block(unbound, 'LaunchedEffect(pagerState)')
+    expect(collector).to include('pageChangeHandler?.invoke(page)')
+    expect(collector).not_to include('pageCount')
+    expect(emit('scrollTo' => '@{target}', 'cellIdProperty' => 'id')).to include('val pagerState = rememberPagerState { pageCount }')
   end
 
   it 'without currentPage bound: the callback hears a change, not the appearance page' do
