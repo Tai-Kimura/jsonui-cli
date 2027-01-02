@@ -271,14 +271,20 @@ module KjuiTools
           # SelectBox declares no `disabled`, and no other platform draws it
           # (sjui / rjui read `enabled`; the Dynamic SelectBox names it as
           # an unread key in a debuggable build).
-          if json_data['enabled'] == false
-            code += "\n" + indent("enabled = false,", depth + 1)
+          # A bound one goes as the expression every gate takes: only a literal
+          # false was written, so a bound false still opened the sheet.
+          if (enabled = Helpers::ModifierBuilder.enabled_expression(json_data))
+            code += "\n" + indent("enabled = #{enabled},", depth + 1)
           end
           
           # Add style parameters
           if json_data['background']
             bg_color = Helpers::ResourceResolver.process_color(json_data['background'], required_imports)
             code += "\n" + indent("backgroundColor = #{bg_color},", depth + 1)
+          end
+          # While disabled the box draws this one (SelectBox / DateSelectBox disabledBackgroundColor)
+          if (disabled_bg = Helpers::ModifierBuilder.field_disabled_background(json_data, required_imports))
+            code += "\n" + indent("disabledBackgroundColor = #{disabled_bg},", depth + 1)
           end
           
           if json_data['borderColor']

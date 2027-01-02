@@ -74,6 +74,19 @@ RSpec.describe 'kjui disabled colours follow a bound enabled' do
     end
   end
 
+  # jsonui-cli ticket ios-android-disabledbackground-four-older-differences
+  it 'a SelectBox: a bound enabled reaches the box (only a literal false did), and the disabled colour beside it' do
+    [{ 'items' => %w[a b] }, { 'selectItemType' => 'Date' }].each do |kind|
+      box = ->(extra) { emit({ 'type' => 'SelectBox', 'id' => 's', 'background' => '#0000FF' }.merge(kind, extra)) }
+      grey_line = "disabledBackgroundColor = #{grey},"
+      bound = box.('disabledBackground' => '#999999', 'enabled' => '@{on}')
+      expect(bound).to include("enabled = #{on_},", "backgroundColor = #{blue},", grey_line)
+      expect(box.('disabledBackground' => '#999999', 'enabled' => false)).to include('enabled = false,', grey_line)
+      expect(box.('disabledBackground' => '#999999')).not_to match(/disabledBackgroundColor|enabled =/)
+      expect(box.('enabled' => '@{on}')).not_to include('disabledBackgroundColor')
+    end
+  end
+
   describe 'a View' do
     it 'a bound enabled: the base while true, disabledBackground while false (fixed and bound base)' do
       expect(background(view('background' => '#0000FF', 'enabled' => '@{on}'))).to eq("if (#{on_}) #{blue} else #{grey}")
