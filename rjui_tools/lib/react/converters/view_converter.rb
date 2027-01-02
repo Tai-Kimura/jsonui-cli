@@ -264,10 +264,7 @@ module RjuiTools
           # 2026-10-23-bound-enabled-disabled-colors-three-faces): the node carries
           # aria-disabled (build_aria_disabled_attr), and the `aria-disabled:` class
           # beats the base background, fixed or bound, as iOS and Android draw it.
-          disabled_bg = attributes['disabledBackground']
-          if disabled_bg && !attributes['enabled'].nil? && attributes['enabled'] != true
-            classes << disabled_background_class(prefix: 'aria-disabled:bg')
-          end
+          classes << aria_disabled_background_class if aria_disabled_background?
 
           # Highlighted state (initial highlight).
           #

@@ -15,9 +15,9 @@ module RjuiTools
           id_attr = "#{build_id_attr}#{build_auto_shrink_ref_attr}"
           onclick_attr = build_onclick_attr
           testid_attr = build_testid_attr + build_aria_live_attr
-          # A disabledFontColor shows while `enabled` is false, fixed or bound: the
-          # state rides aria-disabled, read by the `aria-disabled:` class below
-          tag_attr = build_tag_attr + (disabled_font_color? ? build_aria_disabled_attr : '')
+          # A disabledFontColor and a disabledBackground show while `enabled` is false, fixed or
+          # bound: the state rides aria-disabled, read by the `aria-disabled:` classes below
+          tag_attr = build_tag_attr + (disabled_font_color? || aria_disabled_background? ? build_aria_disabled_attr : '')
 
           # Check if we need partialAttributes rendering
           #
@@ -461,6 +461,7 @@ module RjuiTools
             classes << (bound_state_color_class(color, custom_property: '--jui-disabled-color', prefix: 'aria-disabled:text') ||
                         TailwindMapper.map_color(color, 'aria-disabled:text'))
           end
+          classes << aria_disabled_background_class if aria_disabled_background?
 
           if line_clamped?
             # `line-clamp-N` IS a display utility (`display: -webkit-box`), and

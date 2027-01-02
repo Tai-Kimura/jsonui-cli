@@ -61,6 +61,7 @@ module RjuiTools
         def build_class_name
           classes = [super]
           classes << 'inline-flex'
+          classes << aria_disabled_background_class if aria_disabled_background?
 
           # Disabled state
           if attributes['enabled'] == false

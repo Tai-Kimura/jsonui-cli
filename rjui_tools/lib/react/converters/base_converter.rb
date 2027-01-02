@@ -2040,6 +2040,17 @@ module RjuiTools
           bound
         end
 
+        # An element with no `disabled` of its own (a View's div, a Label's span, a Switch's label, an Image) draws
+        # disabledBackground by the aria-disabled it carries while `enabled` is false, fixed or bound: that class beats
+        # the base background, as iOS and Android draw it.
+        def aria_disabled_background?
+          !attributes['disabledBackground'].nil? && !attributes['enabled'].nil? && attributes['enabled'] != true
+        end
+
+        def aria_disabled_background_class
+          disabled_background_class(prefix: 'aria-disabled:bg') if aria_disabled_background?
+        end
+
         # A JSX attribute in CODE position: `min={…}`, `rows={…}`, `step={…}`.
         # Returns the JS expression to place inside the braces — the binding
         # reference when bound, the value's own literal spelling otherwise.

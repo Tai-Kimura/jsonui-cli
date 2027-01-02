@@ -21,7 +21,7 @@ module RjuiTools
           id_attr = build_id_attr
           onclick_attr = build_onclick_attr
           testid_attr = build_testid_attr
-          tag_attr = build_tag_attr
+          tag_attr = build_tag_attr + (aria_disabled_background? ? build_aria_disabled_attr : '')
 
           # Build src attribute
           src_attr = if src.start_with?('`')
@@ -148,6 +148,8 @@ module RjuiTools
           unless apply_bound_content_mode(attributes['contentMode'])
             classes << content_mode_classes(attributes['contentMode'])
           end
+
+          classes << aria_disabled_background_class if aria_disabled_background?
 
           # CircleImage type
           if json['type'] == 'CircleImage'

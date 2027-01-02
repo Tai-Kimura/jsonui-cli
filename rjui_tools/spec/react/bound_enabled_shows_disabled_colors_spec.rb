@@ -13,6 +13,8 @@ require 'react/converters/button_converter'
 require 'react/converters/text_field_converter'
 require 'react/converters/text_view_converter'
 require 'react/converters/select_box_converter'
+require 'react/converters/switch_converter'
+require 'react/converters/image_converter'
 
 # The disabled colours follow `enabled` whether it is written or bound (ticket
 # 2026-10-23-bound-enabled-disabled-colors-three-faces). A View's
@@ -60,6 +62,16 @@ module BoundEnabledDisabledColours
     'selectUndeclared' => [CONV::SelectBoxConverter, SELECT.merge('background' => '#0000ff'), 'backgroundColor', BG, BG],
     'selectDate' => [CONV::SelectBoxConverter, SELECT.merge('selectItemType' => 'Date', 'background' => '#0000ff', 'disabledBackground' => '#999999'),
                      'backgroundColor', BG, '#999999'],
+    # A Label's, a Switch's and an Image's (same ticket): iOS and Android drew them, the web did not.
+    'labelBgFixed' => [CONV::LabelConverter, { 'type' => 'Label', 'text' => 'x', 'width' => 60, 'height' => 40, 'enabled' => '@{on}', 'background' => '#0000ff', 'disabledBackground' => '#999999' }, 'backgroundColor', BG, '#999999'],
+    'labelBgColour' => [CONV::LabelConverter, { 'type' => 'Label', 'text' => 'x', 'width' => 60, 'height' => 40, 'enabled' => '@{on}', 'background' => '@{bg}', 'disabledBackground' => '@{dbg}' }, 'backgroundColor', BG, '#999999'],
+    'labelBgNone' => [CONV::LabelConverter, { 'type' => 'Label', 'text' => 'x', 'width' => 60, 'height' => 40, 'enabled' => '@{on}', 'background' => '#0000ff', 'disabledBackground' => '@{none}' }, 'backgroundColor', BG, BG],
+    'switchBgFixed' => [CONV::SwitchConverter, { 'type' => 'Switch', 'isOn' => false, 'width' => 60, 'height' => 40, 'enabled' => '@{on}', 'background' => '#0000ff', 'disabledBackground' => '#999999' }, 'backgroundColor', BG, '#999999'],
+    'switchBgColour' => [CONV::SwitchConverter, { 'type' => 'Switch', 'isOn' => false, 'width' => 60, 'height' => 40, 'enabled' => '@{on}', 'background' => '@{bg}', 'disabledBackground' => '@{dbg}' }, 'backgroundColor', BG, '#999999'],
+    'switchBgNone' => [CONV::SwitchConverter, { 'type' => 'Switch', 'isOn' => false, 'width' => 60, 'height' => 40, 'enabled' => '@{on}', 'background' => '#0000ff', 'disabledBackground' => '@{none}' }, 'backgroundColor', BG, BG],
+    'imageBgFixed' => [CONV::ImageConverter, { 'type' => 'Image', 'src' => '/a.png', 'width' => 60, 'height' => 40, 'enabled' => '@{on}', 'background' => '#0000ff', 'disabledBackground' => '#999999' }, 'backgroundColor', BG, '#999999'],
+    'imageBgColour' => [CONV::ImageConverter, { 'type' => 'Image', 'src' => '/a.png', 'width' => 60, 'height' => 40, 'enabled' => '@{on}', 'background' => '@{bg}', 'disabledBackground' => '@{dbg}' }, 'backgroundColor', BG, '#999999'],
+    'imageBgNone' => [CONV::ImageConverter, { 'type' => 'Image', 'src' => '/a.png', 'width' => 60, 'height' => 40, 'enabled' => '@{on}', 'background' => '#0000ff', 'disabledBackground' => '@{none}' }, 'backgroundColor', BG, BG],
     # A bound disabledBackground with no value is none: the background stays (same ticket).
     'viewNoneFixed' => [CONV::ViewConverter, { 'type' => 'View', 'width' => 60, 'height' => 40, 'background' => '#0000ff', 'disabledBackground' => '@{none}', 'enabled' => '@{on}' },
       'backgroundColor', BG, BG],
