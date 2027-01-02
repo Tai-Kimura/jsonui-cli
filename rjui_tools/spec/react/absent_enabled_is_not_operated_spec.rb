@@ -6,6 +6,7 @@ require 'json'
 require 'open3'
 require 'tmpdir'
 require_relative '../support/headless_chromium'
+require_relative '../support/typescript_compiler'
 require 'react/converters/button_converter'
 require 'react/converters/text_field_converter'
 require 'react/converters/select_box_converter'
@@ -21,6 +22,14 @@ RSpec.describe 'rjui: a part whose enabled has no value (in a browser)' do
     'select' => [conv::SelectBoxConverter, { 'type' => 'SelectBox', 'width' => 100, 'height' => 40, 'items' => %w[a b c] }]
   }.freeze
   forms = { 'absent' => ['@{on}', false], 'neg' => ['@{!on}', true], 'default' => ['@{on ?? true}', true], 'undeclared' => [nil, true] }.freeze
+
+  elements = lambda do |typescript: false|
+    parts.keys.product(forms.keys).to_h do |part, form|
+      converter, json = parts[part]
+      id = "#{part}_#{form}"
+      [id, converter.new({ 'id' => id, 'enabled' => forms[form].first }.compact.merge(json), { 'use_tailwind' => true, 'typescript' => typescript }).convert.strip]
+    end
+  end
 
   def support = File.expand_path('../support', __dir__)
   def node_modules = File.join(support, 'node_modules')
@@ -91,14 +100,17 @@ RSpec.describe 'rjui: a part whose enabled has no value (in a browser)' do
       skip reason
     end
 
-    wanted = {}
-    elements = parts.flat_map do |part, (converter, json)|
-      forms.map do |form, (enabled, on)|
-        id = "#{part}_#{form}"
-        wanted[id] = on
-        [id, converter.new({ 'id' => id, 'enabled' => enabled }.compact.merge(json), { 'use_tailwind' => true }).convert.strip]
-      end
-    end.to_h
-    expect(operate(elements)).to eq(wanted)
+    wanted = parts.keys.product(forms.to_a).to_h { |part, (form, (_, on))| ["#{part}_#{form}", on] }
+    expect(operate(elements.call)).to eq(wanted)
+  end
+
+  it 'the emit compiles as TypeScript', :typescript_compile do
+    drawn = elements.call(typescript: true).values
+    ambient = TypeScriptCompiler::AMBIENT + <<~TS
+      declare const data: Record<string, any>;
+      #{drawn.join.scan(/ref=\{(\w+)\}/).flatten.uniq.map { |r| "declare const #{r}: any;" }.join(' ')}
+      declare namespace React { type CSSProperties = { [property: string]: string | number | undefined } }
+    TS
+    expect(TypeScriptCompiler.component(*drawn)).to compile_as_typescript.with_ambient(ambient)
   end
 end
